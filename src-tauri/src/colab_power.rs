@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, Mutex, Notify};
 use tokio::task::JoinHandle;
 
 /// Script executado na VM. Fica num arquivo próprio para poder ser lido e
@@ -176,6 +176,8 @@ pub enum ColabError {
     Cli { command: String, exit: Option<i32>, detail: String },
     /// Já existe uma operação de ligar/desligar em andamento.
     Busy,
+    /// "Desligar GPU" interrompeu o "Ligar GPU".
+    Cancelled,
 }
 
 impl std::fmt::Display for ColabError {
@@ -194,6 +196,7 @@ impl std::fmt::Display for ColabError {
             }
             ColabError::Cli { command, exit: None, detail } => write!(f, "colab {command}: {detail}"),
             ColabError::Busy => write!(f, "Colab: já há uma operação em andamento"),
+            ColabError::Cancelled => write!(f, "Colab: o início da GPU foi cancelado"),
         }
     }
 }
@@ -399,6 +402,8 @@ pub struct ColabPower {
     inner: Arc<Mutex<Inner>>,
     /// Impede dois `power_on`/`power_off` simultâneos.
     op_lock: Arc<Mutex<()>>,
+    /// `power_off` interrompe um `power_on` em andamento por aqui.
+    cancel: Arc<Notify>,
     events: broadcast::Sender<ColabEvent>,
     http: reqwest::Client,
 }
@@ -422,6 +427,7 @@ impl ColabPower {
                 last_traffic: Instant::now(),
             })),
             op_lock: Arc::new(Mutex::new(())),
+            cancel: Arc::new(Notify::new()),
             events,
             http,
         }
@@ -742,9 +748,20 @@ impl ColabPower {
     /// Liga a GPU de ponta a ponta: saldo, VM, Ollama, modelo, túnel.
     /// Devolve a base OpenAI-compatível (`http://127.0.0.1:<porta>/v1`).
     pub async fn power_on(&self) -> Result<String, ColabError> {
+        let cancelled = self.cancel.notified();
         let _op = self.op_lock.try_lock().map_err(|_| ColabError::Busy)?;
-        match self.power_on_inner().await {
+        // Largar o future mata os processos filhos (kill_on_drop); a VM que
+        // já tiver sido pedida é parada pelo power_off que cancelou.
+        let result = tokio::select! {
+            r = self.power_on_inner() => r,
+            _ = cancelled => Err(ColabError::Cancelled),
+        };
+        match result {
             Ok(url) => Ok(url),
+            Err(ColabError::Cancelled) => {
+                self.log("início da GPU cancelado");
+                Err(ColabError::Cancelled)
+            }
             Err(e) => {
                 self.set_phase(ColabPhase::Failed { error: e.clone() }).await;
                 Err(e)
@@ -1083,7 +1100,9 @@ impl ColabPower {
     // ── desligar ────────────────────────────────────────────────────────────
 
     /// Fecha o túnel e libera a VM (`colab stop`). Idempotente.
+    /// Desliga a GPU, interrompendo um `power_on` que ainda esteja no meio.
     pub async fn power_off(&self) -> Result<(), ColabError> {
+        self.cancel.notify_waiters();
         let _op = self.op_lock.lock().await;
         self.set_phase(ColabPhase::Stopping).await;
         self.stop_tunnel().await;

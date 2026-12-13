@@ -42,6 +42,7 @@ type ColabError =
   | { kind: 'spawn'; detail: string }
   | { kind: 'cli'; command: string; exit: number | null; detail: string }
   | { kind: 'busy' }
+  | { kind: 'cancelled' }
 
 type ColabPhase =
   | { phase: 'off' }
@@ -83,6 +84,8 @@ export interface TrecompiControlBarProps {
   /** Abre uma URL fora do app (login do Google). */
   openUrl: (url: string) => Promise<unknown>
 }
+
+const STARTING_PHASES: ReadonlyArray<ColabPhase['phase']> = ['checking', 'allocating', 'bootstrapping', 'tunneling']
 
 function gpuStateOf(p: ColabPhase): GpuState {
   switch (p.phase) {
@@ -140,6 +143,8 @@ function colabErrorText(e: unknown): string {
       return `colab ${err.command}: ${err.detail}`
     case 'busy':
       return 'Já há uma operação da GPU em andamento.'
+    case 'cancelled':
+      return 'O início da GPU foi cancelado.'
     default:
       return String(e)
   }
@@ -168,10 +173,16 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const [lastLog, setLastLog] = useState('')
   const [execTarget, setExecTarget] = useState<ExecTarget>(readExecTarget)
   const [busy, setBusy] = useState(false)
+  // Ligar e desligar têm estado próprio: "Desligar GPU" precisa funcionar
+  // enquanto o "Ligar GPU" ainda está no meio.
+  const [powering, setPowering] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const [loggingIn, setLoggingIn] = useState(false)
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const gpu = gpuStateOf(phase)
+  const starting = powering || STARTING_PHASES.includes(phase.phase)
+  const shuttingDown = stopping || phase.phase === 'stopping'
   // O código só vale para o processo `colab` que gerou a URL: depois de uma
   // tentativa (certa ou errada) o backend volta para `off` e é preciso abrir
   // o login de novo.
@@ -310,7 +321,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   }
 
   const powerOn = async () => {
-    setBusy(true)
+    setPowering(true)
     try {
       await call<string>('colab_start_gpu')
       if (mode !== 'paid') {
@@ -321,7 +332,9 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
       void refreshUsage()
     } catch (e) {
       const err = e as Partial<ColabError>
-      if (err?.kind === 'needsLogin') {
+      if (err?.kind === 'cancelled') {
+        // Quem cancelou foi o "Desligar GPU", que já avisa.
+      } else if (err?.kind === 'needsLogin') {
         await startLogin()
       } else if (err?.kind === 'lowBalance' || err?.kind === 'gpuRefused') {
         // Sem saldo ou sem GPU: o Colab sai da frente e o chat segue pelo próximo perfil.
@@ -337,12 +350,12 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
         onNotice(colabErrorText(e), 'error')
       }
     } finally {
-      setBusy(false)
+      setPowering(false)
     }
   }
 
   const powerOff = async () => {
-    setBusy(true)
+    setStopping(true)
     try {
       await call('colab_stop_gpu')
       onNotice('GPU desligada. O consumo de Compute Units parou.')
@@ -351,7 +364,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
     } catch (e) {
       onNotice(colabErrorText(e), 'error')
     } finally {
-      setBusy(false)
+      setStopping(false)
     }
   }
 
@@ -394,15 +407,28 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
           <span className={`m-tcb-cu ${lowCu ? 'is-low' : ''}`} title="Compute Units">
             {usage ? `${usage.balance.toFixed(2)} CU` : needsLogin ? 'sem login' : '— CU'}
           </span>
-          <button
-            type="button"
-            className={`m-tcb-power ${gpu === 'RUNNING' ? 'is-on' : ''}`}
-            onClick={() => void (gpu === 'RUNNING' ? powerOff() : powerOn())}
-            disabled={busy || gpu === 'STARTING'}
-            data-testid="m-trecompi-power"
-          >
-            {gpu === 'RUNNING' ? 'Desligar GPU' : gpu === 'STARTING' ? 'Iniciando…' : 'Ligar GPU'}
-          </button>
+          {gpu !== 'RUNNING' ? (
+            <button
+              type="button"
+              className="m-tcb-power"
+              onClick={() => void powerOn()}
+              disabled={busy || starting || shuttingDown || phase.phase === 'awaitingLogin'}
+              data-testid="m-trecompi-power"
+            >
+              {starting ? 'Iniciando…' : 'Ligar GPU'}
+            </button>
+          ) : null}
+          {gpu === 'RUNNING' || starting || shuttingDown || (usage?.activeAssignments ?? 0) > 0 ? (
+            <button
+              type="button"
+              className="m-tcb-power is-on"
+              onClick={() => void powerOff()}
+              disabled={shuttingDown}
+              data-testid="m-trecompi-power-off"
+            >
+              {shuttingDown ? 'Desligando…' : 'Desligar GPU'}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -432,7 +458,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
         {via ? <span className="m-tcb-via">{via}</span> : null}
       </div>
 
-      {gpu === 'STARTING' ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
+      {starting || shuttingDown ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
 
       {needsLogin && phase.phase !== 'ready' ? (
         <div className="m-tcb-login">
