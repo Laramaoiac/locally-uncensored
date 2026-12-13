@@ -9,7 +9,7 @@ check() {
   local name=$1 out
   shift
   if out=$("$@" 2>&1); then
-    printf 'ok     %-8s %s\n' "$name" "$(printf '%s\n' "$out" | sed -n '/./{p;q}')"
+    printf 'ok     %-8s %s\n' "$name" "$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q}')"
   else
     printf 'FALHA  %-8s %s\n' "$name" "$(printf '%s\n' "$out" | tail -n 1)"
     fail=1

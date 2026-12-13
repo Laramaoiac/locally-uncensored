@@ -261,7 +261,8 @@ write_manifest() {
     printf '%s' "$MANIFEST_EXTRA"
     echo "colab=$(/opt/venv/bin/python3 -m pip show google-colab-cli 2>/dev/null | sed -n 's/^Version: //p')"
     echo "keyrings.alt=$(/opt/venv/bin/python3 -m pip show keyrings.alt 2>/dev/null | sed -n 's/^Version: //p')"
-    dpkg-query -W -f='pkg ${Package}=${Version}\n' 'openjdk-*-jre-headless' git gcc cmake curl ca-certificates 2>/dev/null  || true
+    dpkg-query -W -f='${db:Status-Status} pkg ${Package}=${Version}\n' \
+      'openjdk-*-jre-headless' git gcc cmake curl ca-certificates 2>/dev/null | sed -n 's/^installed //p' || true
     cat "$B/repos.txt"
   } >"$m"
 }
