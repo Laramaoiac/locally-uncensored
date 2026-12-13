@@ -164,9 +164,14 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const [lastLog, setLastLog] = useState('')
   const [execTarget, setExecTarget] = useState<ExecTarget>(readExecTarget)
   const [busy, setBusy] = useState(false)
+  const [loggingIn, setLoggingIn] = useState(false)
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const gpu = gpuStateOf(phase)
+  // O código só vale para o processo `colab` que gerou a URL: depois de uma
+  // tentativa (certa ou errada) o backend volta para `off` e é preciso abrir
+  // o login de novo.
+  const loginOpen = phase.phase === 'awaitingLogin'
 
   const refreshActive = useCallback(async () => {
     try {
@@ -262,6 +267,8 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   }
 
   const startLogin = async (): Promise<boolean> => {
+    setLoggingIn(true)
+    setCode('')
     try {
       const url = await call<string | null>('colab_begin_login')
       if (!url) {
@@ -275,11 +282,13 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
     } catch (e) {
       onNotice(colabErrorText(e), 'error')
       return false
+    } finally {
+      setLoggingIn(false)
     }
   }
 
   const finishLogin = async () => {
-    if (!code.trim()) return
+    if (!code.trim() || !loginOpen) return
     setBusy(true)
     try {
       const u = await call<ColabUsage>('colab_finish_login', { code: code.trim() })
@@ -288,6 +297,8 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
       setCode('')
       onNotice(`Colab conectado. Saldo ${u.balance.toFixed(2)} CU.`)
     } catch (e) {
+      // O código já foi consumido: limpa para não reenviar o mesmo.
+      setCode('')
       onNotice(colabErrorText(e), 'error')
     } finally {
       setBusy(false)
@@ -425,17 +436,17 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
             className="m-tcb-code"
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            placeholder="Código de autorização do Google"
+            placeholder={loginOpen ? 'Código de autorização do Google' : 'Toque em "Abrir login" primeiro'}
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
             data-testid="m-trecompi-code"
           />
-          <button type="button" onClick={() => void finishLogin()} disabled={busy || !code.trim()}>
+          <button type="button" onClick={() => void finishLogin()} disabled={busy || loggingIn || !loginOpen || !code.trim()}>
             Entrar
           </button>
-          <button type="button" onClick={() => void startLogin()} disabled={busy}>
-            Abrir login
+          <button type="button" onClick={() => void startLogin()} disabled={busy || loggingIn}>
+            {loginOpen ? 'Novo código' : 'Abrir login'}
           </button>
         </div>
       ) : null}

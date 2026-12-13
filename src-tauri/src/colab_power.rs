@@ -44,6 +44,10 @@ pub const BOOTSTRAP_SCRIPT: &str = include_str!("../trecompi/bootstrap_qwen4.sh"
 /// Marcador que o bootstrap_qwen4.sh imprime quando o modelo já está carregado na VRAM.
 const READY_MARKER: &str = "TRECOMPI_READY";
 
+/// Ambiente extra de todo `colab`: traceback padrão do Python em vez do
+/// quadro do rich, para a última linha do stderr ser a exceção.
+const CLI_ENV: &[(&str, &str)] = &[("TYPER_STANDARD_TRACEBACK", "1"), ("_TYPER_STANDARD_TRACEBACK", "1")];
+
 /// Como entrar no Debian: o mesmo caminho do shell do agente (proot_bridge.rs).
 pub use crate::proot_bridge::RootfsExec;
 
@@ -225,11 +229,14 @@ pub enum ColabEvent {
 
 /// `colab usage` imprime exatamente três linhas rotuladas
 /// (colab_cli/consumption.py, `format_consumption_status`).
+///
+/// O rótulo pode vir no meio da linha: no login o `input()` do CLI escreve
+/// o prompt no stdout sem quebra de linha, e a primeira linha chega como
+/// `Enter the authorization code: Current balance: ...`.
 pub fn parse_usage(text: &str) -> Option<ColabUsage> {
     fn number_after<'a>(text: &'a str, label: &str) -> Option<&'a str> {
-        let line = text.lines().find(|l| l.trim_start().starts_with(label))?;
-        let rest = line.trim_start()[label.len()..].trim();
-        rest.split(|c: char| c.is_whitespace() || c == '/').next()
+        let rest = text.lines().find_map(|l| l.find(label).map(|i| &l[i + label.len()..]))?;
+        rest.trim().split(|c: char| c.is_whitespace() || c == '/').next()
     }
     let balance = number_after(text, "Current balance:")?.parse().ok()?;
     let rate = number_after(text, "Usage rate:")?.parse().ok()?;
@@ -274,6 +281,52 @@ fn looks_like_login_prompt(text: &str) -> bool {
     text.contains("To authorize colab-cli") || text.contains("Enter the authorization code")
 }
 
+/// O CLI conseguiu o token mas não o gravou: o próximo comando pediria login de novo.
+const TOKEN_NOT_SAVED: &str = "Could not save the OAuth token";
+
+/// O que o `colab usage` do login disse de fato, sem as linhas do próprio
+/// fluxo OAuth (URL, instruções, prompt) que não explicam nada.
+fn login_cause(stdout: &str, stderr: &str) -> Option<String> {
+    const NOISE: [&str; 3] = ["To authorize colab-cli", "After approving, Google", "https://accounts.google.com/"];
+    let lines: Vec<String> = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(|l| l.replace("Enter the authorization code:", "").trim().to_string())
+        .filter(|l| !l.is_empty() && !NOISE.iter().any(|n| l.contains(n)))
+        .collect();
+    let cause = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("Error") || l.contains("error") || l.starts_with("Warning:"))
+        .or(lines.last())?;
+    Some(match login_hint(&format!("{stderr}\n{stdout}")) {
+        Some(hint) => format!("{hint} — {cause}"),
+        None => cause.clone(),
+    })
+}
+
+fn login_failure_detail(stdout: &str, stderr: &str, status: &str) -> String {
+    login_cause(stdout, stderr).unwrap_or_else(|| format!("o colab saiu sem mensagem ({status})"))
+}
+
+/// Explicação em português para as falhas conhecidas da troca do código.
+fn login_hint(text: &str) -> Option<&'static str> {
+    if text.contains("invalid_grant") {
+        Some("código inválido, expirado ou já usado: toque em \"Abrir login\" e cole o código novo")
+    } else if text.contains("CERTIFICATE_VERIFY_FAILED") || text.contains("SSLError") {
+        Some("o TLS falhou dentro do Debian: falta o bundle /etc/ssl/certs/ca-certificates.crt")
+    } else if ["Temporary failure in name resolution", "Name or service not known", "NameResolutionError"]
+        .iter()
+        .any(|m| text.contains(m))
+    {
+        Some("sem DNS dentro do Debian: confira /etc/resolv.conf")
+    } else if text.contains("No module named 'keyrings") || text.contains("No recommended backend") {
+        Some("o keyring do Python não carregou (falta o pacote keyrings.alt no /opt/venv)")
+    } else {
+        None
+    }
+}
+
 /// Mensagens de `colab new` que significam "GPU negada" (colab_cli/commands/session.py).
 fn looks_like_gpu_refusal(text: &str) -> bool {
     const MARKERS: [&str; 5] = [
@@ -295,6 +348,15 @@ fn bootstrap_error_code(text: &str) -> Option<String> {
     })
 }
 
+/// Saída de um leitor de pipe cujo processo já terminou. Um neto que herdou
+/// o pipe poderia segurá-lo aberto, por isso não espera mais que 2 s.
+async fn join_output(reader: JoinHandle<String>) -> String {
+    match tokio::time::timeout(Duration::from_secs(2), reader).await {
+        Ok(Ok(text)) => text,
+        _ => String::new(),
+    }
+}
+
 fn tail(text: &str, lines: usize) -> String {
     let v: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     v[v.len().saturating_sub(lines)..].join("\n")
@@ -307,8 +369,10 @@ fn tail(text: &str, lines: usize) -> String {
 struct PendingLogin {
     child: Child,
     stdin: ChildStdin,
-    /// Saída já lida, para parsear o `colab usage` depois do código.
-    captured: Arc<Mutex<String>>,
+    /// stdout inteiro do `colab usage`, para parsear o saldo depois do código.
+    stdout: JoinHandle<String>,
+    /// stderr inteiro (fora a URL): é onde o CLI explica por que recusou.
+    stderr: JoinHandle<String>,
 }
 
 struct Tunnel {
@@ -439,7 +503,7 @@ impl ColabPower {
         argv.extend_from_slice(args);
         let child = self
             .exec
-            .command(&argv, &[])
+            .command(&argv, CLI_ENV)
             .spawn()
             .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
         let out = tokio::time::timeout(timeout, child.wait_with_output())
@@ -468,23 +532,23 @@ impl ColabPower {
     /// Começa o fluxo OAuth. Devolve `None` quando já há credencial válida
     /// (nesse caso o saldo já fica em [`Self::last_usage`]).
     pub async fn begin_login(&self) -> Result<Option<String>, ColabError> {
+        // Um login anterior que ficou aberto prende o PKCE de outro processo.
+        if let Some(mut old) = self.inner.lock().await.login.take() {
+            let _ = old.child.kill().await;
+        }
         let bin = self.cfg.lock().await.colab_bin.clone();
-        let mut cmd = self.exec.command(&[bin.as_str(), "usage"], &[]);
+        let mut cmd = self.exec.command(&[bin.as_str(), "usage"], CLI_ENV);
         cmd.stdin(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
         let stdin = child.stdin.take().expect("stdin piped");
         let stderr = child.stderr.take().expect("stderr piped");
         let mut stdout = child.stdout.take().expect("stdout piped");
 
-        let captured = Arc::new(Mutex::new(String::new()));
-        {
-            let captured = captured.clone();
-            tokio::spawn(async move {
-                let mut buf = String::new();
-                let _ = stdout.read_to_string(&mut buf).await;
-                captured.lock().await.push_str(&buf);
-            });
-        }
+        let stdout = tokio::spawn(async move {
+            let mut buf = String::new();
+            let _ = stdout.read_to_string(&mut buf).await;
+            buf
+        });
 
         let mut lines = BufReader::new(stderr).lines();
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -505,27 +569,32 @@ impl ColabPower {
                 Ok(Ok(None)) | Ok(Err(_)) => break,
                 Err(_) => {
                     let _ = child.kill().await;
-                    return Err(ColabError::Cli {
-                        command: "usage".into(),
-                        exit: None,
-                        detail: "sem URL de login em 60 s".into(),
-                    });
+                    let said = tail(&err_text, 3);
+                    let detail = if said.is_empty() { "sem URL de login em 60 s".into() } else { format!("sem URL de login em 60 s: {said}") };
+                    return Err(ColabError::Cli { command: "usage".into(), exit: None, detail });
                 }
             }
         }
 
         match url {
             Some(url) => {
-                // Continua drenando o stderr para o processo não travar no pipe.
-                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-                self.inner.lock().await.login = Some(PendingLogin { child, stdin, captured });
+                // Continua lendo o stderr (o processo não trava no pipe) e
+                // guarda o que vier: é a única explicação de uma recusa.
+                let stderr = tokio::spawn(async move {
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        err_text.push_str(&line);
+                        err_text.push('\n');
+                    }
+                    err_text
+                });
+                self.inner.lock().await.login = Some(PendingLogin { child, stdin, stdout, stderr });
                 self.set_phase(ColabPhase::AwaitingLogin { url: url.clone() }).await;
                 Ok(Some(url))
             }
             None => {
                 drop(stdin);
                 let status = child.wait().await.map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
-                let out = captured.lock().await.clone();
+                let out = join_output(stdout).await;
                 match parse_usage(&out) {
                     Some(u) if status.success() => {
                         self.store_usage(u).await;
@@ -537,33 +606,78 @@ impl ColabPower {
         }
     }
 
-    /// Entrega o código de autorização colado pelo usuário.
+    /// Entrega o código de autorização colado pelo usuário. Dando certo ou
+    /// não, o processo do login termina aqui: outra tentativa precisa de
+    /// um "Abrir login" novo (o PKCE do código vale só para aquele processo).
     pub async fn finish_login(&self, code: &str) -> Result<ColabUsage, ColabError> {
-        let pending = self.inner.lock().await.login.take();
-        let Some(mut p) = pending else {
-            return Err(ColabError::Cli { command: "usage".into(), exit: None, detail: "nenhum login em andamento".into() });
-        };
         let code = code.trim().replace(['\r', '\n'], "");
-        p.stdin
-            .write_all(format!("{code}\n").as_bytes())
-            .await
-            .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
-        drop(p.stdin);
-        let status = tokio::time::timeout(Duration::from_secs(90), p.child.wait())
-            .await
-            .map_err(|_| ColabError::Cli { command: "usage".into(), exit: None, detail: "troca do código expirou".into() })?
-            .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
-        // O leitor de stdout termina junto com o processo.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let out = p.captured.lock().await.clone();
-        let usage = parse_usage(&out).filter(|_| status.success()).ok_or_else(|| ColabError::Cli {
-            command: "usage".into(),
-            exit: status.code(),
-            detail: "código recusado ou saída inesperada".into(),
-        })?;
-        self.store_usage(usage.clone()).await;
+        let pending = self.inner.lock().await.login.take();
+        let Some(p) = pending else {
+            return Err(ColabError::Cli {
+                command: "usage".into(),
+                exit: None,
+                detail: "não há login aberto: toque em \"Abrir login\" para gerar um código novo".into(),
+            });
+        };
+        let result = self.exchange_code(p, &code).await;
+        if let Err(e) = &result {
+            self.log(format!("login do Colab falhou: {e}"));
+        }
         self.set_phase(ColabPhase::Off).await;
-        Ok(usage)
+        result
+    }
+
+    async fn exchange_code(&self, mut p: PendingLogin, code: &str) -> Result<ColabUsage, ColabError> {
+        let fail = |exit, detail: String| ColabError::Cli { command: "usage".into(), exit, detail };
+
+        // Enquanto o usuário está no navegador o app fica em segundo plano e
+        // o Android pode matar os processos filhos (phantom process killer).
+        if let Ok(Some(status)) = p.child.try_wait() {
+            let err = join_output(p.stderr).await;
+            let out = join_output(p.stdout).await;
+            let cause = login_cause(&out, &err).map(|c| format!(" — {c}")).unwrap_or_default();
+            return Err(fail(
+                status.code(),
+                format!("o processo do login terminou antes do código ({status}); toque em \"Abrir login\" de novo{cause}"),
+            ));
+        }
+        let written = async {
+            p.stdin.write_all(format!("{code}\n").as_bytes()).await?;
+            p.stdin.flush().await
+        }
+        .await;
+        drop(p.stdin);
+        if let Err(e) = written {
+            let _ = p.child.kill().await;
+            return Err(fail(None, format!("o processo do login não aceitou o código ({e}); toque em \"Abrir login\" de novo")));
+        }
+
+        let status = match tokio::time::timeout(Duration::from_secs(90), p.child.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(e)) => return Err(ColabError::Spawn { detail: e.to_string() }),
+            Err(_) => {
+                let _ = p.child.kill().await;
+                let err = join_output(p.stderr).await;
+                let cause = login_cause("", &err).map(|c| format!(" — {c}")).unwrap_or_default();
+                return Err(fail(None, format!("a troca do código não terminou em 90 s{cause}")));
+            }
+        };
+        let out = join_output(p.stdout).await;
+        let err = join_output(p.stderr).await;
+        let usage = parse_usage(&out).filter(|_| status.success());
+        if let Some(u) = &usage {
+            self.store_usage(u.clone()).await;
+        }
+        if err.contains(TOKEN_NOT_SAVED) {
+            return Err(fail(
+                status.code(),
+                format!(
+                    "o Google aceitou o código, mas o token não foi salvo e o próximo comando pediria login de novo — {}",
+                    login_failure_detail("", &err, "")
+                ),
+            ));
+        }
+        usage.ok_or_else(|| fail(status.code(), login_failure_detail(&out, &err, &status.to_string())))
     }
 
     /// Cancela um login pendente.
@@ -1009,6 +1123,32 @@ mod tests {
         assert_eq!(u.rate_per_hour, 1.71);
         assert_eq!(u.active_assignments, 1);
         assert!((u.hours_left().unwrap() - 51.08).abs() < 0.01);
+    }
+
+    #[test]
+    fn usage_is_parsed_after_the_login_prompt() {
+        // input() escreve o prompt no stdout sem quebra de linha.
+        let text = "Enter the authorization code: Current balance: 12.50 compute units\nUsage rate: 0/hr\nActive assignments: 0\n";
+        let u = parse_usage(text).unwrap();
+        assert_eq!(u.balance, 12.5);
+        assert_eq!(u.active_assignments, 0);
+    }
+
+    #[test]
+    fn login_failures_show_the_real_cause() {
+        let stderr = "\nTo authorize colab-cli, visit this URL in any browser:\n\n  https://accounts.google.com/o/oauth2/auth?x=1\n\n\
+                      Traceback (most recent call last):\n  File \"auth.py\", line 288, in _run_remote_flow\n\
+                      oauthlib.oauth2.rfc6749.errors.InvalidGrantError: (invalid_grant) Bad Request\n";
+        let d = login_failure_detail("Enter the authorization code: ", stderr, "exit status: 1");
+        assert!(d.starts_with("código inválido"));
+        assert!(d.ends_with("InvalidGrantError: (invalid_grant) Bad Request"));
+        assert!(!d.contains("accounts.google.com"));
+
+        let d = login_failure_detail("Enter the authorization code: ", "", "signal: 9 (SIGKILL)");
+        assert_eq!(d, "o colab saiu sem mensagem (signal: 9 (SIGKILL))");
+
+        let ssl = "requests.exceptions.SSLError: HTTPSConnectionPool(host='oauth2.googleapis.com', port=443)";
+        assert!(login_failure_detail("", ssl, "").starts_with("o TLS falhou"));
     }
 
     #[test]

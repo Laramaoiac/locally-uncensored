@@ -40,6 +40,12 @@ pub const GUEST_LOG_DIR: &str = "/workspace/.logs";
 /// Diretório de trabalho padrão, visto de dentro do rootfs.
 pub const GUEST_WORKSPACE: &str = "/workspace";
 
+/// Bundle de CAs do pacote ca-certificates do Debian.
+pub const GUEST_CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+/// DNS do convidado quando o rootfs não traz um `/etc/resolv.conf` usável.
+pub const DEFAULT_RESOLV_CONF: &str = "nameserver 8.8.8.8\nnameserver 1.1.1.1\n";
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Como entrar no rootfs
 // ─────────────────────────────────────────────────────────────────────────────
@@ -123,7 +129,8 @@ impl RootfsExec {
             cmd.arg("-b").arg(format!("{sd}:/sdcard"));
         }
         cmd.args(["-w", cwd, "/usr/bin/env", "-i"]);
-        for (k, v) in Self::base_env() {
+        let _ = self.ensure_resolv_conf();
+        for (k, v) in Self::base_env().into_iter().chain(self.tls_env()) {
             if !extra_env.iter().any(|(ek, _)| *ek == k) {
                 cmd.arg(format!("{k}={v}"));
             }
@@ -137,6 +144,37 @@ impl RootfsExec {
         cmd.stderr(Stdio::piped());
         cmd.kill_on_drop(true);
         cmd
+    }
+
+    /// `SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE` apontando para o bundle do
+    /// Debian. Só entram quando o arquivo existe: apontar para um bundle
+    /// ausente quebra o TLS que o certifi do venv resolveria sozinho.
+    fn tls_env(&self) -> Vec<(&'static str, &'static str)> {
+        if self.host_path(GUEST_CA_BUNDLE).is_file() {
+            vec![("SSL_CERT_FILE", GUEST_CA_BUNDLE), ("REQUESTS_CA_BUNDLE", GUEST_CA_BUNDLE)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// O Android não tem um `/etc/resolv.conf` para montar no convidado, e
+    /// sem ele o glibc do Debian não resolve nome nenhum. Um symlink (o
+    /// systemd-resolved aponta para `/run`) não resolve sob o PRoot e vira
+    /// arquivo; um arquivo com conteúdo fica como está.
+    pub fn ensure_resolv_conf(&self) -> std::io::Result<()> {
+        let path = self.host_path("/etc/resolv.conf");
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() && m.len() > 0 => return Ok(()),
+            Ok(m) if m.is_dir() => return Ok(()),
+            Ok(_) => std::fs::remove_file(&path)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !self.host_path("/etc").is_dir() {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        std::fs::write(&path, DEFAULT_RESOLV_CONF)
     }
 
     /// Igual a [`Self::command_in`] com cwd `/root`.
@@ -564,6 +602,42 @@ mod tests {
         let path = env.iter().find(|(k, _)| *k == "PATH").unwrap().1;
         assert!(path.contains("/opt/tools:/opt/workbench/bin:"));
         assert!(path.starts_with("/opt/venv/bin:"));
+    }
+
+    #[test]
+    fn resolv_conf_and_ca_bundle_follow_the_rootfs() {
+        let root = std::env::temp_dir().join(format!("lu-proot-etc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let e = RootfsExec {
+            proot: "/x/libproot.so".into(),
+            loader: None,
+            rootfs: root.join("rootfs"),
+            workspace: root.join("workspace"),
+            proot_tmp: root.join("tmp"),
+        };
+        let etc = e.host_path("/etc");
+        let resolv = e.host_path("/etc/resolv.conf");
+
+        // Rootfs ainda não extraído: nada é criado.
+        e.ensure_resolv_conf().unwrap();
+        assert!(!etc.exists());
+
+        std::fs::create_dir_all(etc.join("ssl/certs")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/run/systemd/resolve/stub-resolv.conf", &resolv).unwrap();
+        e.ensure_resolv_conf().unwrap();
+        assert!(std::fs::symlink_metadata(&resolv).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&resolv).unwrap(), DEFAULT_RESOLV_CONF);
+
+        std::fs::write(&resolv, "nameserver 9.9.9.9\n").unwrap();
+        e.ensure_resolv_conf().unwrap();
+        assert_eq!(std::fs::read_to_string(&resolv).unwrap(), "nameserver 9.9.9.9\n");
+
+        assert!(e.tls_env().is_empty());
+        std::fs::write(e.host_path(GUEST_CA_BUNDLE), "-----BEGIN CERTIFICATE-----\n").unwrap();
+        assert!(e.tls_env().contains(&("SSL_CERT_FILE", GUEST_CA_BUNDLE)));
+        assert!(e.tls_env().contains(&("REQUESTS_CA_BUNDLE", GUEST_CA_BUNDLE)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
