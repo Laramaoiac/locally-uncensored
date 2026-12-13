@@ -73,6 +73,12 @@ android {
     androidResources {
         noCompress += listOf("zst", "so") + (0..99).map { "%02d".format(it) }
     }
+    // targetSdk 28 (ver defaultConfig) é proposital e o APK é instalado fora
+    // da Play Store. Sem isto o lintVitalRelease aborta todo build de release
+    // com ExpiredTargetSdkVersion, que é só uma regra de publicação da Play.
+    lint {
+        disable += "ExpiredTargetSdkVersion"
+    }
     // Bibliotecas extraídas para nativeLibraryDir na instalação: é de lá que
     // libproot.so, libproot-loader.so e libpbdump.so são executados.
     packaging {

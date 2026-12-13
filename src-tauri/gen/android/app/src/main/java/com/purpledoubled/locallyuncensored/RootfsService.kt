@@ -286,8 +286,10 @@ class RootfsService : Service() {
     while (cause != null) {
       val m = cause.message.orEmpty()
       if (cause is ErrnoException && cause.errno == android.system.OsConstants.ENOSPC || m.contains("ENOSPC") || m.contains("No space left")) {
-        val packed = chunkNames(this).sumOf { assetLength("$ASSET_DIR/$it") }
-        return "sem espaço no aparelho: o Linux compactado tem ${packed / (1 shl 20)} MB e extraído ocupa várias vezes isso"
+        // Já estamos tratando uma falha: medir os blocos não pode lançar outra.
+        val packed = runCatching { chunkNames(this).sumOf { assetLength("$ASSET_DIR/$it") } }.getOrNull()
+        val size = packed?.let { " (o Linux compactado tem ${it / (1 shl 20)} MB e extraído ocupa várias vezes isso)" }.orEmpty()
+        return "sem espaço no aparelho$size"
       }
       cause = cause.cause
     }
