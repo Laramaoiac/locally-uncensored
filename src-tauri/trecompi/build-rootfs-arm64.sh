@@ -26,9 +26,9 @@
 # Depois: prepare-android-assets.sh --rootfs DIR/debian-trixie-arm64.tar.zst
 #
 # Por dentro o script roda de novo no container com --inside: instala os
-# pacotes, o Python, o colab, as ferramentas e a bancada, roda o doctor.sh e
-# procura segredos. O container vira tar com `docker export`, e
-# rootfs/finalize_rootfs.py ajusta /etc e confere symlinks e arquiteturas.
+# pacotes, o Python, o colab, as ferramentas e a bancada e roda o doctor.sh.
+# O container vira tar com `docker export`, e rootfs/finalize_rootfs.py ajusta
+# /etc e confere symlinks, arquiteturas e segredos.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -53,18 +53,6 @@ PUBLIC_REPOS=(PortBridge claude-skills GhidraMCP IPA-Decrypt ipadecrypt fairplay
 #   .codex/skills/deepread já aponta; o link antigo ficou para trás.
 LINK_FIXES=(
   "claude-skills/.codex/skills/dsh-deepread=remove"
-)
-
-# Segredos que não podem ir para dentro do APK (nome:regex).
-SECRET_PATTERNS=(
-  'github-token:(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}'
-  'github-pat:github_pat_[A-Za-z0-9_]{60,}'
-  'aws-key:AKIA[0-9A-Z]{16}'
-  'private-key:-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----'
-  'google-access-token:ya29\.[0-9A-Za-z_-]{30,}'
-  'google-refresh-token:1//0[0-9A-Za-z_-]{30,}'
-  'slack-token:xox[abprs]-[0-9A-Za-z-]{20,}'
-  'anthropic-key:sk-ant-[A-Za-z0-9_-]{30,}'
 )
 
 log() { printf '==> %s\n' "$*" >&2; }
@@ -112,7 +100,6 @@ inside() {
   find /var/log -type f -name '*.log' -delete
 
   write_manifest
-  scan_secrets
   log "doctor.sh"
   bash /opt/workbench/scripts/doctor.sh | tee -a /etc/trecompi-rootfs.manifest
 }
@@ -277,20 +264,6 @@ write_manifest() {
     dpkg-query -W -f='pkg ${Package}=${Version}\n' 'openjdk-*-jre-headless' git gcc cmake curl ca-certificates 2>/dev/null  || true
     cat "$B/repos.txt"
   } >"$m"
-}
-
-scan_secrets() {
-  log "procurando segredos"
-  local entry label regex hits found=0
-  for entry in "${SECRET_PATTERNS[@]}"; do
-    label=${entry%%:*} regex=${entry#*:}
-    hits=$(grep -rIlE -- "$regex" /opt/workbench /root /etc 2>/dev/null || true)
-    if [[ -n $hits ]]; then
-      printf 'segredo (%s) em:\n%s\n' "$label" "$hits" >&2
-      found=1
-    fi
-  done
-  ((found == 0)) || die "o rootfs tem segredos: remova-os do repositório de origem"
 }
 
 # ═════════════════════════════════════════════════════════════════════════════

@@ -9,13 +9,16 @@ Lê o tar no stdin e escreve o rootfs no stdout (PAX, nomes sem "./"):
 * symlinks quebrados em opt/, root/ e usr/local/ fazem falhar, nos outros
   lugares só aparecem no relatório;
 * todo ELF de usr/, opt/venv/ e opt/tools/ tem de ser AArch64;
-* os caminhos de REQUIRED têm de existir (seguindo symlinks).
+* os caminhos de REQUIRED têm de existir (seguindo symlinks);
+* nenhum segredo de verdade em opt/workbench/, root/ e etc/ (valores de
+  exemplo da documentação, como AKIAIOSFODNN7EXAMPLE, não contam).
 
 O relatório vai para stderr. Sai com 1 se alguma verificação falhar.
 """
 
 import io
 import posixpath
+import re
 import struct
 import sys
 import tarfile
@@ -31,6 +34,23 @@ DROP = {".dockerenv"}
 STRICT_LINK_DIRS = ("opt/", "root/", "usr/local/")
 ARM64_ONLY_DIRS = ("usr/", "opt/venv/", "opt/tools/")
 EM_AARCH64 = 183
+SCAN_DIRS = ("opt/workbench/", "root/", "etc/")
+SCAN_MAX = 8 << 20
+# Chave privada só conta com o corpo base64; o cabeçalho sozinho aparece em
+# scanners e checklists de segredos.
+SECRETS = [
+    ("github-token", re.compile(rb"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b")),
+    ("github-pat", re.compile(rb"\bgithub_pat_[A-Za-z0-9_]{60,}")),
+    ("aws-key", re.compile(rb"\bAKIA[0-9A-Z]{16}\b")),
+    (
+        "private-key",
+        re.compile(rb"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\r?\n(?:[A-Za-z0-9+/=]{40,}\r?\n){3}"),
+    ),
+    ("google-access-token", re.compile(rb"\bya29\.[0-9A-Za-z_-]{30,}")),
+    ("google-refresh-token", re.compile(rb"\b1//0[0-9A-Za-z_-]{30,}")),
+    ("slack-token", re.compile(rb"\bxox[abprs]-[0-9A-Za-z-]{20,}")),
+    ("anthropic-key", re.compile(rb"\bsk-ant-[A-Za-z0-9_-]{30,}")),
+]
 REQUIRED = [
     "usr/bin/env",
     "usr/bin/bash",
@@ -54,17 +74,32 @@ REQUIRED = [
 
 
 class Sniff:
-    """Repassa um arquivo do tar guardando os primeiros 20 bytes (cabeçalho ELF)."""
+    """Repassa um arquivo do tar guardando o cabeçalho ELF e, se `keep`, o conteúdo."""
 
-    def __init__(self, f):
+    def __init__(self, f, keep):
         self.f = f
         self.head = b""
+        self.data = bytearray() if keep else None
 
     def read(self, n=-1):
         data = self.f.read(n)
         if len(self.head) < 20:
             self.head += data[: 20 - len(self.head)]
+        if self.data is not None:
+            self.data += data
         return data
+
+
+def placeholder(value):
+    """Valor de documentação/teste: EXAMPLE, poucos caracteres ou repetição longa."""
+    body = value.split(b"-----")[-1] if value.startswith(b"-----") else re.split(rb"[_.]", value, maxsplit=1)[-1]
+    return b"EXAMPLE" in value.upper() or len(set(body)) <= 4 or re.search(rb"(.)\1{7}", body) is not None
+
+
+def secrets_in(data):
+    if b"\0" in data[:8000]:
+        return []
+    return sorted({label for label, rx in SECRETS for m in rx.finditer(data) if not placeholder(m.group(0))})
 
 
 def elf_machine(head):
@@ -110,7 +145,7 @@ def log(*args):
 def main():
     src = tarfile.open(fileobj=sys.stdin.buffer, mode="r|")
     dst = tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT)
-    kinds, links, elf = {}, {}, {}
+    kinds, links, elf, leaks = {}, {}, {}, []
     seen_replace = set()
     count = 0
     for m in src:
@@ -131,11 +166,13 @@ def main():
         if m.issym():
             links[name] = m.linkname
         if m.isreg():
-            f = Sniff(src.extractfile(m))
+            f = Sniff(src.extractfile(m), name.startswith(SCAN_DIRS) and m.size <= SCAN_MAX)
             dst.addfile(m, f)
             mach = elf_machine(f.head)
             if mach is not None:
                 elf[name] = mach
+            if f.data is not None:
+                leaks += [(name, label) for label in secrets_in(bytes(f.data))]
         else:
             dst.addfile(m)
         count += 1
@@ -165,6 +202,10 @@ def main():
     if other:
         log(f"aviso: {other} ELF não-AArch64 fora de usr/, opt/venv/ e opt/tools/ (binários dentro de repositórios)")
     ok &= not wrong
+
+    for name, label in leaks:
+        log(f"ERRO: segredo ({label}) em /{name}")
+    ok &= not leaks
 
     for path in REQUIRED:
         final = resolve(path, kinds, links)
