@@ -102,8 +102,9 @@ impl RootfsExec {
         let mut cmd = Command::new(&self.proot);
         cmd.env_clear();
         cmd.env("PROOT_TMP_DIR", &self.proot_tmp);
-        // O proot do Termux é dinâmico e procura `libtalloc.so` ao lado dele
-        // (nativeLibraryDir); um proot estático ignora a variável.
+        // O proot do Termux é dinâmico e procura `libtalloc.so` e
+        // `libandroid-shmem.so` ao lado dele (nativeLibraryDir); um proot
+        // estático ignora a variável.
         if let Some(dir) = self.proot.parent() {
             cmd.env("LD_LIBRARY_PATH", dir);
         }
