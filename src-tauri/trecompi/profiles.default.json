@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "mode": "paid",
+  "fallback_chain": ["colab", "kaggle", "openrouter-free", "groq", "cerebras"],
+  "cooldowns": {
+    "rate_limited_secs": 120,
+    "payment_required_secs": 21600,
+    "unauthorized_secs": 86400,
+    "server_error_secs": 60,
+    "unreachable_secs": 45,
+    "low_balance_secs": 1800,
+    "gpu_refused_secs": 900
+  },
+  "colab": {
+    "session": "trecompi",
+    "gpu": "L4",
+    "fallback_gpu": "T4",
+    "models": {
+      "L4": "huihui_ai/Qwen4-abliterated:35b-a3b-ISTA-GSQ-RCO-IQ3_XXS",
+      "T4": "huihui_ai/Qwen4-abliterated:35b-a3b-ISTA-GSQ-RCO-IQ3_XXS"
+    },
+    "context": 32768,
+    "remote_port": 11434,
+    "local_port": 11434,
+    "colab_bin": "/root/.local/bin/colab",
+    "ssh_key": "/root/.ssh/id_ed25519",
+    "renew_after_secs": 3000,
+    "min_compute_units": 0.5,
+    "idle_stop_secs": 0
+  },
+  "profiles": [
+    {
+      "id": "colab",
+      "label": "Pago: Colab Qwen 4",
+      "kind": "colab",
+      "free": false,
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "",
+      "key_ref": null
+    },
+    {
+      "id": "kaggle",
+      "label": "Kaggle 2x T4",
+      "kind": "openai_compatible",
+      "free": true,
+      "base_url": "",
+      "model": "auto",
+      "prefer": ["qwen4", "qwen3"],
+      "key_ref": "trecompi.kaggle"
+    },
+    {
+      "id": "openrouter-free",
+      "label": "OpenRouter :free",
+      "kind": "openai_compatible",
+      "free": true,
+      "base_url": "https://openrouter.ai/api/v1",
+      "model": "auto",
+      "prefer": ["qwen4", "qwen3-coder", "qwen3", "deepseek", "llama"],
+      "require_suffix": ":free",
+      "key_ref": "trecompi.openrouter",
+      "headers": { "X-Title": "Trecompi Studio" }
+    },
+    {
+      "id": "groq",
+      "label": "Groq",
+      "kind": "openai_compatible",
+      "free": true,
+      "base_url": "https://api.groq.com/openai/v1",
+      "model": "auto",
+      "prefer": ["qwen4", "qwen3-32b", "qwen", "llama"],
+      "key_ref": "trecompi.groq"
+    },
+    {
+      "id": "cerebras",
+      "label": "Cerebras",
+      "kind": "openai_compatible",
+      "free": true,
+      "base_url": "https://api.cerebras.ai/v1",
+      "model": "auto",
+      "prefer": ["qwen4", "qwen-3-32b", "qwen", "llama"],
+      "key_ref": "trecompi.cerebras"
+    }
+  ]
+}

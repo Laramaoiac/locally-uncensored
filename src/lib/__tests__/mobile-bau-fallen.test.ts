@@ -130,14 +130,21 @@ describe('Falle C: libc bleibt dort, wo sysinfo auf iOS noch uebersetzt', () => 
 })
 
 describe('die Engine ist auf dem Handy immer dabei und am Desktop nie von selbst', () => {
-  it('Android und iOS bekommen die llama-Kisten ohne Feature', () => {
-    const mobile = cargoToml.slice(
-      cargoToml.indexOf("[target.'cfg(any(target_os = \"android\", target_os = \"ios\"))'.dependencies]"),
-    )
-    const block = mobile.slice(0, mobile.indexOf('\n[', 1))
-    const line = block.split('\n').find((l) => l.startsWith('llama-cpp-2 = '))
+  it('iOS bekommt die llama-Kisten ohne Feature, Android gar nicht (Trecompi Studio)', () => {
+    // Trecompi Studio: Android rechnet nie lokal (Colab, Kaggle, freie APIs),
+    // also baut sein Build kein llama.cpp (build.rs, cfg(lu_inproc)).
+    const blockOf = (header: string) => {
+      const rest = cargoToml.slice(cargoToml.indexOf(header))
+      return rest.slice(0, rest.indexOf('\n[', 1))
+    }
+    const ios = blockOf("[target.'cfg(target_os = \"ios\")'.dependencies]")
+    const line = ios.split('\n').find((l) => l.startsWith('llama-cpp-2 = '))
     expect(line).toBeDefined()
     expect(line).not.toContain('optional')
+    const android = blockOf("[target.'cfg(target_os = \"android\")'.dependencies]")
+    expect(android).not.toMatch(/^llama-cpp/m)
+    const mobile = blockOf("[target.'cfg(any(target_os = \"android\", target_os = \"ios\"))'.dependencies]")
+    expect(mobile).not.toMatch(/^llama-cpp/m)
   })
 
   it('macOS bekommt sie nur ueber das Feature inproc-engine', () => {

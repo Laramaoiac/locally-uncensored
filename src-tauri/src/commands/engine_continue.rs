@@ -22,7 +22,7 @@
 //! engine calls it.
 
 // Only called where the in-process engine is built.
-#![cfg_attr(not(any(mobile, all(target_os = "macos", feature = "inproc-engine"))), allow(dead_code))]
+#![cfg_attr(not(lu_inproc), allow(dead_code))]
 
 /// The text of the answer that is already there, ready for the prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]

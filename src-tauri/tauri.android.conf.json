@@ -18,7 +18,7 @@
     "externalBin": [],
     "resources": [],
     "android": {
-      "minSdkVersion": 24,
+      "minSdkVersion": 26,
       "versionCode": 30103001
     }
   },

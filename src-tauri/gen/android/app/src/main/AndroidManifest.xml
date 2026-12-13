@@ -15,6 +15,15 @@
          normal permission, so it adds no prompt of its own. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Trecompi Studio: extração do Debian no 1º boot (RootfsService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Trecompi Studio: /sdcard dentro do Debian e entrada do pbdump. Com
+         targetSdk 28 vale o armazenamento legado; o pedido em tempo de
+         execução fica na interface. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- No CAMERA permission on purpose: a photo attachment goes through the
          system camera by intent, which needs none. Declaring CAMERA would make
@@ -160,5 +169,11 @@
             android:name="android.support.FILE_PROVIDER_PATHS"
             android:resource="@xml/file_paths" />
         </provider>
+        <!-- Trecompi Studio: extrai assets/rootfs/trecompi.zst.* para
+             filesDir/rootfs no 1º boot. -->
+        <service
+            android:name=".RootfsService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

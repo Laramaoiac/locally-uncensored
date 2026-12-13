@@ -28,7 +28,21 @@ describe('Android manifest', () => {
     // FOREGROUND_SERVICE_DATA_SYNC, POST_NOTIFICATIONS, WAKE_LOCK) are NOT
     // here: they arrive together with the service that uses them, and Google
     // asks about a declared permission nothing uses.
-    expect(permissions()).toEqual(['ACCESS_NETWORK_STATE', 'INTERNET', 'MODIFY_AUDIO_SETTINGS', 'RECORD_AUDIO'])
+    // Trecompi Studio: FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC and
+    // POST_NOTIFICATIONS arrive with RootfsService (first-boot rootfs
+    // extraction); READ/WRITE_EXTERNAL_STORAGE give the embedded Debian and
+    // pbdump /sdcard (targetSdk 28, legacy storage).
+    expect(permissions()).toEqual([
+      'ACCESS_NETWORK_STATE',
+      'FOREGROUND_SERVICE',
+      'FOREGROUND_SERVICE_DATA_SYNC',
+      'INTERNET',
+      'MODIFY_AUDIO_SETTINGS',
+      'POST_NOTIFICATIONS',
+      'READ_EXTERNAL_STORAGE',
+      'RECORD_AUDIO',
+      'WRITE_EXTERNAL_STORAGE',
+    ])
   })
 
   it('is a phone app and not offered for Android TV', () => {
@@ -41,11 +55,11 @@ describe('Android manifest', () => {
     expect(code).toMatch(/android\.intent\.category\.LAUNCHER/)
   })
 
-  it('never asks for the camera or for storage', () => {
+  it('never asks for the camera or for media (Trecompi: storage is allowed)', () => {
     // A photo goes through the system camera by intent and files through the
     // system picker. With CAMERA declared Android demands it for the intent
     // as well, and wry's chrome client then prompts for it.
-    expect(xml()).not.toMatch(/uses-permission[^>]*\.(CAMERA|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_[A-Z]+)"/)
+    expect(xml()).not.toMatch(/uses-permission[^>]*\.(CAMERA|READ_MEDIA_[A-Z]+)"/)
   })
 
   it('allows cleartext only to its own loopback', () => {

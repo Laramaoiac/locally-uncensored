@@ -309,6 +309,12 @@ pub const ALLOWED: &[&str] = &[
 
 #[cfg_attr(not(mobile), allow(dead_code))]
 pub fn is_blocked(command: &str) -> bool {
+    // Trecompi Studio: no Android o shell do agente roda dentro do Debian
+    // embarcado (proot_bridge.rs, PRoot), não num processo do sistema.
+    #[cfg(target_os = "android")]
+    if matches!(command, "shell_execute" | "shell_execute_cancel") {
+        return false;
+    }
     BLOCKED.contains(&command)
 }
 

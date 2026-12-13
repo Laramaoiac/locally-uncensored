@@ -31,7 +31,11 @@ pub fn setup(app: &AppHandle) {
     native.on_event(move |event, payload| {
         if event == events::MEMORY_WARNING {
             let level = payload.get("level").and_then(|l| l.as_str()).unwrap_or("critical").to_string();
+            #[cfg(lu_inproc)]
             crate::commands::engine_inproc::on_memory_warning(&handle, &level);
+            // Android: no model in this process, nothing to give back.
+            #[cfg(not(lu_inproc))]
+            let _ = (&handle, level);
         }
     });
 }

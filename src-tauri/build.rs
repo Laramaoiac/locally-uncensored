@@ -23,6 +23,7 @@ mod mobile_page;
 mod phone_version;
 
 fn main() {
+    emit_inproc_cfg();
     emit_mobile_client_page();
     emit_android_page_size();
     emit_phone_version();
@@ -164,5 +165,22 @@ fn emit_mobile_client_page() {
     let out = std::path::Path::new(&out_dir).join(mobile_page::EMBED_NAME);
     if let Err(e) = std::fs::write(&out, page) {
         panic!("could not write the mobile client page to {}: {e}", out.display());
+    }
+}
+
+/// `cfg(lu_inproc)`: the in-process llama.cpp engine is part of this build.
+///
+/// Trecompi Studio (Android) runs every model remotely (Colab, Kaggle, free
+/// APIs), so the engine and the llama.cpp crates are left out of the Android
+/// build: no C++ compile of llama.cpp for aarch64-linux-android and no model
+/// in the app's memory. iOS keeps it, and a macOS build keeps it under the
+/// feature `inproc-engine` for its Metal test, exactly as before.
+/// Cargo.toml declares the llama.cpp crates for the same targets only.
+fn emit_inproc_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(lu_inproc)");
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let mac_test = os == "macos" && std::env::var_os("CARGO_FEATURE_INPROC_ENGINE").is_some();
+    if os == "ios" || mac_test {
+        println!("cargo::rustc-cfg=lu_inproc");
     }
 }

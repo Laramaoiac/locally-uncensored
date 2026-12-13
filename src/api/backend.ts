@@ -23,6 +23,8 @@ let _invoke: ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
 // Lives in its own store-free module so `main.tsx` can reach it without
 // hydrating `settingsStore` before the onboarding handover (api/in-tauri.ts).
 import { isTauri } from "./in-tauri";
+// Trecompi Studio: o host reservado do roteador nunca vai para a rede.
+import { isTrecompiUrl, trecompiFetch, TRECOMPI_HOST } from "../lib/trecompi/router-transport";
 export { isTauri };
 
 
@@ -112,6 +114,7 @@ export async function localFetch(
     timeoutMs?: number;
   }
 ): Promise<Response> {
+  if (isTrecompiUrl(url)) return trecompiFetch(url, options);
   if (!isTauri()) {
     // Mirror the Rust-side timeout in dev mode by chaining an
     // AbortController onto whatever signal the caller provided.
@@ -265,6 +268,7 @@ export async function localFetchStream(
   url: string,
   options?: { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal }
 ): Promise<Response> {
+  if (isTrecompiUrl(url)) return trecompiFetch(url, options);
   const method = options?.method || "GET";
   const body = options?.body;
   const extraHeaders = options?.headers;
@@ -1330,7 +1334,7 @@ const _registeredProxyHosts = new Set<string>()
 export async function ensureProxyAllowsHost(baseUrl: string): Promise<void> {
   if (!isTauri()) return
   const host = hostnameOf(baseUrl)
-  if (!host || isLoopbackHost(host)) return
+  if (!host || isLoopbackHost(host) || host === TRECOMPI_HOST) return
   if (_registeredProxyHosts.has(host)) return
   try {
     const invoke = await getInvoke()

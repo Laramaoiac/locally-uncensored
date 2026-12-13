@@ -33,3 +33,13 @@
 # Debug builds do not minify, so this can only ever be found by running the
 # release APK.
 -keep class androidx.core.content.FileProvider { *; }
+
+# Trecompi Studio: RootfsService.
+# zstd-jni chama métodos nativos por nome; o R8 não pode renomeá-los.
+-keep class com.github.luben.zstd.** { *; }
+# commons-compress cita codecs opcionais (brotli, xz, lzma, asm) que o
+# RootfsService não usa; sem isto o R8 para com "missing class".
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.brotli.dec.**
+-dontwarn org.tukaani.xz.**
+-dontwarn org.objectweb.asm.**

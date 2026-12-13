@@ -45,6 +45,9 @@ class MainActivity : TauriActivity() {
       navigationBarStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, 0x801B1B1B.toInt()),
     )
     super.onCreate(savedInstanceState)
+    // Trecompi Studio: extrai o Debian embarcado se ainda não estiver
+    // extraído (ou se o APK trouxe outra versão). Não faz nada nos outros boots.
+    RootfsService.startIfNeeded(this)
     window.setBackgroundDrawable(ColorDrawable(canvas))
     window.decorView.setBackgroundColor(canvas)
     val content = findViewById<ViewGroup>(android.R.id.content)

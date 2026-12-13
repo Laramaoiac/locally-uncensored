@@ -1,0 +1,444 @@
+/**
+ * Trecompi Studio: barra fixa do chat (Android).
+ *
+ * - Chave de modo `[Pago: Colab Qwen 4]` ⇄ `[Grátis: Auto-Free]`:
+ *   Pago = `set_active_profile('colab')` (Colab no topo da fallback_chain);
+ *   Grátis = `router_set_mode('free')` (só perfis gratuitos são tentados).
+ *   O perfil que de fato atende vem de `get_active_profile`.
+ * - Botão de energia da GPU: `colab_start_gpu` / `colab_stop_gpu`, com o estado
+ *   STOPPED / STARTING / RUNNING vindo do evento `trecompi://colab` e o saldo
+ *   de Compute Units de `colab_check_usage`. Se o Colab pedir login, a barra
+ *   abre a página do Google e pede o código (`colab_begin_login` /
+ *   `colab_finish_login`).
+ * - Destino das ferramentas do agente: Linux Local (PRoot) ⇄ Nuvem (Colab)
+ *   (`tools_set_target`).
+ * - Keep-alive: `colab_keepalive_tunnel` a cada 45 min enquanto a GPU está
+ *   ligada. O Rust já renova o túnel aos 50 min; isto cobre o caso de o app
+ *   ter ficado em segundo plano e o supervisor ter sido parado pelo sistema.
+ *
+ * Os avisos (troca de provedor, quedas) chegam por `onNotice`, que a tela
+ * transforma em toast.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { isTauri } from '../api/in-tauri'
+import { onTrecompiNotice, type FailReason } from '../lib/trecompi/router-transport'
+import { selectTrecompiModel } from '../lib/trecompi/provider-setup'
+import './TrecompiControlBar.css'
+
+type Mode = 'paid' | 'free'
+type GpuState = 'STOPPED' | 'STARTING' | 'RUNNING'
+type ExecTarget = 'local_proot' | 'cloud_colab'
+
+const KEEPALIVE_MS = 45 * 60 * 1000
+const EXEC_KEY = 'trecompi.execTarget'
+const MIN_CU = 0.5
+
+type ColabError =
+  | { kind: 'needsLogin' }
+  | { kind: 'lowBalance'; balance: number; minimum: number }
+  | { kind: 'gpuRefused'; gpu: string; detail: string }
+  | { kind: 'bootstrap'; code: string; detail: string }
+  | { kind: 'tunnel'; detail: string }
+  | { kind: 'spawn'; detail: string }
+  | { kind: 'cli'; command: string; exit: number | null; detail: string }
+  | { kind: 'busy' }
+
+type ColabPhase =
+  | { phase: 'off' }
+  | { phase: 'awaitingLogin'; url: string }
+  | { phase: 'allocating'; gpu: string }
+  | { phase: 'bootstrapping'; gpu: string; model: string }
+  | { phase: 'tunneling' }
+  | { phase: 'ready'; gpu: string; model: string; base_url: string }
+  | { phase: 'stopping' }
+  | { phase: 'failed'; error: ColabError }
+
+interface ColabUsage {
+  balance: number
+  ratePerHour: number
+  activeAssignments: number
+}
+
+type ColabEvent =
+  | { event: 'phase'; phase: ColabPhase }
+  | { event: 'log'; line: string }
+  | { event: 'usage'; usage: ColabUsage }
+  | { event: 'tunnelRenewed'; reason: string }
+
+type RouterEvent =
+  | { event: 'modeChanged'; mode: Mode }
+  | { event: 'cooledDown'; profile_id: string; reason: FailReason; secs: number }
+  | { event: 'switched'; from: string | null; to: string }
+
+interface ActiveProfile {
+  mode: Mode
+  profileId: string
+  target: { label: string; model: string }
+}
+
+export interface TrecompiControlBarProps {
+  /** Mostra um aviso curto (toast). */
+  onNotice: (text: string, tone?: 'default' | 'error') => void
+  /** Abre uma URL fora do app (login do Google). */
+  openUrl: (url: string) => Promise<unknown>
+}
+
+function gpuStateOf(p: ColabPhase): GpuState {
+  switch (p.phase) {
+    case 'ready':
+      return 'RUNNING'
+    case 'allocating':
+    case 'bootstrapping':
+    case 'tunneling':
+    case 'awaitingLogin':
+    case 'stopping':
+      return 'STARTING'
+    default:
+      return 'STOPPED'
+  }
+}
+
+function phaseText(p: ColabPhase): string {
+  switch (p.phase) {
+    case 'allocating':
+      return `Alocando ${p.gpu}…`
+    case 'bootstrapping':
+      return `Carregando ${p.model.split(':').pop() ?? p.model} na ${p.gpu}…`
+    case 'tunneling':
+      return 'Abrindo túnel 127.0.0.1:11434…'
+    case 'awaitingLogin':
+      return 'Aguardando login no Google…'
+    case 'stopping':
+      return 'Desligando…'
+    case 'ready':
+      return `${p.gpu} pronta`
+    default:
+      return ''
+  }
+}
+
+function colabErrorText(e: unknown): string {
+  const err = e as Partial<ColabError>
+  switch (err?.kind) {
+    case 'needsLogin':
+      return 'É preciso entrar na conta Google do Colab.'
+    case 'lowBalance':
+      return `Saldo ${err.balance?.toFixed(2)} CU, abaixo de ${err.minimum?.toFixed(2)} CU (INSUFFICIENT_CU).`
+    case 'gpuRefused':
+      return `O Colab negou a GPU ${err.gpu}: ${err.detail}`
+    case 'bootstrap':
+      return `Falha ao preparar o Ollama (${err.code}).`
+    case 'tunnel':
+      return `Túnel: ${err.detail}`
+    case 'spawn':
+      return `Linux embarcado indisponível: ${err.detail}`
+    case 'cli':
+      return `colab ${err.command}: ${err.detail}`
+    case 'busy':
+      return 'Já há uma operação da GPU em andamento.'
+    default:
+      return String(e)
+  }
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<T>(cmd, args)
+}
+
+function readExecTarget(): ExecTarget {
+  try {
+    return localStorage.getItem(EXEC_KEY) === 'cloud_colab' ? 'cloud_colab' : 'local_proot'
+  } catch {
+    return 'local_proot'
+  }
+}
+
+export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProps) {
+  const [mode, setMode] = useState<Mode>('paid')
+  const [active, setActive] = useState<ActiveProfile | null>(null)
+  const [phase, setPhase] = useState<ColabPhase>({ phase: 'off' })
+  const [usage, setUsage] = useState<ColabUsage | null>(null)
+  const [needsLogin, setNeedsLogin] = useState(false)
+  const [code, setCode] = useState('')
+  const [lastLog, setLastLog] = useState('')
+  const [execTarget, setExecTarget] = useState<ExecTarget>(readExecTarget)
+  const [busy, setBusy] = useState(false)
+  const noticeRef = useRef(onNotice)
+  noticeRef.current = onNotice
+  const gpu = gpuStateOf(phase)
+
+  const refreshActive = useCallback(async () => {
+    try {
+      const file = await call<{ mode: Mode }>('router_get_profiles')
+      setMode(file.mode)
+      setActive(await call<ActiveProfile>('get_active_profile'))
+    } catch {
+      // Nenhum perfil utilizável agora (GPU desligada no modo Pago, sem chaves...).
+      setActive(null)
+    }
+  }, [])
+
+  const refreshUsage = useCallback(async () => {
+    try {
+      setUsage(await call<ColabUsage>('colab_check_usage'))
+      setNeedsLogin(false)
+    } catch (e) {
+      if ((e as Partial<ColabError>)?.kind === 'needsLogin') setNeedsLogin(true)
+    }
+  }, [])
+
+  // Primeira montagem: entrada do provedor, estado e eventos.
+  useEffect(() => {
+    if (!isTauri()) return
+    selectTrecompiModel(false)
+    void refreshActive()
+    void call<ColabPhase>('colab_phase').then(setPhase).catch(() => undefined)
+    void refreshUsage()
+    void call('tools_set_target', { target: readExecTarget() }).catch(() => undefined)
+
+    const offNotice = onTrecompiNotice((n) => noticeRef.current(n.text, n.tone))
+    const unlisten: Array<() => void> = []
+    let alive = true
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      const a = await listen<ColabEvent>('trecompi://colab', ({ payload }) => {
+        if (payload.event === 'phase') {
+          setPhase(payload.phase)
+          if (payload.phase.phase === 'ready' || payload.phase.phase === 'off') void refreshActive()
+          if (payload.phase.phase === 'failed') noticeRef.current(colabErrorText(payload.phase.error), 'error')
+        } else if (payload.event === 'usage') {
+          setUsage(payload.usage)
+        } else if (payload.event === 'log') {
+          setLastLog(payload.line.replace(/^\[trecompi\]\s*/, '').slice(0, 90))
+        }
+      })
+      const b = await listen<RouterEvent>('trecompi://router', ({ payload }) => {
+        if (payload.event === 'modeChanged') {
+          setMode(payload.mode)
+          void refreshActive()
+        } else if (payload.event === 'switched') {
+          void refreshActive()
+        }
+      })
+      if (alive) unlisten.push(a, b)
+      else {
+        a()
+        b()
+      }
+    })
+    return () => {
+      alive = false
+      offNotice()
+      unlisten.forEach((u) => u())
+    }
+  }, [refreshActive, refreshUsage])
+
+  // Keep-alive do túnel a cada 45 min enquanto a GPU está ligada.
+  useEffect(() => {
+    if (gpu !== 'RUNNING') return
+    const timer = window.setInterval(() => {
+      call<string>('colab_keepalive_tunnel').catch((e) => noticeRef.current(`Túnel do Colab: ${colabErrorText(e)}`, 'error'))
+    }, KEEPALIVE_MS)
+    return () => window.clearInterval(timer)
+  }, [gpu])
+
+  const toggleMode = async () => {
+    setBusy(true)
+    try {
+      if (mode === 'paid') {
+        await call('router_set_mode', { mode: 'free' })
+        setMode('free')
+      } else {
+        await call('set_active_profile', { profileId: 'colab' })
+        setMode('paid')
+      }
+      selectTrecompiModel(true)
+      await refreshActive()
+    } catch (e) {
+      onNotice(`Não foi possível trocar o modo: ${String(e)}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const startLogin = async (): Promise<boolean> => {
+    try {
+      const url = await call<string | null>('colab_begin_login')
+      if (!url) {
+        setNeedsLogin(false)
+        return true
+      }
+      setNeedsLogin(true)
+      await openUrl(url)
+      onNotice('Entre na conta Google, copie o código e cole aqui.')
+      return false
+    } catch (e) {
+      onNotice(colabErrorText(e), 'error')
+      return false
+    }
+  }
+
+  const finishLogin = async () => {
+    if (!code.trim()) return
+    setBusy(true)
+    try {
+      const u = await call<ColabUsage>('colab_finish_login', { code: code.trim() })
+      setUsage(u)
+      setNeedsLogin(false)
+      setCode('')
+      onNotice(`Colab conectado. Saldo ${u.balance.toFixed(2)} CU.`)
+    } catch (e) {
+      onNotice(colabErrorText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const powerOn = async () => {
+    setBusy(true)
+    try {
+      await call<string>('colab_start_gpu')
+      if (mode !== 'paid') {
+        await call('set_active_profile', { profileId: 'colab' })
+        setMode('paid')
+      }
+      selectTrecompiModel(true)
+      void refreshUsage()
+    } catch (e) {
+      const err = e as Partial<ColabError>
+      if (err?.kind === 'needsLogin') {
+        await startLogin()
+      } else if (err?.kind === 'lowBalance' || err?.kind === 'gpuRefused') {
+        // Sem saldo ou sem GPU: o Colab sai da frente e o chat segue pelo próximo perfil.
+        try {
+          const reason = err.kind === 'lowBalance' ? `low_balance:${err.balance ?? 0}` : 'gpu_refused'
+          const answer = await call<{ notice: string }>('trigger_failover', { failedProfileId: 'colab', reason })
+          onNotice(`${colabErrorText(e)} ${answer.notice}`)
+        } catch (f) {
+          onNotice(`${colabErrorText(e)} Failover: ${String(f)}`, 'error')
+        }
+        await refreshActive()
+      } else {
+        onNotice(colabErrorText(e), 'error')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const powerOff = async () => {
+    setBusy(true)
+    try {
+      await call('colab_stop_gpu')
+      onNotice('GPU desligada. O consumo de Compute Units parou.')
+      void refreshUsage()
+      await refreshActive()
+    } catch (e) {
+      onNotice(colabErrorText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const chooseExec = async (next: ExecTarget) => {
+    if (next === execTarget) return
+    try {
+      await call('tools_set_target', { target: next })
+      setExecTarget(next)
+      try {
+        localStorage.setItem(EXEC_KEY, next)
+      } catch {
+        /* armazenamento indisponível: vale só nesta sessão */
+      }
+      if (next === 'cloud_colab' && gpu !== 'RUNNING') onNotice('Ferramentas na Nuvem precisam da GPU ligada.')
+    } catch (e) {
+      onNotice(`Destino das ferramentas: ${String(e)}`, 'error')
+    }
+  }
+
+  const lowCu = usage !== null && usage.balance < MIN_CU
+  const via = active && !(mode === 'paid' && active.profileId === 'colab') ? `via ${active.target.label}` : null
+
+  return (
+    <div className="m-tcb" data-testid="m-trecompi-bar">
+      <div className="m-tcb-row">
+        <button
+          type="button"
+          className={`m-tcb-mode ${mode === 'paid' ? 'is-paid' : 'is-free'}`}
+          onClick={() => void toggleMode()}
+          disabled={busy}
+          data-testid="m-trecompi-mode"
+        >
+          {mode === 'paid' ? 'Pago: Colab Qwen 4' : 'Grátis: Auto-Free'}
+        </button>
+
+        <div className="m-tcb-gpu">
+          <span className={`m-tcb-state is-${gpu.toLowerCase()}`} data-testid="m-trecompi-gpu-state">
+            {gpu}
+          </span>
+          <span className={`m-tcb-cu ${lowCu ? 'is-low' : ''}`} title="Compute Units">
+            {usage ? `${usage.balance.toFixed(2)} CU` : needsLogin ? 'sem login' : '— CU'}
+          </span>
+          <button
+            type="button"
+            className={`m-tcb-power ${gpu === 'RUNNING' ? 'is-on' : ''}`}
+            onClick={() => void (gpu === 'RUNNING' ? powerOff() : powerOn())}
+            disabled={busy || gpu === 'STARTING'}
+            data-testid="m-trecompi-power"
+          >
+            {gpu === 'RUNNING' ? 'Desligar GPU' : gpu === 'STARTING' ? 'Iniciando…' : 'Ligar GPU'}
+          </button>
+        </div>
+      </div>
+
+      <div className="m-tcb-row">
+        <div className="m-tcb-seg" role="radiogroup" aria-label="Onde as ferramentas rodam">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={execTarget === 'local_proot'}
+            className={execTarget === 'local_proot' ? 'is-on' : ''}
+            onClick={() => void chooseExec('local_proot')}
+            data-testid="m-trecompi-exec-local"
+          >
+            Linux Local (PRoot)
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={execTarget === 'cloud_colab'}
+            className={execTarget === 'cloud_colab' ? 'is-on' : ''}
+            onClick={() => void chooseExec('cloud_colab')}
+            data-testid="m-trecompi-exec-cloud"
+          >
+            Nuvem (Colab)
+          </button>
+        </div>
+        {via ? <span className="m-tcb-via">{via}</span> : null}
+      </div>
+
+      {gpu === 'STARTING' ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
+
+      {needsLogin && phase.phase !== 'ready' ? (
+        <div className="m-tcb-login">
+          <input
+            className="m-tcb-code"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="Código de autorização do Google"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-testid="m-trecompi-code"
+          />
+          <button type="button" onClick={() => void finishLogin()} disabled={busy || !code.trim()}>
+            Entrar
+          </button>
+          <button type="button" onClick={() => void startLogin()} disabled={busy}>
+            Abrir login
+          </button>
+        </div>
+      ) : null}
+    </div>
+  )
+}

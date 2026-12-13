@@ -5735,7 +5735,7 @@ pub(crate) fn stop_engine_on_request(state: &AppState) -> bool {
 /// (`engine_inproc::unload_for_memory`). Not a request in the sense of
 /// `stop_engine_on_request`: the mark that one sets belongs to the start of
 /// the desktop engine, and a phone start never reads or clears it.
-#[cfg(mobile)]
+#[cfg(lu_inproc)]
 pub(crate) fn stop_engine_for_memory(state: &AppState) -> bool {
     stop_engine_locked(state)
 }
@@ -6134,7 +6134,30 @@ pub(crate) fn with_phone_status(mut answer: serde_json::Value) -> serde_json::Va
     answer
 }
 
-#[cfg(mobile)]
+/// Android (Trecompi Studio): no local engine, see engine_off.rs.
+#[cfg(all(mobile, not(lu_inproc)))]
+fn start_bundled_engine_blocking(
+    _app: &AppHandle,
+    _state: &State<'_, AppState>,
+    _model_path: String,
+    _tuning: Option<EngineTuning>,
+    _port: Option<u16>,
+) -> Result<serde_json::Value, String> {
+    Err(super::engine_off::ENGINE_OFF.to_string())
+}
+
+/// Android (Trecompi Studio): no local embeddings engine either.
+#[cfg(all(mobile, not(lu_inproc)))]
+fn start_bundled_embed_blocking(
+    _app: &AppHandle,
+    _state: &State<'_, AppState>,
+    _model_path: String,
+    _port: Option<u16>,
+) -> Result<serde_json::Value, String> {
+    Err(super::engine_off::ENGINE_OFF.to_string())
+}
+
+#[cfg(lu_inproc)]
 fn start_bundled_engine_blocking(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -6242,7 +6265,7 @@ fn start_bundled_engine_blocking(
 }
 
 /// Load one model into this process and put its handle into the state.
-#[cfg(mobile)]
+#[cfg(lu_inproc)]
 fn load_into(
     state: &AppState,
     model_path: &str,
@@ -6323,7 +6346,7 @@ fn load_into(
 /// The embeddings engine of a phone. Always on the processor: there is no
 /// text to judge, so a card that computes garbage would go unnoticed, and the
 /// vectors would be wrong without anything looking wrong.
-#[cfg(mobile)]
+#[cfg(lu_inproc)]
 fn start_bundled_embed_blocking(
     app: &AppHandle,
     state: &State<'_, AppState>,

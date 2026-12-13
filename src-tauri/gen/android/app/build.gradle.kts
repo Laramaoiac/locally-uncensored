@@ -36,19 +36,47 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.purpledoubled.locallyuncensored"
-        minSdk = 24
-        targetSdk = 36
+        // Trecompi Studio: targetSdk 28 é o último em que o Android deixa um
+        // app sem root executar binários do próprio filesDir (o Debian do
+        // PRoot). A partir do 29 o SELinux nega execve() ali.
+        minSdk = 26
+        targetSdk = 28
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
-    if (hasReleaseKeystore) {
-        signingConfigs {
+    signingConfigs {
+        // Só V2/V3: a assinatura V1 (JAR) lê e assina cada entrada do APK, o
+        // que com gigabytes de rootfs deixa a instalação e o build lentos.
+        getByName("debug") {
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+        if (hasReleaseKeystore) {
             create("release") {
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
                 storeFile = file(keystoreProperties.getProperty("storeFile"))
                 storePassword = keystoreProperties.getProperty("storePassword")
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
             }
+        }
+    }
+    // Os blocos do rootfs ficam sem compressão no APK: o RootfsService lê
+    // com openFd/streaming, e recomprimir zstd só gastaria tempo de build.
+    androidResources {
+        noCompress += listOf("zst", "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "so")
+    }
+    // Bibliotecas extraídas para nativeLibraryDir na instalação: é de lá que
+    // libproot.so, libproot-loader.so e libpbdump.so são executados.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
     buildTypes {
@@ -92,6 +120,9 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
+    // Trecompi Studio: zstd + tar em streaming no RootfsService.
+    implementation("com.github.luben:zstd-jni:1.5.7-4@aar")
+    implementation("org.apache.commons:commons-compress:1.27.1")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

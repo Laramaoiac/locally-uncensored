@@ -25,6 +25,11 @@ mod shell_scope;
 #[cfg(desktop)]
 mod html_preview;
 mod cancel_registry;
+// Trecompi Studio: Colab, roteador de provedores, Linux embarcado e pbdump.
+mod colab_power;
+mod pbdump_native;
+mod profile_router;
+mod proot_bridge;
 mod commands;
 mod crash_report;
 mod disk;
@@ -1435,6 +1440,37 @@ pub fn run() {
             commands::saved_characters_backup::saved_characters_backup_read_index,
             #[cfg(mobile)]
             commands::saved_characters_backup::saved_characters_backup_read_photo,
+            // Trecompi Studio (commands/trecompi.rs).
+            commands::trecompi::get_active_profile,
+            commands::trecompi::set_active_profile,
+            commands::trecompi::trigger_failover,
+            commands::trecompi::reset_exhausted_profiles,
+            commands::trecompi::router_status,
+            commands::trecompi::router_set_mode,
+            commands::trecompi::router_get_profiles,
+            commands::trecompi::router_save_profiles,
+            commands::trecompi::router_chat,
+            commands::trecompi::router_chat_stream,
+            commands::trecompi::router_chat_cancel,
+            commands::trecompi::tools_set_target,
+            commands::trecompi::tools_get_target,
+            commands::trecompi::trecompi_set_api_key,
+            commands::trecompi::trecompi_has_api_key,
+            commands::trecompi::colab_check_usage,
+            commands::trecompi::colab_start_gpu,
+            commands::trecompi::colab_stop_gpu,
+            commands::trecompi::colab_keepalive_tunnel,
+            commands::trecompi::colab_begin_login,
+            commands::trecompi::colab_finish_login,
+            commands::trecompi::colab_cancel_login,
+            commands::trecompi::colab_phase,
+            commands::trecompi::colab_logout,
+            commands::trecompi::rootfs_status,
+            commands::trecompi::proot_exec,
+            commands::trecompi::proot_cancel,
+            commands::trecompi::pbdump_extract_cci,
+            commands::trecompi::pbdump_run,
+            commands::trecompi::run_pbdump_native,
         ])
         .setup(|app| {
             // TEST-LOGIN: test builds only (test_login.rs).
@@ -1455,6 +1491,12 @@ pub fn run() {
             // models live, and the engine starts hearing memory warnings.
             #[cfg(mobile)]
             commands::mobile_native::setup(app.handle());
+            // Trecompi Studio: estado do roteador, do Colab, do PRoot e do
+            // pbdump. Um erro aqui não impede o app de abrir; os comandos do
+            // Trecompi é que passam a responder que o estado falta.
+            if let Err(e) = commands::trecompi::setup(app.handle()) {
+                tracing::error!("trecompi setup: {e}");
+            }
 
             // DevTools for debug builds used to open HERE, on the still
             // hidden main window. Measured on macOS (2026-09-01, debug

@@ -37,8 +37,10 @@ pub struct DownloadProgress {
 /// below are one piece of code for both.
 #[cfg(desktop)]
 pub type EngineChild = Child;
-#[cfg(mobile)]
+#[cfg(lu_inproc)]
 pub type EngineChild = crate::commands::engine_inproc::InProcChild;
+#[cfg(all(mobile, not(lu_inproc)))]
+pub type EngineChild = crate::commands::engine_off::NoEngine;
 
 /// Handle to a running bundled `llama-server`. One model per process, so
 /// `model_path` identifies what's loaded and `port` is the loopback port the

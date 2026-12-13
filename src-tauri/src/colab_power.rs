@@ -1,0 +1,1044 @@
+//! Trecompi Studio: controle de GPU no Google Colab a partir do celular.
+//!
+//! Tudo roda dentro do Debian do PRoot, pelo `google-colab-cli` oficial
+//! (pacote `google-colab-cli`, comando `colab`):
+//!
+//! * login: o CLI não tem um subcomando `login`. O primeiro comando que precisa de
+//!   credencial abre o fluxo OAuth de "copiar e colar": imprime uma URL em
+//!   stderr e espera o código em stdin. [`ColabPower::begin_login`] devolve
+//!   essa URL para a interface e [`ColabPower::finish_login`] entrega o código.
+//!   O token fica no keyring do Python; dentro do PRoot não há Secret Service,
+//!   então o backend é `keyrings.alt` em arquivo (`PYTHON_KEYRING_BACKEND`).
+//! * `colab new -s <sessão> --gpu L4|T4`, `colab sessions`, `colab status`,
+//!   `colab usage`, `colab stop`.
+//! * bootstrap: `colab ssh -s <sessão> -- bash -c <script> ...` instala o
+//!   Ollama, sobe `ollama serve` só em loopback, baixa e carrega o modelo.
+//! * túnel: OpenSSH com o próprio `colab ssh --proxy-mode` como ProxyCommand,
+//!   encaminhando `127.0.0.1:<porta local>` do celular para o Ollama da VM.
+//!   O PRoot divide a rede com o app, então o chat alcança
+//!   `http://127.0.0.1:11434/v1` direto.
+//! * renovação: o token de proxy do runtime vale cerca de 1 h. O supervisor
+//!   derruba e recria o túnel antes disso (`renew_after`, padrão 50 min), e
+//!   também quando o túnel cai ou a sonda de saúde falha três vezes seguidas.
+//!   Cada nova conexão do ProxyCommand busca um token novo.
+//!
+//! Este módulo não depende do Tauri. Os comandos `#[tauri::command]` e o
+//! registro em `lib.rs` ficam num módulo fino separado.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin};
+use tokio::sync::{broadcast, Mutex};
+use tokio::task::JoinHandle;
+
+/// Script executado na VM. Fica num arquivo próprio para poder ser lido e
+/// testado com `bash -n` sem compilar o app.
+pub const BOOTSTRAP_SCRIPT: &str = include_str!("../trecompi/bootstrap_qwen4.sh");
+
+/// Marcador que o bootstrap_qwen4.sh imprime quando o modelo já está carregado na VRAM.
+const READY_MARKER: &str = "TRECOMPI_READY";
+
+/// Como entrar no Debian: o mesmo caminho do shell do agente (proot_bridge.rs).
+pub use crate::proot_bridge::RootfsExec;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Configuração
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ColabGpu {
+    L4,
+    T4,
+}
+
+impl ColabGpu {
+    pub fn as_flag(self) -> &'static str {
+        match self {
+            ColabGpu::L4 => "L4",
+            ColabGpu::T4 => "T4",
+        }
+    }
+}
+
+/// Tag do Ollama escolhida para o Trecompi (ollama.com/huihui_ai/qwen4-abliterated).
+/// Atenção: a página de tags lista 38 GB para ela, mais que os 24 GB da L4;
+/// o Ollama divide entre VRAM e RAM da VM.
+pub const QWEN4_ABLITERATED_IQ3_XXS: &str = "huihui_ai/Qwen4-abliterated:35b-a3b-ISTA-GSQ-RCO-IQ3_XXS";
+
+/// Lido do bloco `colab` do `profiles.json` (profile_router.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColabConfig {
+    /// Nome da sessão no CLI (`-s`).
+    pub session: String,
+    /// GPU pedida primeiro. Se o Colab recusar, tenta `fallback_gpu`.
+    pub gpu: ColabGpu,
+    pub fallback_gpu: Option<ColabGpu>,
+    /// Modelo por GPU, no formato que o `ollama pull` aceita
+    /// (`hf.co/<repo>:<quant>` ou uma tag da biblioteca do Ollama).
+    pub models: HashMap<ColabGpu, String>,
+    /// Contexto do `ollama serve` (OLLAMA_CONTEXT_LENGTH).
+    pub context: u32,
+    /// Porta do Ollama na VM.
+    pub remote_port: u16,
+    /// Porta em 127.0.0.1 no celular.
+    pub local_port: u16,
+    /// Caminho absoluto do `colab` dentro do rootfs. Absoluto porque o
+    /// ProxyCommand do ssh roda num shell sem login.
+    pub colab_bin: String,
+    /// Chave ed25519 usada no `colab ssh` (o servidor recusa RSA).
+    pub ssh_key: String,
+    /// Recria o túnel depois deste tempo (antes do token de 60 min vencer).
+    pub renew_after_secs: u64,
+    /// Abaixo deste saldo (compute units) o modo pago não sobe a GPU.
+    pub min_compute_units: f64,
+    /// Para a VM sozinho se o túnel ficar este tempo sem uso. 0 desliga.
+    pub idle_stop_secs: u64,
+}
+
+impl Default for ColabConfig {
+    fn default() -> Self {
+        let mut models = HashMap::new();
+        models.insert(ColabGpu::L4, QWEN4_ABLITERATED_IQ3_XXS.to_string());
+        models.insert(ColabGpu::T4, QWEN4_ABLITERATED_IQ3_XXS.to_string());
+        Self {
+            session: "trecompi".into(),
+            gpu: ColabGpu::L4,
+            fallback_gpu: Some(ColabGpu::T4),
+            models,
+            context: 32768,
+            remote_port: 11434,
+            local_port: 11434,
+            colab_bin: "/root/.local/bin/colab".into(),
+            ssh_key: "/root/.ssh/id_ed25519".into(),
+            renew_after_secs: 50 * 60,
+            min_compute_units: 0.5,
+            idle_stop_secs: 0,
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tipos de resultado e erro
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColabUsage {
+    pub balance: f64,
+    pub rate_per_hour: f64,
+    pub active_assignments: u32,
+}
+
+impl ColabUsage {
+    /// Horas restantes no ritmo atual (None quando nada está consumindo).
+    pub fn hours_left(&self) -> Option<f64> {
+        (self.rate_per_hour > 0.0).then(|| self.balance / self.rate_per_hour)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColabSessionInfo {
+    pub name: String,
+    pub endpoint: String,
+    pub hardware: String,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ColabError {
+    /// O CLI pediu login (fluxo OAuth copiar e colar).
+    NeedsLogin,
+    /// Saldo abaixo do mínimo configurado.
+    LowBalance { balance: f64, minimum: f64 },
+    /// O Colab negou a GPU (cota, entitlement, capacidade, limite de sessões).
+    GpuRefused { gpu: String, detail: String },
+    /// O script de bootstrap falhou na VM.
+    Bootstrap { code: String, detail: String },
+    /// O túnel não ficou saudável.
+    Tunnel { detail: String },
+    /// O processo nem chegou a rodar (PRoot, rootfs ausente...).
+    Spawn { detail: String },
+    /// Qualquer outra saída de erro do CLI.
+    Cli { command: String, exit: Option<i32>, detail: String },
+    /// Já existe uma operação de ligar/desligar em andamento.
+    Busy,
+}
+
+impl std::fmt::Display for ColabError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ColabError::NeedsLogin => write!(f, "Colab: é preciso entrar na conta Google"),
+            ColabError::LowBalance { balance, minimum } => {
+                write!(f, "Colab: saldo {balance:.2} CU, abaixo do mínimo {minimum:.2} CU")
+            }
+            ColabError::GpuRefused { gpu, detail } => write!(f, "Colab recusou a GPU {gpu}: {detail}"),
+            ColabError::Bootstrap { code, detail } => write!(f, "Bootstrap do Ollama falhou ({code}): {detail}"),
+            ColabError::Tunnel { detail } => write!(f, "Túnel com o Colab falhou: {detail}"),
+            ColabError::Spawn { detail } => write!(f, "Não foi possível iniciar o processo: {detail}"),
+            ColabError::Cli { command, exit, detail } => {
+                write!(f, "colab {command} saiu com {exit:?}: {detail}")
+            }
+            ColabError::Busy => write!(f, "Colab: já há uma operação em andamento"),
+        }
+    }
+}
+
+impl std::error::Error for ColabError {}
+
+/// Fase atual, para a barra superior do chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum ColabPhase {
+    Off,
+    AwaitingLogin { url: String },
+    Allocating { gpu: String },
+    Bootstrapping { gpu: String, model: String },
+    Tunneling,
+    Ready { gpu: String, model: String, base_url: String },
+    Stopping,
+    Failed { error: ColabError },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+pub enum ColabEvent {
+    Phase { phase: ColabPhase },
+    /// Uma linha de progresso do bootstrap ou do CLI.
+    Log { line: String },
+    Usage { usage: ColabUsage },
+    TunnelRenewed { reason: String },
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Parsing da saída do CLI
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// `colab usage` imprime exatamente três linhas rotuladas
+/// (colab_cli/consumption.py, `format_consumption_status`).
+pub fn parse_usage(text: &str) -> Option<ColabUsage> {
+    fn number_after<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+        let line = text.lines().find(|l| l.trim_start().starts_with(label))?;
+        let rest = line.trim_start()[label.len()..].trim();
+        rest.split(|c: char| c.is_whitespace() || c == '/').next()
+    }
+    let balance = number_after(text, "Current balance:")?.parse().ok()?;
+    let rate = number_after(text, "Usage rate:")?.parse().ok()?;
+    let active = number_after(text, "Active assignments:")
+        .and_then(|n| n.parse::<f64>().ok())
+        .map(|n| n as u32)
+        .unwrap_or(0);
+    Some(ColabUsage { balance, rate_per_hour: rate, active_assignments: active })
+}
+
+/// Linhas `[name] endpoint | Hardware: X | Shape: Y | Variant: Z[ | Status: W]`
+/// de `colab sessions` e `colab status` (`_format_session_line`).
+pub fn parse_session_lines(text: &str) -> Vec<ColabSessionInfo> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let rest = line.strip_prefix('[')?;
+            let (name, rest) = rest.split_once(']')?;
+            let mut parts = rest.split('|').map(str::trim);
+            let endpoint = parts.next()?.to_string();
+            let mut hardware = String::new();
+            let mut status = None;
+            for p in parts {
+                if let Some(v) = p.strip_prefix("Hardware:") {
+                    hardware = v.trim().to_string();
+                } else if let Some(v) = p.strip_prefix("Status:") {
+                    status = Some(v.trim().to_string());
+                }
+            }
+            Some(ColabSessionInfo { name: name.to_string(), endpoint, hardware, status })
+        })
+        .collect()
+}
+
+/// A URL de autorização que o fluxo OAuth imprime em stderr.
+fn find_auth_url(line: &str) -> Option<String> {
+    let t = line.trim();
+    (t.starts_with("https://accounts.google.com/") && t.contains("oauth")).then(|| t.to_string())
+}
+
+fn looks_like_login_prompt(text: &str) -> bool {
+    text.contains("To authorize colab-cli") || text.contains("Enter the authorization code")
+}
+
+/// Mensagens de `colab new` que significam "GPU negada" (colab_cli/commands/session.py).
+fn looks_like_gpu_refusal(text: &str) -> bool {
+    const MARKERS: [&str; 5] = [
+        "Allocation refused",
+        "quota or entitlement",
+        "temporarily unavailable",
+        "Backend rejected accelerator",
+        "timed out",
+    ];
+    MARKERS.iter().any(|m| text.contains(m))
+}
+
+/// `ERRO_<CODIGO>` impresso pelo bootstrap_qwen4.sh.
+fn bootstrap_error_code(text: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let i = l.find("ERRO_")?;
+        let code: String = l[i..].chars().take_while(|c| c.is_ascii_uppercase() || *c == '_').collect();
+        Some(code)
+    })
+}
+
+fn tail(text: &str, lines: usize) -> String {
+    let v: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    v[v.len().saturating_sub(lines)..].join("\n")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Controlador
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct PendingLogin {
+    child: Child,
+    stdin: ChildStdin,
+    /// Saída já lida, para parsear o `colab usage` depois do código.
+    captured: Arc<Mutex<String>>,
+}
+
+struct Tunnel {
+    supervisor: JoinHandle<()>,
+}
+
+struct Inner {
+    phase: ColabPhase,
+    login: Option<PendingLogin>,
+    tunnel: Option<Tunnel>,
+    last_usage: Option<ColabUsage>,
+    /// Atualizado pelo profile_router a cada requisição que passa pelo túnel.
+    last_traffic: Instant,
+}
+
+/// Dono único do ciclo de vida da GPU. Barato de clonar.
+#[derive(Clone)]
+pub struct ColabPower {
+    exec: Arc<RootfsExec>,
+    cfg: Arc<Mutex<ColabConfig>>,
+    inner: Arc<Mutex<Inner>>,
+    /// Impede dois `power_on`/`power_off` simultâneos.
+    op_lock: Arc<Mutex<()>>,
+    events: broadcast::Sender<ColabEvent>,
+    http: reqwest::Client,
+}
+
+impl ColabPower {
+    pub fn new(exec: RootfsExec, cfg: ColabConfig) -> Self {
+        let (events, _) = broadcast::channel(256);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .expect("reqwest client sem TLS customizado não falha");
+        Self {
+            exec: Arc::new(exec),
+            cfg: Arc::new(Mutex::new(cfg)),
+            inner: Arc::new(Mutex::new(Inner {
+                phase: ColabPhase::Off,
+                login: None,
+                tunnel: None,
+                last_usage: None,
+                last_traffic: Instant::now(),
+            })),
+            op_lock: Arc::new(Mutex::new(())),
+            events,
+            http,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<ColabEvent> {
+        self.events.subscribe()
+    }
+
+    pub async fn config(&self) -> ColabConfig {
+        self.cfg.lock().await.clone()
+    }
+
+    pub async fn set_config(&self, cfg: ColabConfig) {
+        *self.cfg.lock().await = cfg;
+    }
+
+    pub async fn phase(&self) -> ColabPhase {
+        self.inner.lock().await.phase.clone()
+    }
+
+    pub async fn last_usage(&self) -> Option<ColabUsage> {
+        self.inner.lock().await.last_usage.clone()
+    }
+
+    /// Base OpenAI-compatível do túnel, só quando está pronto.
+    pub async fn ready_base_url(&self) -> Option<String> {
+        match &self.inner.lock().await.phase {
+            ColabPhase::Ready { base_url, .. } => Some(base_url.clone()),
+            _ => None,
+        }
+    }
+
+    /// Modelo carregado na VM, só quando está pronto.
+    pub async fn ready_model(&self) -> Option<String> {
+        match &self.inner.lock().await.phase {
+            ColabPhase::Ready { model, .. } => Some(model.clone()),
+            _ => None,
+        }
+    }
+
+    /// Pronto e respondendo agora pelo túnel.
+    pub async fn is_healthy(&self) -> bool {
+        let port = self.cfg.lock().await.local_port;
+        self.ready_base_url().await.is_some() && Self::healthy(&self.http, port).await
+    }
+
+    /// Garante GPU + túnel no ar: não faz nada se já está saudável, senão
+    /// roda `power_on` (que reaproveita a sessão existente e o Ollama que já
+    /// estiver rodando na VM).
+    pub async fn ensure_ready(&self) -> Result<String, ColabError> {
+        if self.is_healthy().await {
+            if let Some(url) = self.ready_base_url().await {
+                return Ok(url);
+            }
+        }
+        self.power_on().await
+    }
+
+    /// O roteador chama isto a cada requisição servida pelo Colab.
+    pub async fn touch_traffic(&self) {
+        self.inner.lock().await.last_traffic = Instant::now();
+    }
+
+    async fn set_phase(&self, phase: ColabPhase) {
+        self.inner.lock().await.phase = phase.clone();
+        let _ = self.events.send(ColabEvent::Phase { phase });
+    }
+
+    fn log(&self, line: impl Into<String>) {
+        let _ = self.events.send(ColabEvent::Log { line: line.into() });
+    }
+
+    // ── execução do CLI ─────────────────────────────────────────────────────
+
+    /// Roda `colab <args>` até o fim e devolve (exit, stdout, stderr).
+    /// stdin fica fechado: se o CLI pedir login, `input()` recebe EOF e sai
+    /// com erro, que vira [`ColabError::NeedsLogin`].
+    async fn colab(&self, args: &[&str], timeout: Duration) -> Result<(Option<i32>, String, String), ColabError> {
+        let bin = self.cfg.lock().await.colab_bin.clone();
+        let mut argv: Vec<&str> = vec![bin.as_str()];
+        argv.extend_from_slice(args);
+        let child = self
+            .exec
+            .command(&argv, &[])
+            .spawn()
+            .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        let out = tokio::time::timeout(timeout, child.wait_with_output())
+            .await
+            .map_err(|_| ColabError::Cli {
+                command: args.join(" "),
+                exit: None,
+                detail: format!("sem resposta em {}s", timeout.as_secs()),
+            })?
+            .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        if looks_like_login_prompt(&stderr) || looks_like_login_prompt(&stdout) {
+            return Err(ColabError::NeedsLogin);
+        }
+        Ok((out.status.code(), stdout, stderr))
+    }
+
+    fn cli_error(command: &str, exit: Option<i32>, stdout: &str, stderr: &str) -> ColabError {
+        let detail = if stderr.trim().is_empty() { tail(stdout, 6) } else { tail(stderr, 6) };
+        ColabError::Cli { command: command.to_string(), exit, detail }
+    }
+
+    // ── login ───────────────────────────────────────────────────────────────
+
+    /// Começa o fluxo OAuth. Devolve `None` quando já há credencial válida
+    /// (nesse caso o saldo já fica em [`Self::last_usage`]).
+    pub async fn begin_login(&self) -> Result<Option<String>, ColabError> {
+        let bin = self.cfg.lock().await.colab_bin.clone();
+        let mut cmd = self.exec.command(&[bin.as_str(), "usage"], &[]);
+        cmd.stdin(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        let stdin = child.stdin.take().expect("stdin piped");
+        let stderr = child.stderr.take().expect("stderr piped");
+        let mut stdout = child.stdout.take().expect("stdout piped");
+
+        let captured = Arc::new(Mutex::new(String::new()));
+        {
+            let captured = captured.clone();
+            tokio::spawn(async move {
+                let mut buf = String::new();
+                let _ = stdout.read_to_string(&mut buf).await;
+                captured.lock().await.push_str(&buf);
+            });
+        }
+
+        let mut lines = BufReader::new(stderr).lines();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut url = None;
+        let mut err_text = String::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(left, lines.next_line()).await {
+                Ok(Ok(Some(line))) => {
+                    if let Some(u) = find_auth_url(&line) {
+                        url = Some(u);
+                        break;
+                    }
+                    err_text.push_str(&line);
+                    err_text.push('\n');
+                }
+                // stderr fechou: o processo terminou sem pedir login.
+                Ok(Ok(None)) | Ok(Err(_)) => break,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    return Err(ColabError::Cli {
+                        command: "usage".into(),
+                        exit: None,
+                        detail: "sem URL de login em 60 s".into(),
+                    });
+                }
+            }
+        }
+
+        match url {
+            Some(url) => {
+                // Continua drenando o stderr para o processo não travar no pipe.
+                tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+                self.inner.lock().await.login = Some(PendingLogin { child, stdin, captured });
+                self.set_phase(ColabPhase::AwaitingLogin { url: url.clone() }).await;
+                Ok(Some(url))
+            }
+            None => {
+                drop(stdin);
+                let status = child.wait().await.map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+                let out = captured.lock().await.clone();
+                match parse_usage(&out) {
+                    Some(u) if status.success() => {
+                        self.store_usage(u).await;
+                        Ok(None)
+                    }
+                    _ => Err(Self::cli_error("usage", status.code(), &out, &err_text)),
+                }
+            }
+        }
+    }
+
+    /// Entrega o código de autorização colado pelo usuário.
+    pub async fn finish_login(&self, code: &str) -> Result<ColabUsage, ColabError> {
+        let pending = self.inner.lock().await.login.take();
+        let Some(mut p) = pending else {
+            return Err(ColabError::Cli { command: "usage".into(), exit: None, detail: "nenhum login em andamento".into() });
+        };
+        let code = code.trim().replace(['\r', '\n'], "");
+        p.stdin
+            .write_all(format!("{code}\n").as_bytes())
+            .await
+            .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        drop(p.stdin);
+        let status = tokio::time::timeout(Duration::from_secs(90), p.child.wait())
+            .await
+            .map_err(|_| ColabError::Cli { command: "usage".into(), exit: None, detail: "troca do código expirou".into() })?
+            .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        // O leitor de stdout termina junto com o processo.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let out = p.captured.lock().await.clone();
+        let usage = parse_usage(&out).filter(|_| status.success()).ok_or_else(|| ColabError::Cli {
+            command: "usage".into(),
+            exit: status.code(),
+            detail: "código recusado ou saída inesperada".into(),
+        })?;
+        self.store_usage(usage.clone()).await;
+        self.set_phase(ColabPhase::Off).await;
+        Ok(usage)
+    }
+
+    /// Cancela um login pendente.
+    pub async fn cancel_login(&self) {
+        if let Some(mut p) = self.inner.lock().await.login.take() {
+            let _ = p.child.kill().await;
+        }
+        self.set_phase(ColabPhase::Off).await;
+    }
+
+    pub async fn logout(&self) -> Result<(), ColabError> {
+        self.power_off().await?;
+        let (code, out, err) = self.colab(&["logout"], Duration::from_secs(30)).await?;
+        if code != Some(0) {
+            return Err(Self::cli_error("logout", code, &out, &err));
+        }
+        Ok(())
+    }
+
+    // ── consultas ───────────────────────────────────────────────────────────
+
+    async fn store_usage(&self, u: ColabUsage) {
+        self.inner.lock().await.last_usage = Some(u.clone());
+        let _ = self.events.send(ColabEvent::Usage { usage: u });
+    }
+
+    /// `colab usage`.
+    pub async fn usage(&self) -> Result<ColabUsage, ColabError> {
+        let (code, out, err) = self.colab(&["usage"], Duration::from_secs(45)).await?;
+        let usage = parse_usage(&out).filter(|_| code == Some(0)).ok_or_else(|| Self::cli_error("usage", code, &out, &err))?;
+        self.store_usage(usage.clone()).await;
+        Ok(usage)
+    }
+
+    /// `colab sessions`: o que existe no backend agora.
+    pub async fn sessions(&self) -> Result<Vec<ColabSessionInfo>, ColabError> {
+        let (code, out, err) = self.colab(&["sessions"], Duration::from_secs(45)).await?;
+        if code != Some(0) {
+            return Err(Self::cli_error("sessions", code, &out, &err));
+        }
+        Ok(parse_session_lines(&out))
+    }
+
+    /// `colab status -s <sessão>`. `None` quando a sessão não existe.
+    pub async fn status(&self) -> Result<Option<ColabSessionInfo>, ColabError> {
+        let session = self.cfg.lock().await.session.clone();
+        let (code, out, err) = self.colab(&["status", "-s", &session], Duration::from_secs(45)).await?;
+        if code != Some(0) {
+            if err.contains("not found") {
+                return Ok(None);
+            }
+            return Err(Self::cli_error("status", code, &out, &err));
+        }
+        Ok(parse_session_lines(&out).into_iter().find(|s| s.name == session))
+    }
+
+    // ── ligar ───────────────────────────────────────────────────────────────
+
+    /// Liga a GPU de ponta a ponta: saldo, VM, Ollama, modelo, túnel.
+    /// Devolve a base OpenAI-compatível (`http://127.0.0.1:<porta>/v1`).
+    pub async fn power_on(&self) -> Result<String, ColabError> {
+        let _op = self.op_lock.try_lock().map_err(|_| ColabError::Busy)?;
+        match self.power_on_inner().await {
+            Ok(url) => Ok(url),
+            Err(e) => {
+                self.set_phase(ColabPhase::Failed { error: e.clone() }).await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn power_on_inner(&self) -> Result<String, ColabError> {
+        let cfg = self.cfg.lock().await.clone();
+
+        let usage = self.usage().await?;
+        if usage.balance < cfg.min_compute_units {
+            return Err(ColabError::LowBalance { balance: usage.balance, minimum: cfg.min_compute_units });
+        }
+
+        self.ensure_ssh_key(&cfg).await?;
+
+        let gpu = match self.status().await? {
+            Some(existing) => {
+                self.log(format!("reaproveitando sessão {} ({})", existing.name, existing.hardware));
+                if existing.hardware.to_uppercase().contains("L4") { ColabGpu::L4 } else { ColabGpu::T4 }
+            }
+            None => self.allocate(&cfg).await?,
+        };
+
+        let model = cfg
+            .models
+            .get(&gpu)
+            .cloned()
+            .ok_or_else(|| ColabError::Bootstrap { code: "SEM_MODELO".into(), detail: format!("nenhum modelo configurado para {}", gpu.as_flag()) })?;
+
+        self.set_phase(ColabPhase::Bootstrapping { gpu: gpu.as_flag().into(), model: model.clone() }).await;
+        self.bootstrap(&cfg, &model).await?;
+
+        self.set_phase(ColabPhase::Tunneling).await;
+        let base_url = self.start_tunnel(&cfg).await?;
+
+        self.set_phase(ColabPhase::Ready { gpu: gpu.as_flag().into(), model, base_url: base_url.clone() }).await;
+        Ok(base_url)
+    }
+
+    /// `colab new -s <sessão> --gpu <G>`, caindo para a GPU reserva se negada.
+    async fn allocate(&self, cfg: &ColabConfig) -> Result<ColabGpu, ColabError> {
+        let mut tries = vec![cfg.gpu];
+        if let Some(fb) = cfg.fallback_gpu.filter(|g| *g != cfg.gpu) {
+            tries.push(fb);
+        }
+        let mut last = None;
+        for gpu in tries {
+            self.set_phase(ColabPhase::Allocating { gpu: gpu.as_flag().into() }).await;
+            let (code, out, err) = self
+                .colab(&["new", "-s", &cfg.session, "--gpu", gpu.as_flag()], Duration::from_secs(300))
+                .await?;
+            if code == Some(0) {
+                self.log(format!("VM {} alocada", gpu.as_flag()));
+                return Ok(gpu);
+            }
+            let text = format!("{err}\n{out}");
+            if looks_like_gpu_refusal(&text) {
+                self.log(format!("{} negada: {}", gpu.as_flag(), tail(&text, 2)));
+                last = Some(ColabError::GpuRefused { gpu: gpu.as_flag().into(), detail: tail(&text, 3) });
+                continue;
+            }
+            return Err(Self::cli_error("new", code, &out, &err));
+        }
+        Err(last.unwrap_or(ColabError::GpuRefused { gpu: cfg.gpu.as_flag().into(), detail: "sem GPU".into() }))
+    }
+
+    /// Gera a chave ed25519 dentro do rootfs se ainda não existir.
+    async fn ensure_ssh_key(&self, cfg: &ColabConfig) -> Result<(), ColabError> {
+        let host_path = self.exec.rootfs.join(cfg.ssh_key.trim_start_matches('/'));
+        if host_path.exists() {
+            return Ok(());
+        }
+        let mut child = self
+            .exec
+            .command(
+                &["/bin/sh", "-c", "mkdir -p \"$(dirname \"$1\")\" && chmod 700 \"$(dirname \"$1\")\" && ssh-keygen -q -t ed25519 -N '' -C trecompi -f \"$1\"", "keygen", cfg.ssh_key.as_str()],
+                &[],
+            )
+            .spawn()
+            .map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        let status = child.wait().await.map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        if !status.success() {
+            return Err(ColabError::Tunnel { detail: "ssh-keygen falhou dentro do rootfs".into() });
+        }
+        Ok(())
+    }
+
+    /// Roda o bootstrap_qwen4.sh na VM, repassando cada linha como evento.
+    async fn bootstrap(&self, cfg: &ColabConfig, model: &str) -> Result<(), ColabError> {
+        let ctx = cfg.context.to_string();
+        let port = cfg.remote_port.to_string();
+        let argv = [
+            cfg.colab_bin.as_str(),
+            "ssh",
+            "-s",
+            cfg.session.as_str(),
+            "-i",
+            cfg.ssh_key.as_str(),
+            "--",
+            "bash",
+            "-c",
+            BOOTSTRAP_SCRIPT,
+            "trecompi-bootstrap",
+            model,
+            ctx.as_str(),
+            port.as_str(),
+        ];
+        let mut child = self.exec.command(&argv, &[]).spawn().map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        let stdout = child.stdout.take().expect("stdout piped");
+        let stderr = child.stderr.take().expect("stderr piped");
+
+        let err_buf = Arc::new(Mutex::new(String::new()));
+        {
+            let err_buf = err_buf.clone();
+            tokio::spawn(async move {
+                let mut r = BufReader::new(stderr).lines();
+                while let Ok(Some(l)) = r.next_line().await {
+                    let mut b = err_buf.lock().await;
+                    b.push_str(&l);
+                    b.push('\n');
+                }
+            });
+        }
+
+        let mut out_text = String::new();
+        let mut ready = false;
+        let mut reader = BufReader::new(stdout).lines();
+        // Baixar ~20 GB de pesos na VM leva minutos; 40 min é o teto.
+        let deadline = Instant::now() + Duration::from_secs(40 * 60);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(left, reader.next_line()).await {
+                Ok(Ok(Some(line))) => {
+                    if line.contains(READY_MARKER) {
+                        ready = true;
+                    }
+                    self.log(line.clone());
+                    out_text.push_str(&line);
+                    out_text.push('\n');
+                }
+                Ok(Ok(None)) | Ok(Err(_)) => break,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    return Err(ColabError::Bootstrap { code: "TIMEOUT".into(), detail: tail(&out_text, 5) });
+                }
+            }
+        }
+        let status = child.wait().await.map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        if ready && status.success() {
+            return Ok(());
+        }
+        let err_text = err_buf.lock().await.clone();
+        let all = format!("{out_text}\n{err_text}");
+        if looks_like_login_prompt(&all) {
+            return Err(ColabError::NeedsLogin);
+        }
+        Err(ColabError::Bootstrap {
+            code: bootstrap_error_code(&all).unwrap_or_else(|| format!("EXIT_{}", status.code().unwrap_or(-1))),
+            detail: tail(&all, 8),
+        })
+    }
+
+    // ── túnel ───────────────────────────────────────────────────────────────
+
+    fn tunnel_argv(cfg: &ColabConfig) -> Vec<String> {
+        let proxy = format!("{} ssh --proxy-mode -s {} -i {}", cfg.colab_bin, cfg.session, cfg.ssh_key);
+        vec![
+            "/usr/bin/ssh".into(),
+            "-N".into(),
+            "-T".into(),
+            "-i".into(),
+            cfg.ssh_key.clone(),
+            "-o".into(),
+            format!("ProxyCommand={proxy}"),
+            "-o".into(),
+            "StrictHostKeyChecking=no".into(),
+            "-o".into(),
+            "UserKnownHostsFile=/dev/null".into(),
+            "-o".into(),
+            "LogLevel=ERROR".into(),
+            "-o".into(),
+            "ExitOnForwardFailure=yes".into(),
+            "-o".into(),
+            "ServerAliveInterval=15".into(),
+            "-o".into(),
+            "ServerAliveCountMax=3".into(),
+            "-o".into(),
+            "ControlMaster=no".into(),
+            "-o".into(),
+            "ControlPath=none".into(),
+            "-L".into(),
+            format!("127.0.0.1:{}:127.0.0.1:{}", cfg.local_port, cfg.remote_port),
+            format!("root@colab-{}", cfg.session),
+        ]
+    }
+
+    fn spawn_tunnel(exec: &RootfsExec, cfg: &ColabConfig) -> std::io::Result<Child> {
+        let argv = Self::tunnel_argv(cfg);
+        let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let mut cmd = exec.command(&refs, &[]);
+        cmd.stdout(Stdio::null());
+        cmd.spawn()
+    }
+
+    async fn healthy(http: &reqwest::Client, local_port: u16) -> bool {
+        let url = format!("http://127.0.0.1:{local_port}/api/version");
+        matches!(http.get(url).send().await, Ok(r) if r.status().is_success())
+    }
+
+    async fn wait_healthy(http: &reqwest::Client, child: &mut Child, local_port: u16, within: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_string(&mut err).await;
+                }
+                return Err(format!("ssh saiu ({status}): {}", tail(&err, 4)));
+            }
+            if Self::healthy(http, local_port).await {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        Err("o túnel não respondeu em 45 s".into())
+    }
+
+    /// Sobe o túnel, espera ficar saudável e entrega a supervisão a uma task.
+    async fn start_tunnel(&self, cfg: &ColabConfig) -> Result<String, ColabError> {
+        self.stop_tunnel().await;
+        let mut child = Self::spawn_tunnel(&self.exec, cfg).map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        if let Err(detail) = Self::wait_healthy(&self.http, &mut child, cfg.local_port, Duration::from_secs(45)).await {
+            let _ = child.kill().await;
+            return Err(ColabError::Tunnel { detail });
+        }
+        self.inner.lock().await.last_traffic = Instant::now();
+        let supervisor = tokio::spawn(self.clone().supervise(child, cfg.clone()));
+        self.inner.lock().await.tunnel = Some(Tunnel { supervisor });
+        Ok(format!("http://127.0.0.1:{}/v1", cfg.local_port))
+    }
+
+    /// Mantém o túnel vivo: renovação programada, queda do ssh, sonda de
+    /// saúde, saldo e parada por ociosidade.
+    async fn supervise(self, mut child: Child, cfg: ColabConfig) {
+        let renew_after = Duration::from_secs(cfg.renew_after_secs.max(300));
+        let mut born = Instant::now();
+        let mut failures = 0u32;
+        let mut last_usage_check = Instant::now();
+        let mut tick = tokio::time::interval(Duration::from_secs(10));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        loop {
+            tick.tick().await;
+
+            let reason = if born.elapsed() >= renew_after {
+                Some("renovação programada do token")
+            } else if matches!(child.try_wait(), Ok(Some(_))) {
+                Some("o ssh caiu")
+            } else if !Self::healthy(&self.http, cfg.local_port).await {
+                failures += 1;
+                (failures >= 3).then_some("três sondas de saúde falharam")
+            } else {
+                failures = 0;
+                None
+            };
+
+            if let Some(reason) = reason {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let mut restarted = false;
+                for attempt in 0..3u64 {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_secs(3 * attempt)).await;
+                    }
+                    let Ok(mut c) = Self::spawn_tunnel(&self.exec, &cfg) else { continue };
+                    if Self::wait_healthy(&self.http, &mut c, cfg.local_port, Duration::from_secs(45)).await.is_ok() {
+                        child = c;
+                        restarted = true;
+                        break;
+                    }
+                    let _ = c.kill().await;
+                }
+                if !restarted {
+                    let error = ColabError::Tunnel { detail: format!("{reason}; não foi possível recriar o túnel") };
+                    self.inner.lock().await.tunnel = None;
+                    self.set_phase(ColabPhase::Failed { error }).await;
+                    return;
+                }
+                born = Instant::now();
+                failures = 0;
+                let _ = self.events.send(ColabEvent::TunnelRenewed { reason: reason.to_string() });
+            }
+
+            // Saldo a cada 5 min: abaixo do mínimo, desliga a VM para não
+            // queimar o resto e deixa o roteador cair para o modo grátis.
+            if last_usage_check.elapsed() >= Duration::from_secs(300) {
+                last_usage_check = Instant::now();
+                if let Ok(u) = self.usage().await {
+                    if u.balance < cfg.min_compute_units {
+                        let _ = child.kill().await;
+                        self.inner.lock().await.tunnel = None;
+                        let _ = self.colab(&["stop", "-s", &cfg.session], Duration::from_secs(90)).await;
+                        let error = ColabError::LowBalance { balance: u.balance, minimum: cfg.min_compute_units };
+                        self.set_phase(ColabPhase::Failed { error }).await;
+                        return;
+                    }
+                }
+            }
+
+            if cfg.idle_stop_secs > 0 {
+                let idle = self.inner.lock().await.last_traffic.elapsed();
+                if idle >= Duration::from_secs(cfg.idle_stop_secs) {
+                    let _ = child.kill().await;
+                    self.inner.lock().await.tunnel = None;
+                    self.log(format!("VM parada após {} min sem uso", idle.as_secs() / 60));
+                    let _ = self.colab(&["stop", "-s", &cfg.session], Duration::from_secs(90)).await;
+                    self.set_phase(ColabPhase::Off).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn stop_tunnel(&self) {
+        if let Some(t) = self.inner.lock().await.tunnel.take() {
+            // Abortar a task derruba o `Child` (kill_on_drop) junto.
+            t.supervisor.abort();
+        }
+    }
+
+    // ── desligar ────────────────────────────────────────────────────────────
+
+    /// Fecha o túnel e libera a VM (`colab stop`). Idempotente.
+    pub async fn power_off(&self) -> Result<(), ColabError> {
+        let _op = self.op_lock.lock().await;
+        self.set_phase(ColabPhase::Stopping).await;
+        self.stop_tunnel().await;
+        let session = self.cfg.lock().await.session.clone();
+        let result = match self.colab(&["stop", "-s", &session], Duration::from_secs(120)).await {
+            Ok((Some(0), _, _)) => Ok(()),
+            Ok((_, _, err)) if err.contains("not found") || err.contains("No active") => Ok(()),
+            Ok((code, out, err)) => Err(Self::cli_error("stop", code, &out, &err)),
+            Err(e) => Err(e),
+        };
+        match &result {
+            Ok(()) => self.set_phase(ColabPhase::Off).await,
+            Err(e) => self.set_phase(ColabPhase::Failed { error: e.clone() }).await,
+        }
+        result
+    }
+}
+
+/// Confere que o rootfs tem o que este módulo usa, antes de mostrar o botão.
+pub fn rootfs_ready(exec: &RootfsExec, cfg: &ColabConfig) -> Result<(), String> {
+    let need = [cfg.colab_bin.as_str(), "/usr/bin/ssh", "/usr/bin/ssh-keygen", "/bin/sh", "/usr/bin/env"];
+    let missing: Vec<&str> = need
+        .iter()
+        .copied()
+        .filter(|p| !exec.rootfs.join(Path::new(p.trim_start_matches('/'))).exists())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("faltam no rootfs: {}", missing.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_is_parsed_from_the_cli_format() {
+        let text = "Current balance: 87.35 compute units\nUsage rate: 1.71/hr\nActive assignments: 1\n";
+        let u = parse_usage(text).unwrap();
+        assert_eq!(u.balance, 87.35);
+        assert_eq!(u.rate_per_hour, 1.71);
+        assert_eq!(u.active_assignments, 1);
+        assert!((u.hours_left().unwrap() - 51.08).abs() < 0.01);
+    }
+
+    #[test]
+    fn usage_without_balance_is_none() {
+        assert!(parse_usage("[colab] Warning: failed to fetch compute-unit info").is_none());
+    }
+
+    #[test]
+    fn session_lines_are_parsed() {
+        let text = "[trecompi] gpu-l4-s-abc | Hardware: NVIDIA L4 | Shape: STANDARD | Variant: GPU | Status: IDLE\n";
+        let s = parse_session_lines(text);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].name, "trecompi");
+        assert_eq!(s[0].endpoint, "gpu-l4-s-abc");
+        assert_eq!(s[0].hardware, "NVIDIA L4");
+        assert_eq!(s[0].status.as_deref(), Some("IDLE"));
+    }
+
+    #[test]
+    fn refusals_and_bootstrap_codes_are_recognised() {
+        assert!(looks_like_gpu_refusal("[colab] Backend rejected accelerator 'L4'. You may not have quota or entitlement"));
+        assert!(!looks_like_gpu_refusal("[colab] Session 'x' created"));
+        assert_eq!(bootstrap_error_code("[trecompi] ERRO_PULL: hf.co/x").as_deref(), Some("ERRO_PULL"));
+        assert!(find_auth_url("  https://accounts.google.com/o/oauth2/auth?client_id=1").is_some());
+    }
+
+    #[test]
+    fn tunnel_forwards_loopback_only() {
+        let argv = ColabPower::tunnel_argv(&ColabConfig::default());
+        assert!(argv.iter().any(|a| a == "127.0.0.1:11434:127.0.0.1:11434"));
+        assert!(argv.iter().any(|a| a.starts_with("ProxyCommand=/root/.local/bin/colab ssh --proxy-mode -s trecompi")));
+    }
+}

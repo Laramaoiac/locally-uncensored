@@ -234,6 +234,18 @@ tauri-plugin-notification = "=2.4.0"
 # but one TLS implementation for both keeps the two builds behaving alike.
 # The rest is reqwest's default feature set minus the TLS part.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2", "stream", "blocking", "json", "multipart"] }
+# lu://oauth/callback and lu://remote: the intent filters of the Android
+# manifest and the URL scheme of the iOS Info.plist are written by this
+# plugin's build script from tauri.android.conf.json and tauri.ios.conf.json.
+# Pinned: 2.6 asks for tauri 2.12, the app is on 2.10.
+# Guard: src/lib/__tests__/android-manifest-security.test.ts
+tauri-plugin-deep-link = "=2.4.10"
+
+# ── iOS only ─────────────────────────────────────────────────────────────────
+# Trecompi Studio: the Android build carries no llama.cpp (build.rs,
+# `cfg(lu_inproc)`); models run on Colab or a remote API. iOS keeps the
+# in-process engine exactly as upstream had it for both phones.
+[target.'cfg(target_os = "ios")'.dependencies]
 # The in-process engine: llama.cpp compiled into the app, behind the same
 # HTTP surface the desktop sidecar has (commands/engine_inproc.rs).
 #
@@ -253,18 +265,9 @@ llama-cpp-sys-2 = { version = "=0.1.154", default-features = false, features = [
 # Streaming UTF-8 decoder for the token-by-token output: one character can
 # span two tokens. The same crate llama-cpp-2 uses for it.
 encoding_rs = "0.8"
-# lu://oauth/callback and lu://remote: the intent filters of the Android
-# manifest and the URL scheme of the iOS Info.plist are written by this
-# plugin's build script from tauri.android.conf.json and tauri.ios.conf.json.
-# Pinned: 2.6 asks for tauri 2.12, the app is on 2.10.
-# Guard: src/lib/__tests__/android-manifest-security.test.ts
-tauri-plugin-deep-link = "=2.4.10"
 
 # ── Android only ─────────────────────────────────────────────────────────────
 [target.'cfg(target_os = "android")'.dependencies]
-# libc++ linked statically into the app library, so the APK needs no
-# libc++_shared.so next to it. The feature only acts on Android.
-llama-cpp-2 = { version = "=0.1.154", default-features = false, features = ["common", "static-stdcxx"] }
 # stdout does not exist on Android. Log lines go to logcat under the tag "LU".
 tracing-android = "0.2"
 

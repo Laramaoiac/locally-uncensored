@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Trecompi Studio: bootstrap do Ollama numa VM do Google Colab.
+#
+# Executado pelo colab_power.rs via:
+#   colab ssh -s <sessão> -- bash -c "<este script>" trecompi-bootstrap <MODELO> <CTX> <PORTA>
+# Os três parâmetros chegam como argv separados ($1 $2 $3), nunca
+# interpolados no texto do script.
+#
+# Idempotente: rodar de novo numa VM que já tem o Ollama no ar só confere o
+# modelo e imprime o marcador de pronto.
+set -euo pipefail
+
+MODEL="${1:?modelo ausente}"
+CTX="${2:-32768}"
+PORT="${3:-11434}"
+LOG=/content/ollama-serve.log
+
+say() { printf '[trecompi] %s\n' "$*"; }
+
+if ! command -v nvidia-smi >/dev/null 2>&1 || ! nvidia-smi -L >/dev/null 2>&1; then
+  say "ERRO_SEM_GPU: a VM não expõe GPU NVIDIA"
+  exit 20
+fi
+say "GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader | head -n1)"
+
+# O instalador oficial do Ollama precisa de zstd para desempacotar.
+if ! command -v zstd >/dev/null 2>&1; then
+  say "instalando zstd"
+  DEBIAN_FRONTEND=noninteractive apt-get -qq update >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get -qq install -y zstd pciutils >/dev/null
+fi
+
+if ! command -v ollama >/dev/null 2>&1; then
+  say "instalando Ollama (script oficial)"
+  curl -fsSL https://ollama.com/install.sh | sh >/content/ollama-install.log 2>&1 \
+    || { say "ERRO_INSTALL: ver /content/ollama-install.log"; tail -n 20 /content/ollama-install.log; exit 21; }
+fi
+
+alive() { curl -fsS "http://127.0.0.1:${PORT}/api/version" >/dev/null 2>&1; }
+
+if ! alive; then
+  say "subindo ollama serve em 127.0.0.1:${PORT}"
+  # Só loopback: o celular chega pelo túnel SSH, nunca por porta pública.
+  OLLAMA_HOST="127.0.0.1:${PORT}" \
+  OLLAMA_KEEP_ALIVE=-1 \
+  OLLAMA_CONTEXT_LENGTH="${CTX}" \
+  OLLAMA_FLASH_ATTENTION=1 \
+  OLLAMA_KV_CACHE_TYPE=q8_0 \
+  nohup ollama serve >"${LOG}" 2>&1 &
+  for _ in $(seq 1 60); do
+    alive && break
+    sleep 1
+  done
+  alive || { say "ERRO_SERVE: ollama não respondeu"; tail -n 30 "${LOG}"; exit 22; }
+fi
+
+export OLLAMA_HOST="127.0.0.1:${PORT}"
+if ! ollama show "${MODEL}" >/dev/null 2>&1; then
+  say "baixando modelo ${MODEL}"
+  ollama pull "${MODEL}" 2>&1 | tr '\r' '\n' | grep -E 'success|error|pulling manifest' || true
+  ollama show "${MODEL}" >/dev/null 2>&1 || { say "ERRO_PULL: ${MODEL}"; exit 23; }
+fi
+
+# Carrega os pesos na VRAM agora, para a 1ª mensagem do chat não pagar o load.
+curl -fsS "http://127.0.0.1:${PORT}/api/generate" \
+  -d "{\"model\":\"${MODEL}\",\"prompt\":\"\",\"keep_alive\":-1}" >/dev/null \
+  || { say "ERRO_LOAD: ${MODEL}"; tail -n 30 "${LOG}"; exit 24; }
+
+say "TRECOMPI_READY model=${MODEL} port=${PORT}"

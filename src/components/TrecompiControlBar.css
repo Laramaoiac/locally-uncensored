@@ -1,0 +1,139 @@
+/* Trecompi Studio: barra fixa do chat. CSS próprio porque a interface do
+   celular (src/mobile) não usa Tailwind; as cores vêm dos tokens --m-*. */
+.m-tcb {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px var(--m-gutter, 16px);
+  border-bottom: 1px solid var(--m-hair, rgba(255, 255, 255, 0.08));
+  background: var(--m-surface, #1e1e1e);
+  color: var(--m-t1, #f3f4f6);
+  font-size: var(--m-text-caption, 0.8125rem);
+}
+
+.m-tcb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.m-tcb button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: var(--m-r-md, 10px);
+  border: 1px solid var(--m-edge, rgba(255, 255, 255, 0.14));
+  background: var(--m-fill, rgba(255, 255, 255, 0.06));
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.m-tcb button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.m-tcb-mode.is-paid {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+
+.m-tcb-mode.is-free {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.12);
+  color: var(--m-ok, #34d399);
+}
+
+.m-tcb-gpu {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.m-tcb-state {
+  font-family: var(--m-font-mono, monospace);
+  font-size: var(--m-text-label, 0.75rem);
+  padding: 2px 6px;
+  border-radius: var(--m-r-sm, 6px);
+  background: var(--m-fill-2, rgba(255, 255, 255, 0.1));
+  color: var(--m-t2, #d1d5db);
+}
+
+.m-tcb-state.is-running {
+  color: var(--m-ok, #34d399);
+}
+
+.m-tcb-state.is-starting {
+  color: var(--m-accent-text, #b1a6ff);
+}
+
+.m-tcb-cu {
+  font-family: var(--m-font-mono, monospace);
+  color: var(--m-t2, #d1d5db);
+}
+
+.m-tcb-cu.is-low {
+  color: var(--m-err, #f87171);
+}
+
+.m-tcb-power {
+  background: var(--m-accent, #a094f8) !important;
+  border-color: var(--m-accent-edge, #a094f8) !important;
+  color: var(--m-on-accent, #111) !important;
+}
+
+.m-tcb-power.is-on {
+  background: var(--m-err, #ef4444) !important;
+  border-color: var(--m-err, #ef4444) !important;
+  color: #fff !important;
+}
+
+.m-tcb-seg {
+  display: inline-flex;
+  border: 1px solid var(--m-edge, rgba(255, 255, 255, 0.14));
+  border-radius: var(--m-r-md, 10px);
+  overflow: hidden;
+}
+
+.m-tcb-seg button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-weight: 500;
+}
+
+.m-tcb-seg button.is-on {
+  background: var(--m-accent-soft, rgba(160, 148, 248, 0.14));
+  color: var(--m-accent-text, #b1a6ff);
+  font-weight: 600;
+}
+
+.m-tcb-via,
+.m-tcb-line {
+  color: var(--m-t3, #9ca3af);
+  font-size: var(--m-text-label, 0.75rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-tcb-login {
+  display: flex;
+  gap: 6px;
+}
+
+.m-tcb-code {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--m-r-md, 10px);
+  border: 1px solid var(--m-edge, rgba(255, 255, 255, 0.14));
+  background: var(--m-canvas, #141414);
+  color: inherit;
+  font-family: var(--m-font-mono, monospace);
+}

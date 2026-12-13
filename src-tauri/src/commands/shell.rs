@@ -857,6 +857,10 @@ fn cancelled_result(stdout: String) -> serde_json::Value {
 #[tauri::command]
 #[allow(non_snake_case)]
 pub async fn shell_execute_cancel(callId: String) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    if let Some(bridge) = crate::proot_bridge::ProotBridge::global() {
+        return Ok(bridge.cancel(&callId).await);
+    }
     let pid = shell_mark_cancelled(&callId);
     match pid {
         Some(p) => {
@@ -1002,7 +1006,18 @@ pub async fn shell_execute(
     callId: Option<String>,
     backgroundOnTimeout: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    tokio::task::spawn_blocking(move || {
+    // Trecompi Studio: no Android o shell do agente é o Debian embarcado.
+    // Mesma forma de resposta (stdout, stderr, exitCode, timedOut), mais o
+    // Output Guard (truncated, logPath). Caminhos são os do Debian.
+    #[cfg(target_os = "android")]
+    {
+        let _ = (shell, chatId, backgroundOnTimeout);
+        let bridge = crate::proot_bridge::ProotBridge::global()
+            .ok_or_else(|| "O Linux embarcado não foi iniciado.".to_string())?;
+        return bridge.run_as_agent_shell(command, args, workingDirectory.or(cwd), timeout, stdin, callId).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    return tokio::task::spawn_blocking(move || {
         shell_execute_sync(
             command,
             args,
@@ -1017,7 +1032,7 @@ pub async fn shell_execute(
         )
     })
     .await
-    .map_err(|e| format!("Task join error: {}", e))?
+    .map_err(|e| format!("Task join error: {}", e))?;
 }
 
 /// Mirrors `shell_execute`'s parameter list one-to-one on purpose — it is the

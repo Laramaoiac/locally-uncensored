@@ -31,8 +31,11 @@ pub mod engine_idle;
 pub mod engine_key;
 // The engine of a phone, where no sidecar can be started. Also built into a
 // macOS build with the feature `inproc-engine`, to test its Metal path.
-#[cfg(any(mobile, all(target_os = "macos", feature = "inproc-engine")))]
+#[cfg(lu_inproc)]
 pub mod engine_inproc;
+// Trecompi Studio: Android has no in-process engine (build.rs, lu_inproc).
+#[cfg(all(mobile, not(lu_inproc)))]
+pub mod engine_off;
 // Going on with a cut answer in the in-process engine. Built everywhere,
 // used only where that engine runs.
 pub mod engine_continue;
@@ -64,6 +67,7 @@ pub mod self_migrate;
 pub mod self_migrate_cmd;
 pub mod local_api;
 pub mod local_api_engine;
+pub mod trecompi;
 pub mod logging;
 pub mod media_cmds;
 // Create, 3D: open a model in Blender or have Blender make a .blend or FBX.

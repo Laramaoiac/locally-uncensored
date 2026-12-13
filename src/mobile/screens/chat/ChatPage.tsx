@@ -35,7 +35,7 @@ import { useRAGStore } from '../../../stores/ragStore'
 import { useSettingsStore } from '../../../stores/settingsStore'
 import { useVoiceStore } from '../../../stores/voiceStore'
 import { nav, useIsTop, useParams } from '../../nav'
-import { useAppLifecycle } from '../../platform'
+import { openExternal, useAppLifecycle } from '../../platform'
 import { EngineNotices } from '../../resilience/EngineNotices'
 import { useCloudOnline } from '../../resilience/useOnline'
 import { CHAT_STRINGS } from '../../strings/chat'
@@ -44,6 +44,8 @@ import { ChatNoticeSlot } from '../agent/ChatNoticeSlot'
 import { AgentToolGuard, ComposerAlerts, useComposerStatusParts } from '../agent/ComposerStatus'
 import { chatKey as agentChatKey } from '../agent/parts/chat-ref'
 import { isDeviceModel, leavesPhone, modelPlace } from '../../lib/model-place'
+import { isAndroid } from '../../../lib/device-kind'
+import { TrecompiControlBar } from '../../../components/TrecompiControlBar'
 import { canReport, reportForAnswer } from './parts/logic/policy'
 import { markStoppedByUser } from './parts/user-stop'
 import { openReport, storePolicy } from './parts/policy'
@@ -789,6 +791,8 @@ function ChatScreen({ chatId, conversation }: { chatId: string | null; conversat
 
   const banner = (
     <>
+      {/* Trecompi Studio: modo Pago/Grátis, GPU do Colab e destino das ferramentas. */}
+      {isAndroid() ? <TrecompiControlBar onNotice={(text, tone) => toast(text, { tone })} openUrl={openExternal} /> : null}
       <EngineNotices />
       {chatId ? <ChatNoticeSlot chatId={chatId} /> : null}
       {/* The notices above already show an engine error, with "Pick another model". This line only

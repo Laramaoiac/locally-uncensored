@@ -15,7 +15,7 @@
 //! nothing is ever attached and nothing is ever asked for.
 
 // The asking half is only called where the in-process engine is built.
-#![cfg_attr(not(any(mobile, all(target_os = "macos", feature = "inproc-engine"))), allow(dead_code))]
+#![cfg_attr(not(lu_inproc), allow(dead_code))]
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
