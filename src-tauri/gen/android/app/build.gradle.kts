@@ -69,8 +69,9 @@ android {
     }
     // Os blocos do rootfs ficam sem compressão no APK: o RootfsService lê
     // com openFd/streaming, e recomprimir zstd só gastaria tempo de build.
+    // Todos os sufixos .00 a .99: um bloco .10 comprimido derruba o openFd.
     androidResources {
-        noCompress += listOf("zst", "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "so")
+        noCompress += listOf("zst", "so") + (0..99).map { "%02d".format(it) }
     }
     // Bibliotecas extraídas para nativeLibraryDir na instalação: é de lá que
     // libproot.so, libproot-loader.so e libpbdump.so são executados.

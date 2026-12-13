@@ -50,11 +50,15 @@ class RootfsService : Service() {
     private const val ASSET_DIR = "rootfs"
     private const val CHUNK_PREFIX = "trecompi.zst."
     private const val VERSION_ASSET = "rootfs/trecompi.version"
+    /** Depois disto, uma versão que falhou só é tentada de novo com outro APK. */
+    private const val MAX_ATTEMPTS = 3
     private val running = AtomicBoolean(false)
 
     fun rootfsDir(ctx: Context) = File(ctx.filesDir, "rootfs")
     fun versionFile(ctx: Context) = File(ctx.filesDir, "rootfs.version")
     fun progressFile(ctx: Context) = File(ctx.filesDir, "rootfs.progress")
+    /** `<versão>\n<tentativas>` das extrações que falharam. */
+    fun failedFile(ctx: Context) = File(ctx.filesDir, "rootfs.failed")
 
     /** Os blocos do APK, em ordem numérica de sufixo (.00, .01 … .99, .100). */
     fun chunkNames(ctx: Context): List<String> =
@@ -73,11 +77,35 @@ class RootfsService : Service() {
 
     fun isCurrent(ctx: Context): Boolean =
       versionFile(ctx).let { it.isFile && it.readText().trim() == bundledVersion(ctx) } &&
-        File(rootfsDir(ctx), "usr/bin/env").exists()
+        hasEnv(rootfsDir(ctx))
+
+    /**
+     * `usr/bin/env` presente sem seguir links: um link absoluto do Debian
+     * resolvido no Android apontaria para fora do rootfs.
+     */
+    fun hasEnv(root: File): Boolean =
+      try {
+        Os.lstat(File(root, "usr/bin/env").path)
+        true
+      } catch (_: ErrnoException) {
+        false
+      }
+
+    /** Tentativas que já falharam com a versão `version`. */
+    fun failedAttempts(ctx: Context, version: String): Int =
+      try {
+        val lines = failedFile(ctx).readLines()
+        if (lines.firstOrNull()?.trim() == version) lines.getOrNull(1)?.trim()?.toIntOrNull() ?: 1 else 0
+      } catch (_: IOException) {
+        0
+      }
 
     /** Chamado pela MainActivity: só sobe o serviço se houver o que extrair. */
     fun startIfNeeded(ctx: Context) {
       if (running.get() || isCurrent(ctx) || chunkNames(ctx).isEmpty()) return
+      // Uma falha que se repete (rootfs malformado, sem espaço) não pode
+      // custar minutos de CPU e bateria a cada abertura do app.
+      if (failedAttempts(ctx, bundledVersion(ctx)) >= MAX_ATTEMPTS) return
       val intent = Intent(ctx, RootfsService::class.java)
       if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
     }
@@ -116,12 +144,18 @@ class RootfsService : Service() {
     try {
       if (isCurrent(this)) return
       extract()
+      failedFile(this).delete()
       writeProgress("done", 1, 1, null)
       finish("Linux pronto", false)
     } catch (t: Throwable) {
       Log.e(TAG, "extração falhou", t)
-      writeProgress("error", 0, 0, t.message ?: t.javaClass.simpleName)
-      finish("Falha ao preparar o Linux: ${t.message}", true)
+      val message = describe(t)
+      // Um rootfs pela metade ocupa gigabytes e não serve para nada.
+      versionFile(this).delete()
+      deleteTree(rootfsDir(this))
+      recordFailure()
+      writeProgress("error", 0, 0, message)
+      finish("Falha ao preparar o Linux: $message", true)
     } finally {
       running.set(false)
       stopForegroundCompat()
@@ -142,7 +176,7 @@ class RootfsService : Service() {
 
     // noCompress garante que cada bloco é armazenado sem compressão no APK,
     // então openFd funciona e dá o tamanho exato para o progresso.
-    val total = names.sumOf { name -> assets.openFd("$ASSET_DIR/$name").use { it.length } }
+    val total = names.sumOf { assetLength("$ASSET_DIR/$it") }
     val streams = names.map { assets.open("$ASSET_DIR/$it", android.content.res.AssetManager.ACCESS_STREAMING) }
     val counted = CountingStream(SequenceInputStream(Collections.enumeration(streams))) { read ->
       reportProgress(read, total)
@@ -192,12 +226,72 @@ class RootfsService : Service() {
     // antes impediria criar os arquivos dentro dele.
     for ((dir, mode) in dirModes.asReversed()) chmod(dir, mode or 0x1C0) // garante rwx do dono
 
+    unwrapSingleTopDir(root)
+    if (!hasEnv(root)) {
+      throw IOException("o arquivo do rootfs não tem usr/bin/env: não é um Debian (ou está dentro de mais de uma pasta)")
+    }
+
     File(root, "tmp").apply { mkdirs(); chmod(this, 0x1FF) } // 0777
     // /workspace é montado de filesDir/workspace (fora do rootfs): sobrevive
     // a uma nova extração. Dentro do rootfs fica só o ponto de montagem.
     File(root, "workspace").mkdirs()
     File(filesDir, "workspace/.logs").mkdirs()
     versionFile(this).writeText(version)
+  }
+
+  /**
+   * Um `tar` feito com `tar -C / debian-trecompi` põe tudo dentro de uma pasta.
+   * Se a raiz tem só uma pasta e é ela que tem `usr/bin/env`, o conteúdo dela
+   * sobe um nível (rename, sem copiar nada).
+   */
+  private fun unwrapSingleTopDir(root: File) {
+    if (hasEnv(root)) return
+    val children = root.listFiles() ?: return
+    val wrapper = children.singleOrNull() ?: return
+    if (!wrapper.isDirectory || !hasEnv(wrapper)) return
+    // Nome temporário antes: a pasta pode conter algo com o nome dela.
+    val moved = File(root, ".unwrap-${System.nanoTime()}")
+    if (!wrapper.renameTo(moved)) throw IOException("não foi possível mover ${wrapper.path}")
+    for (f in moved.listFiles() ?: emptyArray()) {
+      if (!f.renameTo(File(root, f.name))) throw IOException("não foi possível mover ${f.path}")
+    }
+    moved.delete()
+  }
+
+  /**
+   * Tamanho de um bloco. Armazenado sem compressão, openFd dá o tamanho
+   * exato; comprimido pelo AAPT (sufixo fora do noCompress), openFd falha e
+   * available() dá o tamanho descomprimido, que é o que o stream vai ler.
+   */
+  private fun assetLength(path: String): Long =
+    try {
+      assets.openFd(path).use { it.length }
+    } catch (_: IOException) {
+      assets.open(path).use { it.available().toLong() }
+    }
+
+  private fun recordFailure() {
+    val version = bundledVersion(this)
+    val attempts = failedAttempts(this, version) + 1
+    try {
+      failedFile(this).writeText("$version\n$attempts\n")
+    } catch (e: IOException) {
+      Log.w(TAG, "rootfs.failed: ${e.message}")
+    }
+  }
+
+  /** Mensagem para a pessoa; falta de espaço diz quanto o pacote ocupa. */
+  private fun describe(t: Throwable): String {
+    var cause: Throwable? = t
+    while (cause != null) {
+      val m = cause.message.orEmpty()
+      if (cause is ErrnoException && cause.errno == android.system.OsConstants.ENOSPC || m.contains("ENOSPC") || m.contains("No space left")) {
+        val packed = chunkNames(this).sumOf { assetLength("$ASSET_DIR/$it") }
+        return "sem espaço no aparelho: o Linux compactado tem ${packed / (1 shl 20)} MB e extraído ocupa várias vezes isso"
+      }
+      cause = cause.cause
+    }
+    return t.message ?: t.javaClass.simpleName
   }
 
   /**

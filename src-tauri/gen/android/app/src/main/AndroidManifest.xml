@@ -170,10 +170,13 @@
             android:resource="@xml/file_paths" />
         </provider>
         <!-- Trecompi Studio: extrai assets/rootfs/trecompi.zst.* para
-             filesDir/rootfs no 1º boot. -->
+             filesDir/rootfs no 1º boot. Processo próprio: a MainActivity
+             encerra o processo principal numa mudança de configuração, e a
+             extração (minutos) não pode morrer junto. -->
         <service
             android:name=".RootfsService"
             android:exported="false"
+            android:process=":rootfs"
             android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

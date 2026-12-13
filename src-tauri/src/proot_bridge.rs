@@ -102,6 +102,11 @@ impl RootfsExec {
         let mut cmd = Command::new(&self.proot);
         cmd.env_clear();
         cmd.env("PROOT_TMP_DIR", &self.proot_tmp);
+        // O proot do Termux é dinâmico e procura `libtalloc.so` ao lado dele
+        // (nativeLibraryDir); um proot estático ignora a variável.
+        if let Some(dir) = self.proot.parent() {
+            cmd.env("LD_LIBRARY_PATH", dir);
+        }
         if let Some(loader) = &self.loader {
             cmd.env("PROOT_LOADER", loader);
         }
@@ -419,6 +424,14 @@ impl ProotBridge {
         if let Some(id) = &req.call_id {
             self.running.lock().await.insert(id.clone(), cancel_tx);
         }
+        // Só um envio cancela. O remetente descartado (o mesmo call_id
+        // reaproveitado por outro comando, que tomou o lugar no mapa) não
+        // pode matar este processo.
+        let cancel_rx = async {
+            if cancel_rx.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
         let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(120_000).max(1000));
 
         let mut timed_out = false;
@@ -426,7 +439,7 @@ impl ProotBridge {
         let status = tokio::select! {
             s = child.wait() => s.ok(),
             _ = tokio::time::sleep(timeout) => { timed_out = true; None }
-            r = cancel_rx => { if r.is_ok() { cancelled = true; } None }
+            _ = cancel_rx => { cancelled = true; None }
         };
         if status.is_none() {
             // --kill-on-exit: matar o PRoot derruba a árvore inteira do convidado.
@@ -434,7 +447,12 @@ impl ProotBridge {
             let _ = child.wait().await;
         }
         if let Some(id) = &req.call_id {
-            self.running.lock().await.remove(id);
+            // O receptor deste comando já foi descartado pelo select!: só a
+            // entrada fechada é dele, uma aberta é de um comando mais novo.
+            let mut running = self.running.lock().await;
+            if running.get(id).is_some_and(|tx| tx.is_closed()) {
+                running.remove(id);
+            }
         }
 
         let stdout = String::from_utf8_lossy(&out_task.await.unwrap_or_default()).into_owned();
@@ -580,6 +598,66 @@ mod tests {
         b.set_target(ToolTarget::LocalProot, None).unwrap();
         assert!(b.cloud_shell().is_none());
         assert_eq!(serde_json::to_string(&ToolTarget::CloudColab).unwrap(), "\"cloud_colab\"");
+    }
+
+    /// Ponte com um "proot" de mentira que pula até `-w <cwd>` e executa o
+    /// resto (`/usr/bin/env -i ... /bin/bash -lc <cmd>`) no próprio host.
+    #[cfg(unix)]
+    fn fake_bridge(tag: &str) -> (ProotBridge, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("trecompi-bridge-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("rootfs/usr/bin")).unwrap();
+        std::fs::write(dir.join("rootfs/usr/bin/env"), b"").unwrap();
+        std::fs::write(dir.join("rootfs.version"), b"test").unwrap();
+        let proot = dir.join("libproot.so");
+        std::fs::write(&proot, "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in -w) shift 2; break;; *) shift;; esac; done\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&proot, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exec = RootfsExec {
+            proot,
+            loader: None,
+            rootfs: dir.join("rootfs"),
+            workspace: dir.join("workspace"),
+            proot_tmp: dir.join("tmp"),
+        };
+        (ProotBridge::new(exec), dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reused_call_id_neither_kills_the_first_nor_orphans_the_second() {
+        let (bridge, dir) = fake_bridge("reuse");
+        let bridge = Arc::new(bridge);
+        let req = |cmd: &str| ShellRequest { command: cmd.into(), call_id: Some("x".into()), timeout_ms: Some(20_000), ..Default::default() };
+
+        let b = bridge.clone();
+        let first = tokio::spawn(async move { b.run(req("sleep 1; echo primeiro")).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let b = bridge.clone();
+        let second = tokio::spawn(async move { b.run(req("exec sleep 15")).await });
+
+        let a = first.await.unwrap().unwrap();
+        assert_eq!(a.exit_code, 0, "o primeiro foi morto: {a:?}");
+        assert!(!a.cancelled);
+        assert_eq!(a.stdout.trim(), "primeiro");
+
+        // O fim do primeiro não pode ter tirado o segundo do mapa.
+        assert!(bridge.cancel("x").await, "o segundo comando ficou sem cancelamento");
+        let b = second.await.unwrap().unwrap();
+        assert!(b.cancelled && !b.timed_out);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_without_call_id_runs_to_the_end() {
+        let (bridge, dir) = fake_bridge("noid");
+        let r = bridge
+            .run(ShellRequest { command: "sleep 0.3; echo fim".into(), timeout_ms: Some(10_000), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!((r.exit_code, r.stdout.trim(), r.cancelled), (0, "fim", false));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
