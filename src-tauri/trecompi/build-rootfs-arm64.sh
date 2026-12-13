@@ -143,7 +143,7 @@ install_python() {
   tar -xzf /tmp/python.tar.gz -C /opt/venv --strip-components=1
   rm /tmp/python.tar.gz
   ln -sf python3 /opt/venv/bin/python
-  echo "python=$asset sha256=$sha" >>/tmp/manifest.extra
+  MANIFEST_EXTRA+="python=$asset sha256=$sha"$'\n'
 
   log "pip: google-colab-cli==$COLAB_CLI_VERSION keyrings.alt"
   /opt/venv/bin/python3 -m pip install -q --no-cache-dir --disable-pip-version-check --root-user-action=ignore \
@@ -173,7 +173,7 @@ install_tools() {
   local j
   for j in /opt/tools/apktool.jar /opt/tools/uber-apk-signer.jar; do
     unzip -tq "$j" >/dev/null || die "$j não é um jar válido"
-    echo "$(basename "$j") sha256=$(sha256sum "$j" | cut -d' ' -f1)" >>/tmp/manifest.extra
+    MANIFEST_EXTRA+="$(basename "$j") sha256=$(sha256sum "$j" | cut -d' ' -f1)"$'\n'
   done
   cat >/usr/local/bin/apktool <<'SH'
 #!/bin/sh
@@ -271,13 +271,12 @@ write_manifest() {
     echo "image=$IMAGE"
     echo "debian=$(cat /etc/debian_version)"
     echo "arch=$(dpkg --print-architecture)"
-    cat /tmp/manifest.extra
+    printf '%s' "$MANIFEST_EXTRA"
     echo "colab=$(/opt/venv/bin/python3 -m pip show google-colab-cli 2>/dev/null | sed -n 's/^Version: //p')"
     echo "keyrings.alt=$(/opt/venv/bin/python3 -m pip show keyrings.alt 2>/dev/null | sed -n 's/^Version: //p')"
-    dpkg-query -W -f='pkg ${Package}=${Version}\n' 'openjdk-*-jre-headless' git gcc cmake curl ca-certificates 2>/dev/null
+    dpkg-query -W -f='pkg ${Package}=${Version}\n' 'openjdk-*-jre-headless' git gcc cmake curl ca-certificates 2>/dev/null  || true
     cat "$B/repos.txt"
   } >"$m"
-  rm -f /tmp/manifest.extra
 }
 
 scan_secrets() {
@@ -382,6 +381,8 @@ host() {
 
 if [[ ${1:-} == --inside ]]; then
   B=/build
+  # Linhas extras do manifesto (python, jars); /tmp é limpo antes de gravá-lo.
+  MANIFEST_EXTRA=
   inside
 else
   host "$@"
