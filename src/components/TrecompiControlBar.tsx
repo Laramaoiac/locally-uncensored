@@ -146,6 +146,24 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   return invoke<T>(cmd, args)
 }
 
+interface RootfsStatus {
+  ready: boolean
+  prootPresent: boolean
+  progress: { state: 'extracting' | 'done' | 'error'; done: number; total: number; error?: string } | null
+}
+
+const ROOTFS_POLL_MS = 2000
+
+/** Texto da linha do Linux embarcado; `null` quando está pronto. */
+export function rootfsText(s: RootfsStatus | null): string | null {
+  if (!s || s.ready) return null
+  if (!s.prootPresent) return 'Linux local indisponível: libproot.so não veio no APK.'
+  const p = s.progress
+  if (p?.state === 'error') return `Falha ao preparar o Linux: ${p.error ?? 'erro desconhecido'}. Reabra o app para tentar de novo.`
+  if (p?.state === 'extracting' && p.total > 0) return `Preparando o Linux embarcado… ${Math.min(100, Math.floor((p.done * 100) / p.total))}%`
+  return 'Preparando o Linux embarcado…'
+}
+
 function readExecTarget(): ExecTarget {
   try {
     return localStorage.getItem(EXEC_KEY) === 'cloud_colab' ? 'cloud_colab' : 'local_proot'
@@ -164,6 +182,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const [lastLog, setLastLog] = useState('')
   const [execTarget, setExecTarget] = useState<ExecTarget>(readExecTarget)
   const [busy, setBusy] = useState(false)
+  const [rootfs, setRootfs] = useState<RootfsStatus | null>(null)
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const gpu = gpuStateOf(phase)
@@ -232,6 +251,30 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
       unlisten.forEach((u) => u())
     }
   }, [refreshActive, refreshUsage])
+
+  // Linux embarcado: o RootfsService extrai o Debian no 1º boot. Até ficar
+  // pronto, o shell do agente falha; a barra mostra o progresso em vez disso.
+  useEffect(() => {
+    if (!isTauri()) return
+    let timer: number | undefined
+    let alive = true
+    const poll = async () => {
+      try {
+        const s = await call<RootfsStatus>('rootfs_status')
+        if (!alive) return
+        setRootfs(s)
+        if (s.ready || !s.prootPresent || s.progress?.state === 'error') return
+      } catch {
+        if (!alive) return
+      }
+      timer = window.setTimeout(() => void poll(), ROOTFS_POLL_MS)
+    }
+    void poll()
+    return () => {
+      alive = false
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [])
 
   // Keep-alive do túnel a cada 45 min enquanto a GPU está ligada.
   useEffect(() => {
@@ -416,6 +459,12 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
         </div>
         {via ? <span className="m-tcb-via">{via}</span> : null}
       </div>
+
+      {rootfsText(rootfs) ? (
+        <div className={`m-tcb-line ${rootfs?.progress?.state === 'error' || rootfs?.prootPresent === false ? 'is-error' : ''}`} data-testid="m-trecompi-rootfs">
+          {rootfsText(rootfs)}
+        </div>
+      ) : null}
 
       {gpu === 'STARTING' ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
 

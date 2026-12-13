@@ -62,13 +62,19 @@ class RootfsService : Service() {
         .filter { it.startsWith(CHUNK_PREFIX) && it.removePrefix(CHUNK_PREFIX).all(Char::isDigit) }
         .sortedBy { it.removePrefix(CHUNK_PREFIX).toInt() }
 
-    /** Versão do rootfs que está no APK: `rootfs/trecompi.version`, ou o versionCode. */
+    /**
+     * Versão do rootfs que está no APK: `rootfs/trecompi.version`, gravado pelo
+     * script de build. Sem ele, versionCode + hora da instalação: o versionCode
+     * do Tauri é fixo entre builds, então só ele faria um APK novo, com outro
+     * rootfs, manter o Debian antigo já extraído.
+     */
     fun bundledVersion(ctx: Context): String =
       try {
-        ctx.assets.open(VERSION_ASSET).bufferedReader().use { it.readText().trim() }
+        ctx.assets.open(VERSION_ASSET).bufferedReader().use { it.readText().trim() }.ifEmpty { throw IOException("vazio") }
       } catch (_: IOException) {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
-        "vc-${if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()}"
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        "vc-$code-${info.lastUpdateTime}"
       }
 
     fun isCurrent(ctx: Context): Boolean =
