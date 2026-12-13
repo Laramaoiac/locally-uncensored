@@ -38,6 +38,31 @@ fi
 
 alive() { curl -fsS "http://127.0.0.1:${PORT}/api/version" >/dev/null 2>&1; }
 
+# Lê o stream JSON de /api/pull e imprime o andamento de cada camada.
+PULL_PROGRESS='
+import json, sys, time
+status, pct, at = None, -5, 0.0
+for raw in sys.stdin:
+    try:
+        m = json.loads(raw)
+    except ValueError:
+        continue
+    if "error" in m:
+        print("[trecompi] erro do pull: " + str(m["error"]))
+        sys.exit(1)
+    st, total, done = m.get("status", ""), m.get("total"), m.get("completed")
+    if st != status:
+        status, pct, at = st, -5, 0.0
+        if not total:
+            print("[trecompi] " + st)
+    # Camadas pequenas (template, licença) não merecem porcentagem.
+    if total and total >= 100_000_000 and done is not None:
+        p, now = int(done * 100 / total), time.time()
+        if p >= pct + 5 or now - at >= 30:
+            print("[trecompi] baixando %d%% de %.1f GB" % (p, total / 1e9))
+            pct, at = p, now
+'
+
 if ! alive; then
   say "subindo ollama serve em 127.0.0.1:${PORT}"
   # Só loopback: o celular chega pelo túnel SSH, nunca por porta pública.
@@ -57,7 +82,11 @@ fi
 export OLLAMA_HOST="127.0.0.1:${PORT}"
 if ! ollama show "${MODEL}" >/dev/null 2>&1; then
   say "baixando modelo ${MODEL}"
-  ollama pull "${MODEL}" 2>&1 | tr '\r' '\n' | grep -E 'success|error|pulling manifest' || true
+  # Pela API, não pelo `ollama pull`: a barra de progresso do CLI é uma
+  # linha só com códigos de terminal. Aqui sai uma linha a cada 5% ou 30 s.
+  python3 -c 'import json, sys; print(json.dumps({"model": sys.argv[1]}))' "${MODEL}" \
+    | curl -fsSN "http://127.0.0.1:${PORT}/api/pull" -d @- \
+    | python3 -u -c "${PULL_PROGRESS}" || true
   ollama show "${MODEL}" >/dev/null 2>&1 || { say "ERRO_PULL: ${MODEL}"; exit 23; }
 fi
 

@@ -121,6 +121,36 @@
   white-space: nowrap;
 }
 
+.m-tcb-fail {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--m-err, #f87171);
+  font-size: var(--m-text-label, 0.75rem);
+}
+
+.m-tcb-fail-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.m-tcb-log {
+  margin: 0;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--m-r-md, 10px);
+  border: 1px solid var(--m-edge, rgba(255, 255, 255, 0.14));
+  background: var(--m-canvas, #141414);
+  color: var(--m-t2, #d1d5db);
+  font-family: var(--m-font-mono, monospace);
+  font-size: 0.6875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .m-tcb-login {
   display: flex;
   gap: 6px;

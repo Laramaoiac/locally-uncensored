@@ -18,9 +18,15 @@ describe('fallback_chain sem nada pronto', () => {
   })
 
   it('com a GPU ainda iniciando, manda esperar em vez de ligar de novo', () => {
-    const hint = exhaustedHint([skip('colab', 'colabOff'), ...freeChain], true)
+    const hint = exhaustedHint([skip('colab', 'colabOff'), ...freeChain], 'starting')
     expect(hint).toContain('ainda está iniciando')
     expect(hint).not.toContain('Toque em "Ligar GPU"')
+  })
+
+  it('com o início da GPU falho, aponta o motivo na barra em vez de mandar esperar', () => {
+    const hint = exhaustedHint([skip('colab', 'colabOff'), ...freeChain], 'failed')
+    expect(hint).toContain('Registro')
+    expect(hint).not.toContain('ainda está iniciando')
   })
 
   it('no modo Grátis sem chaves, manda passar para o Colab', () => {

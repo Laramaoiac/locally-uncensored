@@ -32,6 +32,18 @@ type ExecTarget = 'local_proot' | 'cloud_colab'
 const KEEPALIVE_MS = 45 * 60 * 1000
 const EXEC_KEY = 'trecompi.execTarget'
 const MIN_CU = 0.5
+const LOG_LINES = 40
+
+/** O que cada código do bootstrap_qwen4.sh quer dizer. */
+const BOOTSTRAP_CODES: Record<string, string> = {
+  ERRO_SEM_GPU: 'a VM veio sem GPU',
+  ERRO_INSTALL: 'o Ollama não instalou na VM',
+  ERRO_SERVE: 'o Ollama não subiu na VM',
+  ERRO_PULL: 'o Ollama não conseguiu baixar o modelo (confira o nome do modelo)',
+  ERRO_LOAD: 'o modelo não carregou na GPU (pode não caber na memória)',
+  TIMEOUT: 'passou de 40 min sem terminar',
+  EXIT_255: 'a conexão SSH com a VM caiu ou foi recusada',
+}
 
 type ColabError =
   | { kind: 'needsLogin' }
@@ -133,8 +145,11 @@ function colabErrorText(e: unknown): string {
       return `Saldo ${err.balance?.toFixed(2)} CU, abaixo de ${err.minimum?.toFixed(2)} CU (INSUFFICIENT_CU).`
     case 'gpuRefused':
       return `O Colab negou a GPU ${err.gpu}: ${err.detail}`
-    case 'bootstrap':
-      return `Falha ao preparar o Ollama (${err.code}).`
+    case 'bootstrap': {
+      const what = BOOTSTRAP_CODES[err.code ?? ''] ?? `código ${err.code}`
+      const last = lastLine(err.detail)
+      return `Falha ao preparar o Ollama: ${what}.${last ? ` Última linha: ${last}` : ''}`
+    }
     case 'tunnel':
       return `Túnel: ${err.detail}`
     case 'spawn':
@@ -148,6 +163,11 @@ function colabErrorText(e: unknown): string {
     default:
       return String(e)
   }
+}
+
+function lastLine(text: string | undefined): string {
+  const lines = (text ?? '').split('\n').map((l) => l.trim()).filter(Boolean)
+  return (lines[lines.length - 1] ?? '').slice(0, 160)
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -171,6 +191,8 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const [needsLogin, setNeedsLogin] = useState(false)
   const [code, setCode] = useState('')
   const [lastLog, setLastLog] = useState('')
+  const [logLines, setLogLines] = useState<string[]>([])
+  const [showLog, setShowLog] = useState(false)
   const [execTarget, setExecTarget] = useState<ExecTarget>(readExecTarget)
   const [busy, setBusy] = useState(false)
   // Ligar e desligar têm estado próprio: "Desligar GPU" precisa funcionar
@@ -230,6 +252,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
           setUsage(payload.usage)
         } else if (payload.event === 'log') {
           setLastLog(payload.line.replace(/^\[trecompi\]\s*/, '').slice(0, 90))
+          setLogLines((prev) => [...prev, payload.line].slice(-LOG_LINES))
         }
       })
       const b = await listen<RouterEvent>('trecompi://router', ({ payload }) => {
@@ -322,12 +345,16 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
 
   const powerOn = async () => {
     setPowering(true)
+    setShowLog(false)
+    setLogLines([])
     try {
-      await call<string>('colab_start_gpu')
+      // Ligar a GPU é escolher o Colab: o chat passa a esperar por ela em vez
+      // de tentar os perfis grátis enquanto ela sobe.
       if (mode !== 'paid') {
         await call('set_active_profile', { profileId: 'colab' })
         setMode('paid')
       }
+      await call<string>('colab_start_gpu')
       selectTrecompiModel(true)
       void refreshUsage()
     } catch (e) {
@@ -394,7 +421,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
           type="button"
           className={`m-tcb-mode ${mode === 'paid' ? 'is-paid' : 'is-free'}`}
           onClick={() => void toggleMode()}
-          disabled={busy}
+          disabled={busy || starting || shuttingDown}
           data-testid="m-trecompi-mode"
         >
           {mode === 'paid' ? 'Pago: Colab Qwen 4' : 'Grátis: Auto-Free'}
@@ -459,6 +486,22 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
       </div>
 
       {starting || shuttingDown ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
+
+      {phase.phase === 'failed' && !starting ? (
+        <div className="m-tcb-fail" role="alert" data-testid="m-trecompi-failure">
+          <span className="m-tcb-fail-text">{colabErrorText(phase.error)}</span>
+          {logLines.length > 0 ? (
+            <button type="button" onClick={() => setShowLog((v) => !v)} aria-expanded={showLog} data-testid="m-trecompi-log-toggle">
+              {showLog ? 'Fechar registro' : 'Registro'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {showLog && phase.phase === 'failed' ? (
+        <pre className="m-tcb-log" data-testid="m-trecompi-log">
+          {logLines.join('\n')}
+        </pre>
+      ) : null}
 
       {needsLogin && phase.phase !== 'ready' ? (
         <div className="m-tcb-login">

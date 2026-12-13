@@ -363,6 +363,40 @@ async fn join_output(reader: JoinHandle<String>) -> String {
     }
 }
 
+/// Tira as sequências de controle de terminal (cor, cursor, barra de
+/// progresso) que o `ollama pull` e o ssh escrevem mesmo sem TTY.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // CSI: ESC [ parâmetros ... letra final.
+                Some('[') => {
+                    for f in chars.by_ref() {
+                        if ('@'..='~').contains(&f) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: ESC ] ... BEL ou ESC \.
+                Some(']') => {
+                    while let Some(f) = chars.next() {
+                        if f == '\u{7}' || (f == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn tail(text: &str, lines: usize) -> String {
     let v: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     v[v.len().saturating_sub(lines)..].join("\n")
@@ -782,12 +816,12 @@ impl ColabPower {
         self.ensure_ssh_key(&cfg).await?;
 
         self.log(format!("procurando a sessão {}", cfg.session));
-        let gpu = match self.status().await? {
+        let (gpu, reused) = match self.status().await? {
             Some(existing) => {
                 self.log(format!("reaproveitando sessão {} ({})", existing.name, existing.hardware));
-                if existing.hardware.to_uppercase().contains("L4") { ColabGpu::L4 } else { ColabGpu::T4 }
+                (if existing.hardware.to_uppercase().contains("L4") { ColabGpu::L4 } else { ColabGpu::T4 }, true)
             }
-            None => self.allocate(&cfg).await?,
+            None => (self.allocate(&cfg).await?, false),
         };
 
         let model = cfg
@@ -797,7 +831,9 @@ impl ColabPower {
             .ok_or_else(|| ColabError::Bootstrap { code: "SEM_MODELO".into(), detail: format!("nenhum modelo configurado para {}", gpu.as_flag()) })?;
 
         self.set_phase(ColabPhase::Bootstrapping { gpu: gpu.as_flag().into(), model: model.clone() }).await;
-        self.bootstrap(&cfg, &model).await?;
+        // Um túnel velho ocupa uma das conexões SSH que o plano permite na VM.
+        self.stop_tunnel().await;
+        self.bootstrap(&cfg, &model, reused).await?;
 
         self.set_phase(ColabPhase::Tunneling).await;
         let base_url = self.start_tunnel(&cfg).await?;
@@ -855,25 +891,13 @@ impl ColabPower {
     }
 
     /// Roda o bootstrap_qwen4.sh na VM, repassando cada linha como evento.
-    async fn bootstrap(&self, cfg: &ColabConfig, model: &str) -> Result<(), ColabError> {
-        let ctx = cfg.context.to_string();
-        let port = cfg.remote_port.to_string();
-        let argv = [
-            cfg.colab_bin.as_str(),
-            "ssh",
-            "-s",
-            cfg.session.as_str(),
-            "-i",
-            cfg.ssh_key.as_str(),
-            "--",
-            "bash",
-            "-c",
-            BOOTSTRAP_SCRIPT,
-            "trecompi-bootstrap",
-            model,
-            ctx.as_str(),
-            port.as_str(),
-        ];
+    ///
+    /// `reused`: a VM já existia, então pode haver uma conexão SSH de uma
+    /// tentativa anterior presa nela; `--force` derruba essas conexões antes
+    /// (senão o Colab responde HTTP 429, "Already-active SSH session").
+    async fn bootstrap(&self, cfg: &ColabConfig, model: &str, reused: bool) -> Result<(), ColabError> {
+        let argv = Self::bootstrap_argv(cfg, model, reused);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let mut child = self.exec.command(&argv, &[]).spawn().map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
         let stdout = child.stdout.take().expect("stdout piped");
         let stderr = child.stderr.take().expect("stderr piped");
@@ -881,9 +905,16 @@ impl ColabPower {
         let err_buf = Arc::new(Mutex::new(String::new()));
         {
             let err_buf = err_buf.clone();
+            let events = self.events.clone();
             tokio::spawn(async move {
                 let mut r = BufReader::new(stderr).lines();
                 while let Ok(Some(l)) = r.next_line().await {
+                    let l = strip_ansi(&l);
+                    // Os avisos do `colab ssh` ([colab] ...) e do ssh vão para
+                    // o registro da barra: é onde o motivo de uma falha aparece.
+                    if !l.trim().is_empty() {
+                        let _ = events.send(ColabEvent::Log { line: l.clone() });
+                    }
                     let mut b = err_buf.lock().await;
                     b.push_str(&l);
                     b.push('\n');
@@ -900,10 +931,13 @@ impl ColabPower {
             let left = deadline.saturating_duration_since(Instant::now());
             match tokio::time::timeout(left, reader.next_line()).await {
                 Ok(Ok(Some(line))) => {
+                    let line = strip_ansi(&line);
                     if line.contains(READY_MARKER) {
                         ready = true;
                     }
-                    self.log(line.clone());
+                    if !line.trim().is_empty() {
+                        self.log(line.clone());
+                    }
                     out_text.push_str(&line);
                     out_text.push('\n');
                 }
@@ -930,6 +964,18 @@ impl ColabPower {
     }
 
     // ── túnel ───────────────────────────────────────────────────────────────
+
+    fn bootstrap_argv(cfg: &ColabConfig, model: &str, force: bool) -> Vec<String> {
+        let mut argv: Vec<String> = vec![cfg.colab_bin.clone(), "ssh".into(), "-s".into(), cfg.session.clone(), "-i".into(), cfg.ssh_key.clone()];
+        if force {
+            argv.push("--force".into());
+        }
+        argv.extend(
+            ["--", "bash", "-c", BOOTSTRAP_SCRIPT, "trecompi-bootstrap", model, cfg.context.to_string().as_str(), cfg.remote_port.to_string().as_str()]
+                .map(String::from),
+        );
+        argv
+    }
 
     fn tunnel_argv(cfg: &ColabConfig) -> Vec<String> {
         let proxy = format!("{} ssh --proxy-mode -s {} -i {}", cfg.colab_bin, cfg.session, cfg.ssh_key);
@@ -1148,6 +1194,13 @@ mod tests {
         assert_eq!(u.rate_per_hour, 1.71);
         assert_eq!(u.active_assignments, 1);
         assert!((u.hours_left().unwrap() - 51.08).abs() < 0.01);
+    }
+
+    #[test]
+    fn terminal_codes_are_stripped_from_the_log() {
+        // Linha real do `ollama pull` na barra do S23 (13.12.2026).
+        let raw = "verifying sha256 digest \u{280f} \u{1b}[K\u{1b}[?25h\u{1b}[?2026l\u{1b}[?2026h\u{1b}[?25l\u{1b}[1Gpulling manifest \u{1b}]0;t\u{7}ok\r";
+        assert_eq!(strip_ansi(raw), "verifying sha256 digest \u{280f} pulling manifest ok");
     }
 
     #[test]

@@ -173,7 +173,7 @@ async function routeErrorResponse(err: unknown): Promise<Response> {
       const name = await labelOf(a.profileId)
       parts.push(a.outcome.kind === 'failed' ? `${name}: ${reasonText(a.outcome.reason, a.profileId)}` : `${name}: ${skipText(a.outcome.reason.kind)}`)
     }
-    const hint = exhaustedHint(e.attempts ?? [], await colabStarting())
+    const hint = exhaustedHint(e.attempts ?? [], await colabPhase())
     const message = `Nenhum provedor da fallback_chain respondeu. ${parts.join('; ')}${hint ? `. ${hint}` : ''}`
     notice(hint ?? 'Todos os provedores falharam. Veja a mensagem no chat.', 'error')
     return jsonResponse(503, { error: { message, code: 'TRECOMPI_EXHAUSTED' } })
@@ -193,21 +193,27 @@ async function routeErrorResponse(err: unknown): Promise<Response> {
 }
 
 /** A GPU do Colab está no meio do "Ligar GPU". */
-async function colabStarting(): Promise<boolean> {
+async function colabPhase(): Promise<ColabState> {
   try {
     const { invoke } = await import('@tauri-apps/api/core')
     const p = await invoke<{ phase: string }>('colab_phase')
-    return ['checking', 'allocating', 'bootstrapping', 'tunneling'].includes(p.phase)
+    if (['checking', 'allocating', 'bootstrapping', 'tunneling'].includes(p.phase)) return 'starting'
+    return p.phase === 'failed' ? 'failed' : 'other'
   } catch {
-    return false
+    return 'other'
   }
 }
 
+type ColabState = 'starting' | 'failed' | 'other'
+
 /** O que fazer quando nada respondeu porque nada estava pronto. */
-export function exhaustedHint(attempts: RouterAttempt[], colabStarting = false): string | null {
+export function exhaustedHint(attempts: RouterAttempt[], colab: ColabState = 'other'): string | null {
   const skipped = (kind: string) => attempts.some((a) => a.outcome.kind === 'skipped' && a.outcome.reason.kind === kind)
-  if (skipped('colabOff') && colabStarting) {
+  if (skipped('colabOff') && colab === 'starting') {
     return 'A GPU do Colab ainda está iniciando: espere aparecer RUNNING e mande a mensagem de novo.'
+  }
+  if (skipped('colabOff') && colab === 'failed') {
+    return 'A GPU do Colab não conseguiu iniciar: o motivo está em vermelho na barra (toque em "Registro" para ver os detalhes).'
   }
   if (skipped('colabOff')) {
     return 'Toque em "Ligar GPU" e espere aparecer RUNNING (a primeira vez leva alguns minutos); depois mande a mensagem de novo.'
