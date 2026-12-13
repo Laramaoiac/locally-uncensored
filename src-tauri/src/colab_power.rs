@@ -189,9 +189,10 @@ impl std::fmt::Display for ColabError {
             ColabError::Bootstrap { code, detail } => write!(f, "Bootstrap do Ollama falhou ({code}): {detail}"),
             ColabError::Tunnel { detail } => write!(f, "Túnel com o Colab falhou: {detail}"),
             ColabError::Spawn { detail } => write!(f, "Não foi possível iniciar o processo: {detail}"),
-            ColabError::Cli { command, exit, detail } => {
-                write!(f, "colab {command} saiu com {exit:?}: {detail}")
+            ColabError::Cli { command, exit: Some(code), detail } => {
+                write!(f, "colab {command} saiu com código {code}: {detail}")
             }
+            ColabError::Cli { command, exit: None, detail } => write!(f, "colab {command}: {detail}"),
             ColabError::Busy => write!(f, "Colab: já há uma operação em andamento"),
         }
     }
