@@ -147,7 +147,9 @@ fi
 # ── proot ───────────────────────────────────────────────────────────────────
 # O Android só extrai para nativeLibraryDir arquivos lib*.so, então o
 # libtalloc.so.2 do Termux vira libtalloc.so e o proot passa a pedir esse
-# nome, sem RUNPATH (o app passa LD_LIBRARY_PATH=nativeLibraryDir).
+# nome. RUNPATH $ORIGIN no proot acha as libs ao lado dele mesmo sem o
+# LD_LIBRARY_PATH=nativeLibraryDir que o app também passa; as libs não
+# carregam nada por conta própria e ficam sem RUNPATH.
 # --page-size: se o patchelf criar um segmento, ele fica alinhado a 16 KB.
 if [[ -n "$PROOT_FROM" ]]; then
   command -v patchelf >/dev/null || die "patchelf não encontrado (pkg install patchelf)"
@@ -173,7 +175,8 @@ if [[ -n "$PROOT_FROM" ]]; then
     origin="$PROOT_FROM"
   fi
   patchelf --page-size 16384 --replace-needed libtalloc.so.2 libtalloc.so "$JNI/libproot.so"
-  for f in libproot.so libtalloc.so libandroid-shmem.so; do
+  patchelf --page-size 16384 --set-rpath "\$ORIGIN" "$JNI/libproot.so"
+  for f in libtalloc.so libandroid-shmem.so; do
     [[ -f "$JNI/$f" ]] && patchelf --page-size 16384 --remove-rpath "$JNI/$f"
   done
   if [[ -f "$JNI/libtalloc.so" && "$(patchelf --print-soname "$JNI/libtalloc.so")" != libtalloc.so ]]; then
@@ -191,8 +194,9 @@ if [[ -n "$PROOT_FROM" ]]; then
       die "$f depende de $dep, que não existe no Android nem foi copiado"
     done < <(patchelf --print-needed "$JNI/$f")
   done
+  [[ "$(patchelf --print-rpath "$JNI/libproot.so")" == "\$ORIGIN" ]] || die "libproot.so ficou sem RUNPATH \$ORIGIN"
   chmod 755 "$JNI/libproot-loader.so"
-  log "proot copiado de $origin: $copied"
+  log "proot copiado de $origin: $copied (RUNPATH \$ORIGIN)"
 fi
 
 # ── rootfs ──────────────────────────────────────────────────────────────────
