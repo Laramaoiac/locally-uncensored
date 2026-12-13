@@ -121,6 +121,11 @@
   white-space: nowrap;
 }
 
+.m-tcb-line.is-error {
+  color: var(--m-err, #f87171);
+  white-space: normal;
+}
+
 .m-tcb-login {
   display: flex;
   gap: 6px;
