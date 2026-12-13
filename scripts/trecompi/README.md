@@ -36,4 +36,6 @@ bash /content/locally-uncensored/scripts/trecompi/build-apk.sh
 
 O APK vai para `MyDrive/trecompi/outputs/trecompi-studio.apk`. O script para com
 `[ERRO]` se o rootfs ou o APK sair incompleto, e avisa com `[AVISO]` o que ficou
-de fora (repositórios sem acesso, `native/pbdump.cpp` ausente).
+de fora (repositórios sem acesso). O `pbdump` é baixado de
+`github.com/Laramaoiac/pbdump.cpp` num commit fixo (`TRECOMPI_PBDUMP_REF` troca o commit)
+e compilado com o NDK; o Colab precisa de `cmake`, que já vem instalado.

@@ -28,8 +28,9 @@
 #     keyrings.alt.file.PlaintextKeyring, e sem o pacote o login do Colab cai;
 #   * assets/rootfs/trecompi.version é gravado com o hash do rootfs, para o
 #     celular reextrair o Debian quando ele muda (o versionCode é fixo);
-#   * repositório que falta e pbdump.cpp ausente param com aviso, em vez de
-#     sumirem em silêncio;
+#   * repositório que falta gera aviso, em vez de sumir em silêncio;
+#   * o pbdump vem de github.com/Laramaoiac/pbdump.cpp (commit fixo), compilado
+#     com o NDK; o build para se a libpbdump.so não sair;
 #   * a senha da keystore vem de variável de ambiente, não do código;
 #   * no fim, o script confere que o rootfs e as .so estão completos.
 set -euo pipefail
@@ -47,6 +48,9 @@ NDK_HOME="${NDK_HOME:-$ANDROID_HOME/ndk/26.3.11579264}"
 ASSETS_ROOTFS="$APP_DIR/src-tauri/gen/android/app/src/main/assets/rootfs"
 JNILIBS_ARM64="$APP_DIR/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a"
 TERMUX_REPO="https://packages-cf.termux.dev/apt/termux-main"
+PBDUMP_REPO="${TRECOMPI_PBDUMP_REPO:-https://github.com/Laramaoiac/pbdump.cpp.git}"
+# Commit fixo: um push no pbdump.cpp não muda o APK sem ninguém ver.
+PBDUMP_REF="${TRECOMPI_PBDUMP_REF:-e207c84fe0b7c998a91b950bafadb38cc60873f4}"
 KEYSTORE="${TRECOMPI_KEYSTORE:-$DRIVE_BASE/trecompi-release.jks}"
 KEY_ALIAS="${TRECOMPI_KEY_ALIAS:-trecompi}"
 BASE_ROOTFS="${TRECOMPI_BASE_ROOTFS:-$DRIVE_BASE/rootfs/debian-trecompi.tar.zst}"
@@ -86,7 +90,7 @@ proot -q "$(command -v qemu-aarch64-static)" -0 -r "$ROOTFS_STAGE" -b /dev -b /p
   curl -LsSf https://astral.sh/uv/install.sh | sh
   rm -rf /opt/venv
   uv venv --python 3.12 /opt/venv
-  uv pip install --python /opt/venv/bin/python google-colab-cli keyrings.alt
+  uv pip install --python /opt/venv/bin/python google-colab-cli keyrings.alt pillow
   mkdir -p /root/.local/bin /usr/local/bin
   ln -sf /opt/venv/bin/colab /root/.local/bin/colab
   ln -sf /opt/venv/bin/colab /usr/local/bin/colab
@@ -124,6 +128,10 @@ cat > "$ROOTFS_STAGE/opt/tools/uber-apk-signer" <<'EOS'
 #!/bin/sh
 exec java -jar /opt/tools/uber-apk-signer.jar "$@"
 EOS
+# Renderizador do pbdump (GIFs, sprite sheets, mapas das fases), com Pillow do venv.
+curl -fsSL -o "$ROOTFS_STAGE/opt/tools/pbrender.py" \
+  "https://raw.githubusercontent.com/Laramaoiac/pbdump.cpp/${PBDUMP_REF}/tools/pbrender.py" \
+  || warn "não consegui baixar o pbrender.py"
 chmod +x "$ROOTFS_STAGE/opt/tools/apktool" "$ROOTFS_STAGE/opt/tools/uber-apk-signer"
 
 say "[4/7] Conferindo o rootfs"
@@ -173,13 +181,27 @@ cp "$(find "$WORK_DIR/libandroid-shmem" -name 'libandroid-shmem.so*' -type f | h
 patchelf --replace-needed libtalloc.so.2 libtalloc.so "$JNILIBS_ARM64/libproot.so"
 patchelf --set-rpath '$ORIGIN' "$JNILIBS_ARM64/libproot.so"
 
+# pbdump: extrator de .cci/.ccn/.ipa do Clickteam (github.com/Laramaoiac/pbdump.cpp),
+# compilado com o NDK como executável PIE e empacotado como libpbdump.so.
+rm -f "$JNILIBS_ARM64/libpbdump.so"
 if [ -f "$APP_DIR/native/pbdump.cpp" ]; then
   "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++" \
     -O3 -fPIE -pie -static-libstdc++ "$APP_DIR/native/pbdump.cpp" -o "$JNILIBS_ARM64/libpbdump.so"
 else
-  rm -f "$JNILIBS_ARM64/libpbdump.so"
-  warn "native/pbdump.cpp não existe: o APK sai SEM libpbdump.so e o dump de .cci (pbdump_run) não funciona"
+  command -v cmake >/dev/null || die "falta cmake no host (para o pbdump)"
+  rm -rf "$WORK_DIR/pbdump"
+  git init -q "$WORK_DIR/pbdump"
+  git -C "$WORK_DIR/pbdump" fetch -q --depth 1 "$PBDUMP_REPO" "$PBDUMP_REF" || die "não consegui baixar $PBDUMP_REPO ($PBDUMP_REF)"
+  git -C "$WORK_DIR/pbdump" checkout -q FETCH_HEAD
+  cmake -S "$WORK_DIR/pbdump" -B "$WORK_DIR/pbdump/build-android" \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF >/dev/null
+  cmake --build "$WORK_DIR/pbdump/build-android" --target pbdump -j"$(nproc)" >/dev/null \
+    || die "falha ao compilar o pbdump para Android"
+  cp "$WORK_DIR/pbdump/build-android/pbdump" "$JNILIBS_ARM64/libpbdump.so"
 fi
+[ -f "$JNILIBS_ARM64/libpbdump.so" ] || die "o pbdump não foi gerado"
 chmod +x "$JNILIBS_ARM64/"*.so
 for need in libtalloc.so libandroid-shmem.so; do
   if readelf -d "$JNILIBS_ARM64/libproot.so" | grep -q "NEEDED.*\[$need\]"; then
@@ -213,7 +235,7 @@ rm -f "${LU_ANDROID_KEY_PROPERTIES:-/nonexistent}"
 
 apk="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | sort | tail -n1)"
 [ -n "$apk" ] || die "o build terminou sem APK"
-for entry in lib/arm64-v8a/libproot.so lib/arm64-v8a/libproot-loader.so lib/arm64-v8a/libtalloc.so assets/rootfs/trecompi.version assets/rootfs/trecompi.zst.00; do
+for entry in lib/arm64-v8a/libproot.so lib/arm64-v8a/libpbdump.so lib/arm64-v8a/libproot-loader.so lib/arm64-v8a/libtalloc.so assets/rootfs/trecompi.version assets/rootfs/trecompi.zst.00; do
   unzip -l "$apk" "$entry" >/dev/null || die "o APK saiu sem $entry"
 done
 mkdir -p "$DRIVE_BASE/outputs"
