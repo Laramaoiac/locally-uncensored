@@ -46,6 +46,7 @@ type ColabError =
 type ColabPhase =
   | { phase: 'off' }
   | { phase: 'awaitingLogin'; url: string }
+  | { phase: 'checking' }
   | { phase: 'allocating'; gpu: string }
   | { phase: 'bootstrapping'; gpu: string; model: string }
   | { phase: 'tunneling' }
@@ -87,6 +88,7 @@ function gpuStateOf(p: ColabPhase): GpuState {
   switch (p.phase) {
     case 'ready':
       return 'RUNNING'
+    case 'checking':
     case 'allocating':
     case 'bootstrapping':
     case 'tunneling':
@@ -100,6 +102,8 @@ function gpuStateOf(p: ColabPhase): GpuState {
 
 function phaseText(p: ColabPhase): string {
   switch (p.phase) {
+    case 'checking':
+      return 'Conferindo saldo e sessão do Colab…'
     case 'allocating':
       return `Alocando ${p.gpu}…`
     case 'bootstrapping':

@@ -173,8 +173,9 @@ async function routeErrorResponse(err: unknown): Promise<Response> {
       const name = await labelOf(a.profileId)
       parts.push(a.outcome.kind === 'failed' ? `${name}: ${reasonText(a.outcome.reason, a.profileId)}` : `${name}: ${skipText(a.outcome.reason.kind)}`)
     }
-    const message = `Nenhum provedor da fallback_chain respondeu. ${parts.join('; ')}`
-    notice('Todos os provedores falharam. Veja a mensagem no chat.', 'error')
+    const hint = exhaustedHint(e.attempts ?? [])
+    const message = `Nenhum provedor da fallback_chain respondeu. ${parts.join('; ')}${hint ? `. ${hint}` : ''}`
+    notice(hint ?? 'Todos os provedores falharam. Veja a mensagem no chat.', 'error')
     return jsonResponse(503, { error: { message, code: 'TRECOMPI_EXHAUSTED' } })
   }
   if (typeof e === 'object' && e && e.kind === 'badRequest') {
@@ -191,10 +192,25 @@ async function routeErrorResponse(err: unknown): Promise<Response> {
   return jsonResponse(500, { error: { message: `Trecompi: ${detail}` } })
 }
 
+/** O que fazer quando nada respondeu porque nada estava pronto. */
+export function exhaustedHint(attempts: RouterAttempt[]): string | null {
+  const skipped = (kind: string) => attempts.some((a) => a.outcome.kind === 'skipped' && a.outcome.reason.kind === kind)
+  if (skipped('colabOff')) {
+    return 'Toque em "Ligar GPU" e espere aparecer RUNNING (a primeira vez leva alguns minutos); depois mande a mensagem de novo.'
+  }
+  const unconfigured = attempts.every(
+    (a) => a.outcome.kind === 'skipped' && (a.outcome.reason.kind === 'missingKey' || a.outcome.reason.kind === 'disabled'),
+  )
+  if (attempts.length > 0 && unconfigured) {
+    return 'O modo Grátis não tem nenhum provedor configurado: toque em "Grátis: Auto-Free" para usar o Colab e depois em "Ligar GPU".'
+  }
+  return null
+}
+
 function skipText(kind: string): string {
   switch (kind) {
     case 'colabOff':
-      return 'GPU desligada'
+      return 'GPU desligada ou ainda iniciando'
     case 'missingKey':
       return 'sem chave de API'
     case 'disabled':

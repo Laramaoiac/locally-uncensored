@@ -206,6 +206,8 @@ impl std::error::Error for ColabError {}
 pub enum ColabPhase {
     Off,
     AwaitingLogin { url: String },
+    /// Saldo, chave ssh e sessão existente, antes de pedir a VM.
+    Checking,
     Allocating { gpu: String },
     Bootstrapping { gpu: String, model: String },
     Tunneling,
@@ -753,6 +755,8 @@ impl ColabPower {
     async fn power_on_inner(&self) -> Result<String, ColabError> {
         let cfg = self.cfg.lock().await.clone();
 
+        self.set_phase(ColabPhase::Checking).await;
+        self.log("conferindo o saldo do Colab");
         let usage = self.usage().await?;
         if usage.balance < cfg.min_compute_units {
             return Err(ColabError::LowBalance { balance: usage.balance, minimum: cfg.min_compute_units });
@@ -760,6 +764,7 @@ impl ColabPower {
 
         self.ensure_ssh_key(&cfg).await?;
 
+        self.log(format!("procurando a sessão {}", cfg.session));
         let gpu = match self.status().await? {
             Some(existing) => {
                 self.log(format!("reaproveitando sessão {} ({})", existing.name, existing.hardware));
