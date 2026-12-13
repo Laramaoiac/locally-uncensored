@@ -17,6 +17,12 @@ describe('fallback_chain sem nada pronto', () => {
     expect(exhaustedHint([skip('colab', 'colabOff'), ...freeChain])).toContain('Ligar GPU')
   })
 
+  it('com a GPU ainda iniciando, manda esperar em vez de ligar de novo', () => {
+    const hint = exhaustedHint([skip('colab', 'colabOff'), ...freeChain], true)
+    expect(hint).toContain('ainda está iniciando')
+    expect(hint).not.toContain('Toque em "Ligar GPU"')
+  })
+
   it('no modo Grátis sem chaves, manda passar para o Colab', () => {
     expect(exhaustedHint(freeChain)).toContain('Grátis: Auto-Free')
   })

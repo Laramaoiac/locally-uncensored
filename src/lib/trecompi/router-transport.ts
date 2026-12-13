@@ -173,7 +173,7 @@ async function routeErrorResponse(err: unknown): Promise<Response> {
       const name = await labelOf(a.profileId)
       parts.push(a.outcome.kind === 'failed' ? `${name}: ${reasonText(a.outcome.reason, a.profileId)}` : `${name}: ${skipText(a.outcome.reason.kind)}`)
     }
-    const hint = exhaustedHint(e.attempts ?? [])
+    const hint = exhaustedHint(e.attempts ?? [], await colabStarting())
     const message = `Nenhum provedor da fallback_chain respondeu. ${parts.join('; ')}${hint ? `. ${hint}` : ''}`
     notice(hint ?? 'Todos os provedores falharam. Veja a mensagem no chat.', 'error')
     return jsonResponse(503, { error: { message, code: 'TRECOMPI_EXHAUSTED' } })
@@ -192,9 +192,23 @@ async function routeErrorResponse(err: unknown): Promise<Response> {
   return jsonResponse(500, { error: { message: `Trecompi: ${detail}` } })
 }
 
+/** A GPU do Colab está no meio do "Ligar GPU". */
+async function colabStarting(): Promise<boolean> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const p = await invoke<{ phase: string }>('colab_phase')
+    return ['checking', 'allocating', 'bootstrapping', 'tunneling'].includes(p.phase)
+  } catch {
+    return false
+  }
+}
+
 /** O que fazer quando nada respondeu porque nada estava pronto. */
-export function exhaustedHint(attempts: RouterAttempt[]): string | null {
+export function exhaustedHint(attempts: RouterAttempt[], colabStarting = false): string | null {
   const skipped = (kind: string) => attempts.some((a) => a.outcome.kind === 'skipped' && a.outcome.reason.kind === kind)
+  if (skipped('colabOff') && colabStarting) {
+    return 'A GPU do Colab ainda está iniciando: espere aparecer RUNNING e mande a mensagem de novo.'
+  }
   if (skipped('colabOff')) {
     return 'Toque em "Ligar GPU" e espere aparecer RUNNING (a primeira vez leva alguns minutos); depois mande a mensagem de novo.'
   }
