@@ -32,9 +32,6 @@ export type BenchEvent =
   | { kind: 'finished'; summary: BenchSummary }
   | { kind: 'failed'; error: string }
 
-/** Onde o token do GitHub dos repositórios privados fica no cofre do app. */
-export const GITHUB_KEY_REF = 'trecompi.github'
-
 /** Abaixo disto o botão avisa antes de começar. */
 export const LOW_SPACE_MIB = 8 * 1024
 

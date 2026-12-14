@@ -4,18 +4,30 @@
  * A bancada completa é um Debian ARM64 com todos os repositórios da mesa de
  * recompilação e as ferramentas compiladas para ARM64. Ela não cabe no APK:
  * sai do CI em partes (`…-full.tar.zst.part-NN`) com um `…-full.manifest.json`,
- * numa release do bancada-workbench-apk. A pessoa baixa os arquivos, toca no
- * botão e escolhe todos de uma vez; o RootfsService confere cada parte pelo
- * sha256, extrai e troca o rootfs, levando junto o que ela tinha em /root,
- * /home e /opt/workbench. /workspace fica fora do rootfs e não muda.
+ * numa release do bancada-workbench-apk, que é privado.
  *
- * O andamento vem de `rootfs_status`, lido a cada 2 s enquanto a importação
- * roda. Ela continua com o app fechado (serviço em primeiro plano).
+ * "Baixar bancada completa" é o pacote pronto para instalar: o RootfsService
+ * acha a release mais nova, baixa as partes com o token do GitHub guardado no
+ * cofre (retomando se a rede cair), confere cada uma pelo sha256, extrai e
+ * troca o rootfs, levando junto o que a pessoa tinha em /root, /home e
+ * /opt/workbench. /workspace fica fora do rootfs e não muda. "Já baixei as
+ * partes" faz o mesmo com arquivos que ela baixou por conta própria.
+ *
+ * O andamento vem de `rootfs_status`, lido a cada 2 s enquanto roda. Continua
+ * com o app fechado (serviço em primeiro plano).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri } from '../api/in-tauri'
-import { rootfsImportFull } from '../lib/lu-native'
-import { importFinished, importRunning, importText, type RootfsStatus } from '../lib/trecompi/rootfs-full'
+import { rootfsCancel, rootfsDownloadFull, rootfsImportFull } from '../lib/lu-native'
+import { useGithubToken } from '../lib/trecompi/github-token'
+import {
+  importCancellable,
+  importFinished,
+  importRunning,
+  importText,
+  type RootfsStatus,
+} from '../lib/trecompi/rootfs-full'
+import { GithubTokenForm } from './TrecompiGithubToken'
 
 const POLL_MS = 2000
 /** Sem mudança no progresso por este tempo, um estado final já gravado vale. */
@@ -33,11 +45,15 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 }
 
 export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
-  const available = typeof rootfsImportFull === 'function'
+  const canDownload = typeof rootfsDownloadFull === 'function'
+  const canPick = typeof rootfsImportFull === 'function'
+  const available = canDownload || canPick
   const [status, setStatus] = useState<RootfsStatus | null>(null)
   const [watching, setWatching] = useState(false)
-  const [choosing, setChoosing] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [failure, setFailure] = useState('')
+  const [tokenOpen, setTokenOpen] = useState(false)
+  const { hasToken } = useGithubToken(isTauri() && canDownload)
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   // O progresso de antes do toque: um "done" ou "error" antigo não é o fim
@@ -82,32 +98,77 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
     if (!importFinished(progress)) return
     if (!changed.current && Date.now() - since.current < UNCHANGED_MS) return
     setWatching(false)
+    const downloaded = progress.via === 'download'
     if (progress.state === 'done') {
       const version = progress.version ? ` ${progress.version}` : ''
-      noticeRef.current(`Bancada completa${version} instalada no Linux local. As partes baixadas já podem ser apagadas.`)
+      noticeRef.current(
+        downloaded
+          ? `Bancada completa${version} baixada e instalada no Linux local.`
+          : `Bancada completa${version} instalada no Linux local. As partes baixadas já podem ser apagadas.`,
+      )
+    } else if (progress.state === 'cancelled') {
+      noticeRef.current(
+        downloaded
+          ? 'Download da bancada completa parado. O que já veio fica guardado: "Baixar bancada completa" continua de onde parou.'
+          : 'Importação da bancada completa cancelada. O Linux anterior segue em uso.',
+      )
     } else {
-      const text = `Bancada completa: ${progress.error || 'a importação falhou'}`
+      const text = `Bancada completa: ${progress.error || (downloaded ? 'o download falhou' : 'a importação falhou')}`
       setFailure(text)
       noticeRef.current(text, 'error')
     }
   }, [watching, progress])
 
-  const start = async () => {
+  const follow = () => {
+    snapshot.current = JSON.stringify(progress)
+    changed.current = false
+    since.current = Date.now()
+    setWatching(true)
+  }
+
+  const download = async () => {
+    if (!rootfsDownloadFull) return
+    setFailure('')
+    if (!hasToken) {
+      setTokenOpen(true)
+      onNotice('A bancada completa fica numa release privada: guarde antes um token do GitHub com leitura do bancada-workbench-apk.')
+      return
+    }
+    setStarting(true)
+    try {
+      await rootfsDownloadFull()
+      follow()
+      onNotice(
+        'Baixando a bancada completa do GitHub. São vários GB: use Wi-Fi e deixe o celular carregando. Pode sair do app: o download continua com o aviso na barra do Android.',
+      )
+    } catch (e) {
+      setFailure(`Bancada completa: ${String(e)}`)
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const pick = async () => {
     if (!rootfsImportFull) return
-    setChoosing(true)
+    setStarting(true)
     setFailure('')
     try {
       const answer = await rootfsImportFull()
       if (!answer) return
-      snapshot.current = JSON.stringify(progress)
-      changed.current = false
-      since.current = Date.now()
-      setWatching(true)
+      follow()
       onNotice(`Importando ${answer.files} arquivos. Pode sair do app: a importação continua com o aviso na barra do Android.`)
     } catch (e) {
       setFailure(`Bancada completa: ${String(e)}`)
     } finally {
-      setChoosing(false)
+      setStarting(false)
+    }
+  }
+
+  const cancel = async () => {
+    try {
+      await rootfsCancel?.()
+    } catch (e) {
+      onNotice(`Bancada completa: ${String(e)}`, 'error')
     }
   }
 
@@ -115,6 +176,8 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
   if (!show && !watching && !failure) return null
 
   const notReady = status !== null && !status.ready
+  const busy = watching || starting
+  const downloading = progress?.via === 'download'
   return (
     <>
       <div className="m-tcb-row">
@@ -123,24 +186,72 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
             Bancada completa
           </span>
         ) : null}
-        <button
-          type="button"
-          className="m-tcb-bench"
-          onClick={() => void start()}
-          disabled={watching || choosing || notReady}
-          title={
-            notReady
-              ? 'Aguarde o Linux embarcado ficar pronto'
-              : 'Escolha juntos o …-full.manifest.json e todas as partes …-full.tar.zst.part-NN baixados da release rootfs-full-arm64 do bancada-workbench-apk'
-          }
-          data-testid="m-trecompi-full"
-        >
-          {watching ? 'Importando bancada…' : status?.full ? 'Atualizar bancada completa' : 'Bancada completa'}
-        </button>
+        {canDownload ? (
+          <button
+            type="button"
+            className="m-tcb-bench"
+            onClick={() => void download()}
+            disabled={busy || notReady}
+            title={
+              notReady
+                ? 'Aguarde o Linux embarcado ficar pronto'
+                : 'Baixa da release mais nova do bancada-workbench-apk o pacote pronto (Debian, repositórios e ferramentas compiladas), confere e instala'
+            }
+            data-testid="m-trecompi-full-download"
+          >
+            {watching
+              ? downloading
+                ? 'Baixando bancada…'
+                : 'Importando bancada…'
+              : status?.full
+                ? 'Atualizar bancada completa'
+                : 'Baixar bancada completa'}
+          </button>
+        ) : null}
+        {canPick && !watching ? (
+          <button
+            type="button"
+            className={canDownload ? undefined : 'm-tcb-bench'}
+            onClick={() => void pick()}
+            disabled={busy || notReady}
+            title={
+              notReady
+                ? 'Aguarde o Linux embarcado ficar pronto'
+                : 'Escolha juntos o …-full.manifest.json e todas as partes …-full.tar.zst.part-NN baixados da release rootfs-full-arm64 do bancada-workbench-apk'
+            }
+            data-testid="m-trecompi-full"
+          >
+            {canDownload ? 'Já baixei as partes' : status?.full ? 'Atualizar bancada completa' : 'Bancada completa'}
+          </button>
+        ) : null}
+        {watching && importCancellable(progress) && rootfsCancel ? (
+          <button type="button" onClick={() => void cancel()} data-testid="m-trecompi-full-cancel">
+            {downloading ? 'Parar download' : 'Cancelar'}
+          </button>
+        ) : null}
+        {canDownload && !hasToken && !watching ? (
+          <button
+            type="button"
+            onClick={() => setTokenOpen((v) => !v)}
+            aria-expanded={tokenOpen}
+            data-testid="m-trecompi-full-token-toggle"
+          >
+            Token do GitHub
+          </button>
+        ) : null}
       </div>
+      {tokenOpen && !hasToken && !watching ? (
+        <GithubTokenForm
+          testId="m-trecompi-full"
+          label="Token do GitHub para baixar a bancada completa"
+          onNotice={onNotice}
+          savedText='Token do GitHub guardado no cofre do Android. Toque em "Baixar bancada completa".'
+          onSaved={() => setTokenOpen(false)}
+        />
+      ) : null}
       {watching ? (
         <div className="m-tcb-line" data-testid="m-trecompi-full-line">
-          {progress && running ? importText(progress) : 'Esperando o serviço de importação…'}
+          {progress && running ? importText(progress) : 'Esperando o serviço do Linux…'}
         </div>
       ) : null}
       {failure ? (

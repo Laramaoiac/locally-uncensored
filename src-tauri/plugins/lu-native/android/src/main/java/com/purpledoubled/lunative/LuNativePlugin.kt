@@ -1264,6 +1264,43 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(ret)
   }
 
+  /**
+   * A bancada completa direto da release do CI. O token do GitHub sai do
+   * cofre aqui e vai só no Intent explícito para o serviço do próprio app,
+   * que não é exportado: nem a WebView nem outro app o veem.
+   */
+  @Command
+  fun rootfsDownloadFull(invoke: Invoke) {
+    worker.execute {
+      try {
+        val token = secrets.get(GITHUB_TOKEN_ACCOUNT)?.trim()
+        if (token.isNullOrEmpty()) {
+          invoke.reject("Falta o token do GitHub: guarde um em Token do GitHub.")
+          return@execute
+        }
+        val component = rootfsService() ?: throw IllegalStateException("este app não tem o serviço do Linux embarcado")
+        val service = Intent(ROOTFS_DOWNLOAD_ACTION).setComponent(component).putExtra("token", token)
+        if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(service) else activity.startService(service)
+        val ret = JSObject()
+        ret.put("started", true)
+        invoke.resolve(ret)
+      } catch (e: Exception) {
+        invoke.reject("O download não começou: ${e.message}")
+      }
+    }
+  }
+
+  @Command
+  fun rootfsCancel(invoke: Invoke) {
+    try {
+      val component = rootfsService() ?: throw IllegalStateException("este app não tem o serviço do Linux embarcado")
+      activity.startService(Intent(ROOTFS_CANCEL_ACTION).setComponent(component))
+      invoke.resolve(ok())
+    } catch (e: Exception) {
+      invoke.reject("Não foi possível cancelar: ${e.message}")
+    }
+  }
+
   /** O RootfsService do app, pela lista de serviços do pacote. */
   private fun rootfsService(): ComponentName? {
     val pkg = activity.packageName
@@ -1464,5 +1501,9 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
     /** O serviço do app Trecompi (achado pelo fim do nome) e a ação dele (RootfsService.ACTION_IMPORT_FULL). */
     private const val ROOTFS_SERVICE_SUFFIX = ".RootfsService"
     private const val ROOTFS_IMPORT_ACTION = "trecompi.rootfs.IMPORT_FULL"
+    private const val ROOTFS_DOWNLOAD_ACTION = "trecompi.rootfs.DOWNLOAD_FULL"
+    private const val ROOTFS_CANCEL_ACTION = "trecompi.rootfs.CANCEL"
+    /** A chave do token do GitHub do Trecompi no cofre (a mesma de trecompi_set_api_key). */
+    private const val GITHUB_TOKEN_ACCOUNT = "trecompi.github"
   }
 }

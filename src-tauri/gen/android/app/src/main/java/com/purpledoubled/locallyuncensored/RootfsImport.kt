@@ -1,5 +1,7 @@
 package com.purpledoubled.locallyuncensored
 
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -70,6 +72,32 @@ object RootfsImport {
    */
   fun spaceNeeded(manifest: Manifest): Long =
     manifest.uncompressedBytes + manifest.uncompressedBytes / 8 + (1L shl 30)
+
+  /**
+   * O manifesto em `bytes`, ou `null` se aquilo não é um (outro JSON, outro
+   * arquivo). Um manifesto de formato que este app não conhece é erro.
+   */
+  fun parseManifest(bytes: ByteArray): Manifest? {
+    if (bytes.size > MANIFEST_MAX) return null
+    val json = try {
+      JSONObject(String(bytes, Charsets.UTF_8))
+    } catch (_: JSONException) {
+      return null
+    }
+    if (json.optString("kind") != KIND) return null
+    val format = json.optInt("format", 0)
+    if (format != 1) throw ImportError("manifesto de formato $format, que esta versão do app não conhece: atualize o app")
+    val parts = json.optJSONArray("parts") ?: throw ImportError("manifesto sem a lista de partes")
+    return Manifest(
+      version = json.optString("version"),
+      bytes = json.optLong("bytes", -1),
+      uncompressedBytes = json.optLong("uncompressed_bytes", -1),
+      parts = (0 until parts.length()).map { i ->
+        val o = parts.optJSONObject(i) ?: throw ImportError("manifesto com a parte ${i + 1} inválida")
+        Part(o.optString("name"), o.optLong("bytes", -1), o.optString("sha256"))
+      },
+    )
+  }
 
   /** Recusa um manifesto que não dá para conferir parte por parte. */
   fun validate(m: Manifest) {

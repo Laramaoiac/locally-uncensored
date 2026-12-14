@@ -77,6 +77,9 @@ const COMMANDS: &[&str] = &[
     "iap_unfinished",
     // Trecompi Studio: a bancada completa a partir das partes baixadas (Android)
     "rootfs_import_full",
+    // … e direto da release do CI, com o token do GitHub do cofre
+    "rootfs_download_full",
+    "rootfs_cancel",
 ];
 
 fn main() {

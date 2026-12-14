@@ -582,6 +582,38 @@ pub(crate) async fn rootfs_import_full<R: Runtime>(app: AppHandle<R>) -> Result<
     }
 }
 
+/// Trecompi Studio (Android): a bancada completa direto da release do CI. O
+/// RootfsService acha a release com o manifesto, baixa as partes com o token
+/// do GitHub que o plugin lê do cofre (ele não passa pela WebView), confere e
+/// instala. Responde `{ started: true }`; o andamento sai em `rootfs_status`.
+#[command]
+pub(crate) async fn rootfs_download_full<R: Runtime>(app: AppHandle<R>) -> Result<Value> {
+    #[cfg(target_os = "android")]
+    {
+        app.lu_native().call("rootfsDownloadFull", json!({})).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err(Error::new("A bancada completa só se baixa no app Android."))
+    }
+}
+
+/// Trecompi Studio (Android): para o download ou a extração da bancada
+/// completa. O que já foi baixado fica para a próxima vez.
+#[command]
+pub(crate) async fn rootfs_cancel<R: Runtime>(app: AppHandle<R>) -> Result<Value> {
+    #[cfg(target_os = "android")]
+    {
+        app.lu_native().call("rootfsCancel", json!({})).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err(Error::new("A bancada completa só existe no app Android."))
+    }
+}
+
 /// Android: the status bar and the navigation bar take the colour of the
 /// page, and their symbols turn dark on a light page (`light: true`). The
 /// bridge calls this whenever the theme of the page changes. On iOS the page

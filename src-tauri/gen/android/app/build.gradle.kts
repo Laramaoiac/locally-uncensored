@@ -131,6 +131,8 @@ dependencies {
     implementation("com.github.luben:zstd-jni:1.5.7-4@aar")
     implementation("org.apache.commons:commons-compress:1.27.1")
     testImplementation("junit:junit:4.13.2")
+    // org.json do android.jar é só stub nos testes da JVM (RootfsImport.parseManifest, RootfsDownload).
+    testImplementation("org.json:json:20250517")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }

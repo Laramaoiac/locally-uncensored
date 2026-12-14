@@ -22,6 +22,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.IOException
@@ -50,6 +51,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * manifesto, extrai em `rootfs.new` e só então troca de rootfs
  * ([RootfsImport.settle]). Até a troca o rootfs atual segue intacto; uma
  * falha só apaga o `rootfs.new`.
+ *
+ * Com [ACTION_DOWNLOAD_FULL] é o mesmo, mas as partes vêm direto da release
+ * do CI ([RootfsDownload]), com o token do GitHub que o plugin tira do cofre.
+ * Ficam em `filesDir/rootfs-download/<versão>/` até a instalação terminar:
+ * uma queda de rede ou um [ACTION_CANCEL] não perde o que já veio.
  */
 class RootfsService : Service() {
 
@@ -67,13 +73,22 @@ class RootfsService : Service() {
      * pelo fim do nome, com as Uris escolhidas no ClipData e leitura persistente.
      */
     const val ACTION_IMPORT_FULL = "trecompi.rootfs.IMPORT_FULL"
+    /** Do plugin (rootfsDownloadFull), com o token em [EXTRA_TOKEN]. */
+    const val ACTION_DOWNLOAD_FULL = "trecompi.rootfs.DOWNLOAD_FULL"
+    /** Do plugin (rootfsCancel): para o download ou a extração da bancada completa. */
+    const val ACTION_CANCEL = "trecompi.rootfs.CANCEL"
+    const val EXTRA_TOKEN = "token"
+    const val EXTRA_REPO = "repo"
     private val running = AtomicBoolean(false)
+    private val cancelRequested = AtomicBoolean(false)
 
     fun rootfsDir(ctx: Context) = File(ctx.filesDir, "rootfs")
     fun versionFile(ctx: Context) = File(ctx.filesDir, "rootfs.version")
     fun progressFile(ctx: Context) = File(ctx.filesDir, "rootfs.progress")
     /** `<versão>\n<tentativas>` das extrações que falharam. */
     fun failedFile(ctx: Context) = File(ctx.filesDir, "rootfs.failed")
+    /** As partes baixadas do GitHub, numa pasta por versão. */
+    fun downloadDir(ctx: Context) = File(ctx.filesDir, "rootfs-download")
 
     /** Os blocos do APK, em ordem numérica de sufixo (.00, .01 … .99, .100). */
     fun chunkNames(ctx: Context): List<String> =
@@ -116,7 +131,7 @@ class RootfsService : Service() {
         return null
       }
       val state = json.optString("state")
-      return json.takeIf { it.optString("kind") == "import" && state != "done" && state != "error" }
+      return json.takeIf { it.optString("kind") == "import" && state !in setOf("done", "error", "cancelled") }
     }
 
     /**
@@ -130,7 +145,16 @@ class RootfsService : Service() {
       val l = layout(ctx)
       val installed = l.isFull() && RootfsImport.readTrim(l.version) == json.optString("version")
       json.put("state", if (installed) "done" else "error")
-      if (!installed) json.put("error", "a importação foi interrompida (o app foi fechado no meio): escolha as partes de novo")
+      if (!installed) {
+        json.put(
+          "error",
+          if (json.optString("via") == "download") {
+            "o download foi interrompido (o app foi fechado no meio): toque em baixar de novo para continuar de onde parou"
+          } else {
+            "a importação foi interrompida (o app foi fechado no meio): escolha as partes de novo"
+          },
+        )
+      }
       try {
         val tmp = File(ctx.filesDir, "rootfs.progress.tmp")
         tmp.writeText(json.toString())
@@ -171,10 +195,12 @@ class RootfsService : Service() {
   private var lastPercent = -1
   private var lastProgressWrite = 0L
   /** Campos `kind` e `version` do `rootfs.progress`, e o texto da notificação. */
-  private var progressKind = "extract"
+  @Volatile private var progressKind = "extract"
   private var progressVersion: String? = null
   private var progressLabel = "Preparando o Linux embarcado…"
   private var progressState = "extracting"
+  /** Numa importação: `pick` (partes escolhidas) ou `download` (do GitHub). */
+  private var progressVia = "pick"
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -189,10 +215,18 @@ class RootfsService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_CANCEL) {
+      // Só a bancada completa para no meio; a extração do APK segue até o fim.
+      if (running.get() && progressKind == "import") cancelRequested.set(true)
+      if (!running.get()) stopSelf()
+      return START_NOT_STICKY
+    }
     val import = intent?.action == ACTION_IMPORT_FULL
+    val download = intent?.action == ACTION_DOWNLOAD_FULL
     // Ocupado, o aviso segue com o texto do trabalho em andamento.
     val text = when {
       running.get() -> progressLabel
+      download -> "Baixando a bancada completa…"
       import -> "Importando a bancada completa…"
       else -> "Preparando o Linux embarcado…"
     }
@@ -203,14 +237,31 @@ class RootfsService : Service() {
       startForeground(NOTIFICATION_ID, notification)
     }
     if (running.compareAndSet(false, true)) {
+      cancelRequested.set(false)
       val uris = if (import) clipUris(intent) else emptyList()
-      Thread({ withWakeLock { if (import) runImport(uris) else runExtraction() } }, "trecompi-rootfs").start()
-    } else if (import) {
-      // A tela só oferece a importação com o Linux pronto, ou seja, sem
-      // extração rodando; isto é a corrida rara entre as duas.
-      Log.w(TAG, "importação recusada: já há uma extração em andamento")
-      clipUris(intent).forEach(::releaseUri)
-      refuseImport("o Linux embarcado ainda está sendo preparado: espere terminar e escolha as partes de novo")
+      val token = if (download) intent?.getStringExtra(EXTRA_TOKEN).orEmpty() else ""
+      val repo = intent?.getStringExtra(EXTRA_REPO)?.takeIf { it.isNotBlank() } ?: RootfsDownload.DEFAULT_REPO
+      Thread({
+        // Um download de gigabytes numa rede lenta passa fácil das 3 h.
+        withWakeLock(if (download) 12L else 3L) {
+          when {
+            download -> runDownload(token, repo)
+            import -> runImport(uris)
+            else -> runExtraction()
+          }
+        }
+      }, "trecompi-rootfs").start()
+    } else if (import || download) {
+      if (import) clipUris(intent).forEach(::releaseUri)
+      if (progressKind == "import") {
+        // A tela já acompanha a importação que está rodando: nada a responder.
+        Log.w(TAG, "pedido ignorado: a bancada completa já está sendo instalada")
+      } else {
+        // A tela só oferece a bancada completa com o Linux pronto, ou seja,
+        // sem extração rodando; isto é a corrida rara entre as duas.
+        Log.w(TAG, "importação recusada: já há uma extração em andamento")
+        refuseImport("o Linux embarcado ainda está sendo preparado: espere terminar e tente de novo")
+      }
     }
     return START_NOT_STICKY
   }
@@ -233,11 +284,11 @@ class RootfsService : Service() {
   }
 
   /** A tela apagada não pode suspender minutos de extração no meio. */
-  private fun withWakeLock(job: () -> Unit) {
+  private fun withWakeLock(hours: Long, job: () -> Unit) {
     val lock = getSystemService(PowerManager::class.java)
       .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "trecompi:rootfs")
     lock.setReferenceCounted(false)
-    lock.acquire(3 * 60 * 60 * 1000L)
+    lock.acquire(hours * 60 * 60 * 1000L)
     try {
       job()
     } finally {
@@ -377,6 +428,7 @@ class RootfsService : Service() {
   private fun runImport(uris: List<Uri>) {
     val l = layout(this)
     progressKind = "import"
+    progressVia = "pick"
     progressVersion = null
     progressLabel = "Importando a bancada completa…"
     progressState = "verifying"
@@ -385,30 +437,18 @@ class RootfsService : Service() {
     try {
       settleLeftovers()
       val version = import(l, uris)
+      // Um download do GitHub que ficou pela metade não serve mais.
+      RootfsImport.deleteTree(downloadDir(this))
       writeProgress("done", 1, 1, null)
       notifications.notify(
         NOTIFICATION_ID + 1,
         build("Bancada completa $version instalada. As partes baixadas já podem ser apagadas.", 100, false),
       )
     } catch (t: Throwable) {
-      Log.e(TAG, "importação falhou", t)
-      val message = when {
-        t is RootfsImport.ImportError -> t.message.orEmpty()
-        noSpace(t) -> "o aparelho ficou sem espaço no meio da extração"
-        else -> t.message ?: t.javaClass.simpleName
-      }
-      // Desiste da troca: o rootfs.new sai e, se o atual já tinha saído do
-      // lugar, ele volta. O rootfs que funcionava continua funcionando.
-      l.pending.delete()
-      try {
-        RootfsImport.settle(l)
-      } catch (e: IOException) {
-        Log.e(TAG, "desfazendo a importação", e)
-      }
-      writeProgress("error", 0, 0, message)
-      finish("Falha ao importar a bancada completa: $message", true)
+      failImport(l, t, "Falha ao importar a bancada completa")
     } finally {
       uris.forEach(::releaseUri)
+      cancelRequested.set(false)
       running.set(false)
       stopForegroundCompat()
       stopSelf()
@@ -459,22 +499,55 @@ class RootfsService : Service() {
       base += maxOf(c.size, 0L)
     }
     val ordered = RootfsImport.match(manifest, hashes)
+    return install(l, manifest) { i -> open(ordered[i].second.handle) }
+  }
 
+  /** O que sai, em mensagem e aviso, de uma importação ou download que não terminou. */
+  private fun failImport(l: RootfsImport.Layout, t: Throwable, title: String) {
+    val cancelled = generateSequence(t) { it.cause }.any { it is RootfsDownload.Cancelled }
+    if (!cancelled) Log.e(TAG, title, t)
+    val message = when {
+      cancelled -> if (progressVia == "download") {
+        "cancelado. O que já foi baixado fica guardado: tocar em baixar de novo continua de onde parou."
+      } else {
+        "cancelado"
+      }
+      t is RootfsImport.ImportError -> t.message.orEmpty()
+      noSpace(t) -> "o aparelho ficou sem espaço no meio da extração"
+      else -> t.message ?: t.javaClass.simpleName
+    }
+    // Desiste da troca: o rootfs.new sai e, se o atual já tinha saído do
+    // lugar, ele volta. O rootfs que funcionava continua funcionando.
+    l.pending.delete()
+    try {
+      RootfsImport.settle(l)
+    } catch (e: IOException) {
+      Log.e(TAG, "desfazendo a importação", e)
+    }
+    writeProgress(if (cancelled) "cancelled" else "error", 0, 0, message)
+    if (!cancelled) finish("$title: $message", true)
+  }
+
+  /**
+   * Extrai as partes do manifesto, em ordem (`open(i)` abre a parte `i`),
+   * em `rootfs.new` e troca de rootfs. Devolve a versão instalada.
+   */
+  private fun install(l: RootfsImport.Layout, manifest: RootfsImport.Manifest, open: (Int) -> InputStream): String {
     progressLabel = "Extraindo a bancada completa…"
     progressState = "extracting"
     lastPercent = -1
     if (l.fresh.exists()) RootfsImport.deleteTree(l.fresh)
     check(l.fresh.mkdirs()) { "não foi possível criar ${l.fresh.path}" }
-    val parts = ordered.iterator()
+    var next = 0
     val sequence = SequenceInputStream(object : java.util.Enumeration<InputStream> {
-      override fun hasMoreElements() = parts.hasNext()
+      override fun hasMoreElements() = next < manifest.parts.size
       // Uma parte aberta por vez: a SequenceInputStream fecha cada uma no fim.
-      override fun nextElement(): InputStream = open(parts.next().second.handle)
+      override fun nextElement(): InputStream = open(next++)
     })
     val counted = CountingStream(sequence) { read -> reportProgress(read, manifest.bytes) }
     unpack(counted, l.fresh)
 
-    // A partir daqui a troca é retomada mesmo que o app morra.
+    // A partir daqui a troca é retomada mesmo que o app morra, e não para mais.
     progressLabel = "Instalando a bancada completa…"
     l.pending.writeText(manifest.version)
     RootfsImport.settle(l) { step ->
@@ -483,6 +556,72 @@ class RootfsService : Service() {
     }
     if (!l.isFull()) throw IOException("a troca de rootfs não terminou")
     return manifest.version
+  }
+
+  // ── Bancada completa direto do GitHub ──────────────────────────────────
+
+  private fun runDownload(token: String, repo: String) {
+    val l = layout(this)
+    progressKind = "import"
+    progressVia = "download"
+    progressVersion = null
+    progressLabel = "Procurando a bancada completa no GitHub…"
+    progressState = "finding"
+    writeProgress("finding", 0, 0, null)
+    try {
+      if (token.isBlank()) throw RootfsImport.ImportError("falta o token do GitHub: guarde um em Token do GitHub")
+      settleLeftovers()
+      val version = download(l, token, repo)
+      writeProgress("done", 1, 1, null)
+      notifications.notify(NOTIFICATION_ID + 1, build("Bancada completa $version instalada.", 100, false))
+    } catch (t: Throwable) {
+      failImport(l, t, "Falha ao baixar a bancada completa")
+    } finally {
+      cancelRequested.set(false)
+      running.set(false)
+      stopForegroundCompat()
+      stopSelf()
+    }
+  }
+
+  /** Acha a release, baixa o que falta, confere, extrai e troca. Devolve a versão. */
+  private fun download(l: RootfsImport.Layout, token: String, repo: String): String {
+    val gh = RootfsDownload(token, repo, cancelled = { cancelRequested.get() })
+    val release = gh.find()
+    val manifest = gh.manifest(release)
+    progressVersion = manifest.version
+    val root = downloadDir(this)
+    if (RootfsImport.readTrim(l.version) == manifest.version && l.isFull()) {
+      RootfsImport.deleteTree(root)
+      return manifest.version
+    }
+    // A versão é o sha256 do pacote (16 hex, conferido): serve de nome de pasta.
+    val dir = File(root, manifest.version)
+    root.listFiles()?.filter { it.name != dir.name }?.forEach { RootfsImport.deleteTree(it) }
+    check(dir.isDirectory || dir.mkdirs()) { "não foi possível criar ${dir.path}" }
+    val files = manifest.parts.indices.map { File(dir, "part-%03d".format(it)) }
+
+    val have = manifest.parts.indices.sumOf { minOf(files[it].length(), manifest.parts[it].bytes) }
+    val free = StatFs(filesDir.path).availableBytes
+    val need = (manifest.bytes - have) + RootfsImport.spaceNeeded(manifest)
+    if (free < need) {
+      throw RootfsImport.ImportError(
+        "falta espaço: baixar (${RootfsImport.mib(manifest.bytes)}) e instalar a bancada completa precisa de " +
+          "${RootfsImport.mib(need)} livres e há ${RootfsImport.mib(free)}"
+      )
+    }
+
+    progressLabel = "Baixando a bancada completa…"
+    progressState = "downloading"
+    lastPercent = -1
+    var base = 0L
+    for ((i, part) in manifest.parts.withIndex()) {
+      gh.part(release.assets.getValue(part.name), part, files[i]) { got -> reportProgress(base + got, manifest.bytes) }
+      base += part.bytes
+    }
+    val version = install(l, manifest) { i -> BufferedInputStream(FileInputStream(files[i]), 1 shl 20) }
+    RootfsImport.deleteTree(root)
+    return version
   }
 
   /** O manifesto da bancada completa, ou `null` se o arquivo não é um. */
@@ -499,26 +638,7 @@ class RootfsService : Service() {
       Log.w(TAG, "lendo ${p.name}: ${e.message}")
       return null
     }
-    val json = try {
-      JSONObject(String(bytes, Charsets.UTF_8))
-    } catch (_: org.json.JSONException) {
-      return null
-    }
-    if (json.optString("kind") != RootfsImport.KIND) return null
-    val format = json.optInt("format", 0)
-    if (format != 1) {
-      throw RootfsImport.ImportError("manifesto de formato $format, que esta versão do app não conhece: atualize o app")
-    }
-    val parts = json.optJSONArray("parts") ?: throw RootfsImport.ImportError("manifesto sem a lista de partes")
-    return RootfsImport.Manifest(
-      version = json.optString("version"),
-      bytes = json.optLong("bytes", -1),
-      uncompressedBytes = json.optLong("uncompressed_bytes", -1),
-      parts = (0 until parts.length()).map { i ->
-        val o = parts.getJSONObject(i)
-        RootfsImport.Part(o.optString("name"), o.optLong("bytes", -1), o.optString("sha256"))
-      },
-    )
+    return RootfsImport.parseManifest(bytes)
   }
 
   private fun open(uri: Uri): InputStream =
@@ -663,7 +783,9 @@ class RootfsService : Service() {
     }
   }
 
+  /** Também é onde a bancada completa para quando a pessoa cancela. */
   private fun reportProgress(read: Long, total: Long) {
+    if (progressKind == "import" && cancelRequested.get()) throw RootfsDownload.Cancelled()
     val percent = if (total > 0) ((read * 100) / total).toInt().coerceIn(0, 100) else 0
     val now = System.currentTimeMillis()
     if (percent != lastPercent) {
@@ -683,6 +805,7 @@ class RootfsService : Service() {
       .put("done", done)
       .put("total", total)
       .put("version", progressVersion ?: bundledVersion(this))
+    if (progressKind == "import") json.put("via", progressVia)
     if (error != null) json.put("error", error)
     try {
       val tmp = File(filesDir, "rootfs.progress.tmp")

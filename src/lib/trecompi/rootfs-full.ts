@@ -7,6 +7,8 @@
 export interface RootfsProgress {
   /** `extract`: o rootfs do APK no primeiro boot; `import`: a bancada completa. */
   kind?: 'extract' | 'import'
+  /** Na importação: `pick` (partes escolhidas pela pessoa) ou `download` (direto do GitHub). */
+  via?: 'pick' | 'download'
   state: string
   done: number
   total: number
@@ -23,16 +25,23 @@ export interface RootfsStatus {
   progress: RootfsProgress | null
 }
 
-const RUNNING: ReadonlyArray<string> = ['verifying', 'extracting', 'merging', 'cleaning']
+const RUNNING: ReadonlyArray<string> = ['finding', 'downloading', 'verifying', 'extracting', 'merging', 'cleaning']
+/** Até a extração terminar dá para parar; a troca de rootfs, não. */
+const CANCELLABLE: ReadonlyArray<string> = ['finding', 'downloading', 'verifying', 'extracting']
 
 /** Uma importação em andamento, pelo arquivo de progresso. */
 export function importRunning(p: RootfsProgress | null | undefined): boolean {
   return p?.kind === 'import' && RUNNING.includes(p.state)
 }
 
-/** `done` ou `error` de uma importação. */
+/** Uma importação que ainda aceita "Cancelar". */
+export function importCancellable(p: RootfsProgress | null | undefined): boolean {
+  return p?.kind === 'import' && CANCELLABLE.includes(p.state)
+}
+
+/** `done`, `error` ou `cancelled` de uma importação. */
 export function importFinished(p: RootfsProgress | null | undefined): p is RootfsProgress {
-  return p?.kind === 'import' && (p.state === 'done' || p.state === 'error')
+  return p?.kind === 'import' && (p.state === 'done' || p.state === 'error' || p.state === 'cancelled')
 }
 
 /** `5,3 GB`: o separador decimal do português. */
@@ -48,6 +57,12 @@ function percent(p: RootfsProgress): string {
 /** A linha da barra durante a importação. */
 export function importText(p: RootfsProgress): string {
   switch (p.state) {
+    case 'finding':
+      return 'Procurando a bancada completa nas releases do GitHub…'
+    case 'downloading':
+      return p.total > 0
+        ? `Baixando a bancada completa…${percent(p)} (${gb(p.done)} de ${gb(p.total)})`
+        : 'Baixando a bancada completa…'
     case 'verifying':
       return p.total > 0
         ? `Conferindo as partes (sha256)…${percent(p)} de ${gb(p.total)}`

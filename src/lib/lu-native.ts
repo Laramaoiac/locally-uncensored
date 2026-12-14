@@ -1398,6 +1398,32 @@ export const rootfsImportFull: (() => Promise<RootfsImportStarted | null>) | und
   : undefined
 
 /**
+ * Trecompi Studio: the full bench straight from the newest CI release of
+ * bancada-workbench-apk, with no files to pick. The RootfsService finds the
+ * release, downloads the parts with the GitHub token from the vault (the
+ * plugin reads it; it never reaches the page), resumes after a dropped
+ * connection, checks every sha256 and installs. `rootfs_status` follows it
+ * (`progress.via === 'download'`). Rejects without a token.
+ *
+ * Exists on Android only and is `undefined` everywhere else.
+ */
+export const rootfsDownloadFull: (() => Promise<void>) | undefined = onAndroid()
+  ? async () => {
+      await call('rootfs_download_full')
+    }
+  : undefined
+
+/**
+ * Trecompi Studio: stops the download or the extraction of the full bench.
+ * What was downloaded stays for the next try. Android only.
+ */
+export const rootfsCancel: (() => Promise<void>) | undefined = onAndroid()
+  ? async () => {
+      await call('rootfs_cancel')
+    }
+  : undefined
+
+/**
  * The sign-in sheet of the system for a web page (ASWebAuthenticationSession):
  * the page of Google or GitHub opens over the app, and the sheet closes by
  * itself when the page ends on a link of `callbackScheme` (`lu`). Resolves

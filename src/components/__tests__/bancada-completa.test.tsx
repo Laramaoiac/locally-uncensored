@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { RootfsProgress, RootfsStatus } from '../../lib/trecompi/rootfs-full'
 
 const picker = vi.hoisted(() => ({ answer: null as { files: number } | null, calls: 0 }))
+const gh = vi.hoisted(() => ({ downloads: 0, cancels: 0, fail: '' }))
 
 vi.mock('../../api/in-tauri', () => ({ isTauri: () => true }))
 vi.mock('../../lib/lu-native', () => ({
@@ -17,15 +18,33 @@ vi.mock('../../lib/lu-native', () => ({
     picker.calls += 1
     return picker.answer
   },
+  rootfsDownloadFull: async () => {
+    if (gh.fail) throw new Error(gh.fail)
+    gh.downloads += 1
+  },
+  rootfsCancel: async () => {
+    gh.cancels += 1
+  },
 }))
 
 let status: RootfsStatus
 let statusCalls = 0
+let hasToken = false
+const saved: string[] = []
 
-function fakeInvoke(cmd: string): Promise<unknown> {
+function fakeInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   if (cmd === 'rootfs_status') {
     statusCalls += 1
     return Promise.resolve(structuredClone(status))
+  }
+  if (cmd === 'trecompi_has_api_key') {
+    expect(args).toEqual({ keyRef: 'trecompi.github' })
+    return Promise.resolve(hasToken)
+  }
+  if (cmd === 'trecompi_set_api_key') {
+    saved.push(String(args?.value))
+    hasToken = true
+    return Promise.resolve(null)
   }
   return Promise.reject(new Error(`comando inesperado ${cmd}`))
 }
@@ -58,6 +77,11 @@ beforeEach(() => {
   statusCalls = 0
   picker.answer = { files: 6 }
   picker.calls = 0
+  gh.downloads = 0
+  gh.cancels = 0
+  gh.fail = ''
+  hasToken = true
+  saved.length = 0
   ;(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke: fakeInvoke, transformCallback: () => 0 }
 })
 
@@ -70,14 +94,16 @@ describe('Bancada completa no Linux local', () => {
   it('importa as partes escolhidas e acompanha até instalar', async () => {
     const notices = await mount()
     const button = screen.getByTestId('m-trecompi-full') as HTMLButtonElement
-    expect(button.textContent).toBe('Bancada completa')
+    expect(button.textContent).toBe('Já baixei as partes')
     expect(button.disabled).toBe(false)
 
     await act(async () => fireEvent.click(button))
     expect(picker.calls).toBe(1)
     expect(notices[0][0]).toContain('Importando 6 arquivos')
-    expect(button.disabled).toBe(true)
-    expect(button.textContent).toBe('Importando bancada…')
+    expect(screen.queryByTestId('m-trecompi-full')).toBeNull()
+    const main = screen.getByTestId('m-trecompi-full-download') as HTMLButtonElement
+    expect(main.disabled).toBe(true)
+    expect(main.textContent).toBe('Importando bancada…')
 
     status.progress = progress({ state: 'verifying', done: 5 * GIB, total: 10 * GIB })
     await tick()
@@ -100,7 +126,8 @@ describe('Bancada completa no Linux local', () => {
     )
     expect(screen.queryByTestId('m-trecompi-full-line')).toBeNull()
     expect(screen.getByTestId('m-trecompi-full-ready').textContent).toBe('Bancada completa')
-    expect(screen.getByTestId('m-trecompi-full').textContent).toBe('Atualizar bancada completa')
+    expect(screen.getByTestId('m-trecompi-full-download').textContent).toBe('Atualizar bancada completa')
+    expect(screen.getByTestId('m-trecompi-full').textContent).toBe('Já baixei as partes')
 
     // Terminou: não fica consultando o Rust à toa.
     const calls = statusCalls
@@ -123,6 +150,7 @@ describe('Bancada completa no Linux local', () => {
       'error',
     ])
     expect((screen.getByTestId('m-trecompi-full') as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.queryByTestId('m-trecompi-full-cancel')).toBeNull()
     fireEvent.click(screen.getByText('OK'))
     expect(screen.queryByTestId('m-trecompi-full-failure')).toBeNull()
   })
@@ -133,7 +161,7 @@ describe('Bancada completa no Linux local', () => {
     await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full')))
     await tick()
     await tick()
-    expect(screen.getByTestId('m-trecompi-full-line').textContent).toBe('Esperando o serviço de importação…')
+    expect(screen.getByTestId('m-trecompi-full-line').textContent).toBe('Esperando o serviço do Linux…')
     expect(notices).toHaveLength(1)
 
     status.progress = progress({ state: 'verifying', version: 'fedcba9876543210' })
@@ -166,9 +194,112 @@ describe('Bancada completa no Linux local', () => {
     status = { ...status, ready: false, progress: { kind: 'extract', state: 'extracting', done: 1, total: 4 } }
     await mount()
     expect((screen.getByTestId('m-trecompi-full') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('m-trecompi-full-download') as HTMLButtonElement).disabled).toBe(true)
     cleanup()
     status = structuredClone(BASE)
     await mount(false)
     expect(screen.queryByTestId('m-trecompi-full')).toBeNull()
+    expect(screen.queryByTestId('m-trecompi-full-download')).toBeNull()
+  })
+})
+
+describe('"Tipo uma zip para instalar": a bancada pronta direto do GitHub', () => {
+  it('baixa, acompanha e instala sem escolher arquivos', async () => {
+    const notices = await mount()
+    const button = screen.getByTestId('m-trecompi-full-download') as HTMLButtonElement
+    expect(button.textContent).toBe('Baixar bancada completa')
+    expect(screen.queryByTestId('m-trecompi-full-token-toggle')).toBeNull()
+
+    await act(async () => fireEvent.click(button))
+    expect(gh.downloads).toBe(1)
+    expect(picker.calls).toBe(0)
+    expect(notices[0][0]).toContain('Baixando a bancada completa do GitHub')
+    expect(button.disabled).toBe(true)
+
+    status.progress = progress({ via: 'download', state: 'finding' })
+    await tick()
+    expect(button.textContent).toBe('Baixando bancada…')
+    expect(screen.getByTestId('m-trecompi-full-line').textContent).toBe('Procurando a bancada completa nas releases do GitHub…')
+
+    status.progress = progress({ via: 'download', state: 'downloading', done: 1.5 * GIB, total: 6 * GIB })
+    await tick()
+    expect(screen.getByTestId('m-trecompi-full-line').textContent).toBe('Baixando a bancada completa… 25% (1,5 GB de 6,0 GB)')
+    expect(screen.getByTestId('m-trecompi-full-cancel').textContent).toBe('Parar download')
+
+    status.progress = progress({ via: 'download', state: 'extracting', done: 3 * GIB, total: 6 * GIB })
+    await tick()
+    expect(screen.getByTestId('m-trecompi-full-line').textContent).toContain('Extraindo a bancada completa… 50%')
+
+    // A troca de rootfs não para no meio: sem "Cancelar".
+    status.progress = progress({ via: 'download', state: 'merging' })
+    await tick()
+    expect(screen.queryByTestId('m-trecompi-full-cancel')).toBeNull()
+
+    status = { ...status, full: true, version: '0123456789abcdef', progress: progress({ via: 'download', state: 'done', done: 1, total: 1 }) }
+    await tick()
+    expect(notices.at(-1)?.[0]).toBe('Bancada completa 0123456789abcdef baixada e instalada no Linux local.')
+    expect(button.textContent).toBe('Atualizar bancada completa')
+    expect(screen.queryByTestId('m-trecompi-full-line')).toBeNull()
+  })
+
+  it('sem token, pede um, guarda no cofre e então baixa', async () => {
+    hasToken = false
+    const notices = await mount()
+    expect(screen.getByTestId('m-trecompi-full-token-toggle')).toBeTruthy()
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-download')))
+    expect(gh.downloads).toBe(0)
+    expect(notices.at(-1)?.[0]).toContain('release privada')
+
+    const input = screen.getByTestId('m-trecompi-full-token') as HTMLInputElement
+    expect(input.type).toBe('password')
+    fireEvent.change(input, { target: { value: '  github_pat_teste  ' } })
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-token-save')))
+    await tick(0)
+    expect(saved).toEqual(['github_pat_teste'])
+    expect(screen.queryByTestId('m-trecompi-full-token')).toBeNull()
+    expect(screen.queryByTestId('m-trecompi-full-token-toggle')).toBeNull()
+    // O valor nunca aparece em aviso nenhum.
+    expect(notices.some(([t]) => t.includes('github_pat_teste'))).toBe(false)
+
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-download')))
+    expect(gh.downloads).toBe(1)
+  })
+
+  it('parar o download avisa que o que veio fica guardado', async () => {
+    const notices = await mount()
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-download')))
+    status.progress = progress({ via: 'download', state: 'downloading', done: 1, total: 10 })
+    await tick()
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-cancel')))
+    expect(gh.cancels).toBe(1)
+    status.progress = progress({ via: 'download', state: 'cancelled', error: 'cancelado' })
+    await tick()
+    expect(notices.at(-1)).toEqual([
+      'Download da bancada completa parado. O que já veio fica guardado: "Baixar bancada completa" continua de onde parou.',
+      undefined,
+    ])
+    expect(screen.queryByTestId('m-trecompi-full-failure')).toBeNull()
+    expect((screen.getByTestId('m-trecompi-full-download') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('mostra o erro do GitHub e o do plugin', async () => {
+    const notices = await mount()
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-download')))
+    status.progress = progress({ via: 'download', state: 'finding' })
+    await tick()
+    status.progress = progress({
+      via: 'download',
+      state: 'error',
+      error: 'o token não tem acesso a a lista de releases em Laramaoiac/bancada-workbench-apk (HTTP 404)',
+    })
+    await tick()
+    expect(screen.getByTestId('m-trecompi-full-failure').textContent).toContain('HTTP 404')
+    expect(notices.at(-1)?.[1]).toBe('error')
+
+    fireEvent.click(screen.getByText('OK'))
+    gh.fail = 'O download não começou: este app não tem o serviço do Linux embarcado'
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-download')))
+    expect(screen.getByTestId('m-trecompi-full-failure').textContent).toContain('O download não começou')
+    expect(screen.queryByTestId('m-trecompi-full-line')).toBeNull()
   })
 })

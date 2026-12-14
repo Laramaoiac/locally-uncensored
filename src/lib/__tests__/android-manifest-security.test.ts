@@ -31,7 +31,10 @@ describe('Android manifest', () => {
     // Trecompi Studio: FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC and
     // POST_NOTIFICATIONS arrive with RootfsService (first-boot rootfs
     // extraction); READ/WRITE_EXTERNAL_STORAGE give the embedded Debian and
-    // pbdump /sdcard (targetSdk 28, legacy storage).
+    // pbdump /sdcard (targetSdk 28, legacy storage). WAKE_LOCK came with the
+    // full bench: RootfsService holds a partial wake lock while it downloads
+    // and extracts gigabytes with the screen off (a normal permission, no
+    // prompt).
     expect(permissions()).toEqual([
       'ACCESS_NETWORK_STATE',
       'FOREGROUND_SERVICE',
@@ -41,6 +44,7 @@ describe('Android manifest', () => {
       'POST_NOTIFICATIONS',
       'READ_EXTERNAL_STORAGE',
       'RECORD_AUDIO',
+      'WAKE_LOCK',
       'WRITE_EXTERNAL_STORAGE',
     ])
   })

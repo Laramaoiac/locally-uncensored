@@ -20,7 +20,6 @@ import { remoteWatch } from '../lib/lu-native'
 import {
   buttonText,
   failureText,
-  GITHUB_KEY_REF,
   hasWork,
   logText,
   LOW_SPACE_MIB,
@@ -32,6 +31,9 @@ import {
   type BenchStatus,
   type BenchSummary,
 } from '../lib/trecompi/bench-local'
+import { useGithubToken } from '../lib/trecompi/github-token'
+import { gb } from '../lib/trecompi/rootfs-full'
+import { GithubTokenForm } from './TrecompiGithubToken'
 
 const WATCH_KEY = 'bench-local'
 /** O app foi reaberto com uma execução no meio: confere quando ela acaba. */
@@ -48,18 +50,13 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   return invoke<T>(cmd, args)
 }
 
-function gb(mib: number): string {
-  return `${(mib / 1024).toFixed(1).replace('.', ',')} GB`
-}
-
 export function TrecompiBenchLocal({ onNotice, show }: TrecompiBenchLocalProps) {
   const [status, setStatus] = useState<BenchStatus | null>(null)
-  const [hasToken, setHasToken] = useState(false)
+  const { hasToken } = useGithubToken(isTauri())
   const [busy, setBusy] = useState(false)
   const [line, setLine] = useState('')
   const [failure, setFailure] = useState('')
   const [tokenOpen, setTokenOpen] = useState(false)
-  const [token, setToken] = useState('')
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const busyRef = useRef(false)
@@ -76,9 +73,6 @@ export function TrecompiBenchLocal({ onNotice, show }: TrecompiBenchLocalProps) 
   useEffect(() => {
     if (!isTauri()) return
     void refresh()
-    void call<boolean>('trecompi_has_api_key', { keyRef: GITHUB_KEY_REF })
-      .then((v) => setHasToken(Boolean(v)))
-      .catch(() => undefined)
 
     let alive = true
     let off: (() => void) | undefined
@@ -140,7 +134,7 @@ export function TrecompiBenchLocal({ onNotice, show }: TrecompiBenchLocalProps) 
     const tools = toolsMissing(status)
     const space =
       status.freeMib !== null && status.freeMib < LOW_SPACE_MIB
-        ? ` Atenção: só ${gb(status.freeMib)} livres no celular; a bancada inteira ocupa bem mais.`
+        ? ` Atenção: só ${gb(status.freeMib * 2 ** 20)} livres no celular; a bancada inteira ocupa bem mais.`
         : ''
     onNotice(
       `Baixando ${repos} repositórios e instalando ${tools} ferramentas no Linux local. Pode levar horas e vários GB: use Wi-Fi e deixe o celular carregando.${space}`,
@@ -165,21 +159,6 @@ export function TrecompiBenchLocal({ onNotice, show }: TrecompiBenchLocalProps) 
       await call<boolean>('bench_local_cancel')
     } catch (e) {
       onNotice(`Bancada local: ${String(e)}`, 'error')
-    }
-  }
-
-  const saveToken = async () => {
-    const value = token.trim()
-    if (!value) return
-    try {
-      await call('trecompi_set_api_key', { keyRef: GITHUB_KEY_REF, value })
-      setHasToken(true)
-      setTokenOpen(false)
-      onNotice('Token do GitHub guardado no cofre do Android. Os repositórios privados entram no próximo download.')
-    } catch (e) {
-      onNotice(`Token do GitHub: ${String(e)}`, 'error')
-    } finally {
-      setToken('')
     }
   }
 
@@ -230,27 +209,13 @@ export function TrecompiBenchLocal({ onNotice, show }: TrecompiBenchLocalProps) 
         ) : null}
       </div>
       {tokenOpen && needToken && !active ? (
-        <form
-          className="m-tcb-row"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void saveToken()
-          }}
-        >
-          <input
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="Token do GitHub (só leitura de conteúdo)"
-            aria-label="Token do GitHub para os repositórios privados"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            data-testid="m-trecompi-local-token"
-          />
-          <button type="submit" disabled={!token.trim()} data-testid="m-trecompi-local-token-save">
-            Guardar
-          </button>
-        </form>
+        <GithubTokenForm
+          testId="m-trecompi-local"
+          label="Token do GitHub para os repositórios privados"
+          onNotice={onNotice}
+          savedText="Token do GitHub guardado no cofre do Android. Os repositórios privados entram no próximo download."
+          onSaved={() => setTokenOpen(false)}
+        />
       ) : null}
       {active ? (
         <div className="m-tcb-line" data-testid="m-trecompi-local-line">

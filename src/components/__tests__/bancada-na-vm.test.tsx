@@ -13,7 +13,12 @@ let finishBench: { resolve: () => void; reject: (e: unknown) => void } | null = 
 
 vi.mock('../../api/in-tauri', () => ({ isTauri: () => true }))
 vi.mock('../../lib/trecompi/provider-setup', () => ({ selectTrecompiModel: () => undefined }))
-vi.mock('../../lib/lu-native', () => ({ remoteWatch: async () => true, rootfsImportFull: undefined }))
+vi.mock('../../lib/lu-native', () => ({
+  remoteWatch: async () => true,
+  rootfsImportFull: undefined,
+  rootfsDownloadFull: undefined,
+  rootfsCancel: undefined,
+}))
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (channel: string, handler: (e: { payload: unknown }) => void) => {
     listeners.set(channel, handler)

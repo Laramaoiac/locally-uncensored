@@ -2,6 +2,7 @@ package com.purpledoubled.locallyuncensored
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -21,6 +22,21 @@ class RootfsImportTest {
     uncompressedBytes = 1000,
     parts = listOf(RootfsImport.Part("x.part-00", 200, shaA), RootfsImport.Part("x.part-01", 100, shaB)),
   )
+
+  @Test
+  fun onlyAManifestOfAKnownFormatIsRead() {
+    val json = """{"format":1,"kind":"trecompi-rootfs-full","version":"0123456789abcdef","bytes":300,
+      "uncompressed_bytes":1000,"parts":[{"name":"x.part-00","bytes":300,"sha256":"$shaA"}]}"""
+    val m = RootfsImport.parseManifest(json.toByteArray())!!
+    assertEquals(listOf("x.part-00"), m.parts.map { it.name })
+    assertEquals(1000L, m.uncompressedBytes)
+    assertNull(RootfsImport.parseManifest("""{"kind":"outra-coisa"}""".toByteArray()))
+    assertNull(RootfsImport.parseManifest(ByteArray(10) { 0x7f }))
+    val e = assertThrows(RootfsImport.ImportError::class.java) {
+      RootfsImport.parseManifest("""{"format":2,"kind":"trecompi-rootfs-full"}""".toByteArray())
+    }
+    assertTrue(e.message!!.contains("atualize o app"))
+  }
 
   @Test
   fun partsAreMatchedByHashWhateverTheirNames() {

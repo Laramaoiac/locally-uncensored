@@ -55,4 +55,6 @@ permissions = [
   "allow-iap-finish",
   "allow-iap-unfinished",
   "allow-rootfs-import-full",
+  "allow-rootfs-download-full",
+  "allow-rootfs-cancel",
 ]
