@@ -1,0 +1,225 @@
+package com.purpledoubled.locallyuncensored
+
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.security.MessageDigest
+
+/**
+ * Bancada completa: a parte da importação que não depende do Android (e por
+ * isso é testada na JVM). O [RootfsService] abre os arquivos que a pessoa
+ * escolheu e chama daqui.
+ *
+ * A bancada completa sai do `build-rootfs-arm64.sh --full` como um tar.zst
+ * fatiado (`…part-00`, `…part-01`…) e um `…manifest.json` com o sha256 de cada
+ * parte. Os nomes não importam: o navegador pode renomear um download
+ * (`(1)`, `.bin`), e as partes inteiras têm todas o mesmo tamanho. Cada
+ * arquivo escolhido é identificado pelo sha256, o que também prova que ele
+ * chegou inteiro antes de qualquer coisa ser extraída.
+ */
+object RootfsImport {
+  const val KIND = "trecompi-rootfs-full"
+  /** Um manifesto tem poucos KB; acima disto o arquivo nem é lido como JSON. */
+  const val MANIFEST_MAX = 1L shl 20
+
+  class Part(val name: String, val bytes: Long, val sha256: String)
+
+  class Manifest(
+    val version: String,
+    val bytes: Long,
+    val uncompressedBytes: Long,
+    val parts: List<Part>,
+  )
+
+  /** Um arquivo escolhido: `handle` é o que o chamador usa para abri-lo (a Uri). */
+  class Picked<T>(val handle: T, val name: String, val size: Long)
+
+  class ImportError(message: String) : IOException(message)
+
+  /**
+   * As partes em ordem, cada uma com o arquivo cujo sha256 é o dela.
+   * `hashes` tem o sha256 de cada arquivo escolhido (fora o manifesto).
+   */
+  fun <T> match(manifest: Manifest, hashes: Map<Picked<T>, String>): List<Pair<Part, Picked<T>>> {
+    val bySha = hashes.entries.associate { (picked, sha) -> sha.lowercase() to picked }
+    val missing = manifest.parts.filter { it.sha256.lowercase() !in bySha }
+    if (missing.isNotEmpty()) {
+      val names = missing.joinToString(", ") { "${it.name} (${mib(it.bytes)})" }
+      val partial = hashes.keys.filter { p -> missing.any { it.bytes > p.size && p.size >= 0 && sameBase(it.name, p.name) } }
+      val hint = if (partial.isNotEmpty()) " Parece que o download de ${partial.joinToString(", ") { it.name }} não terminou." else ""
+      throw ImportError(
+        "Falta${if (missing.size > 1) "m" else ""} $names, ou ${if (missing.size > 1) "elas estão" else "ela está"} " +
+          "corrompida${if (missing.size > 1) "s" else ""}: baixe de novo e escolha todas as partes junto com o manifesto.$hint"
+      )
+    }
+    return manifest.parts.map { it to bySha.getValue(it.sha256.lowercase()) }
+  }
+
+  /** Arquivos que podem ser partes: os de tamanho igual ao de alguma parte (ou de tamanho desconhecido). */
+  fun <T> candidates(manifest: Manifest, picked: List<Picked<T>>, manifestFile: Picked<T>): List<Picked<T>> {
+    val sizes = manifest.parts.map { it.bytes }.toSet()
+    return picked.filter { it !== manifestFile && (it.size < 0 || it.size in sizes) }
+  }
+
+  /**
+   * Bytes livres necessários. O tamanho do tar subestima o disco: cada um
+   * das centenas de milhares de arquivos pequenos (.git, node_modules) ocupa
+   * pelo menos um bloco. Daí o oitavo a mais, e 1 GiB de folga.
+   */
+  fun spaceNeeded(manifest: Manifest): Long =
+    manifest.uncompressedBytes + manifest.uncompressedBytes / 8 + (1L shl 30)
+
+  /** Recusa um manifesto que não dá para conferir parte por parte. */
+  fun validate(m: Manifest) {
+    if (!Regex("[0-9a-f]{16}").matches(m.version)) throw ImportError("manifesto com versão inválida: ${m.version}")
+    if (m.parts.isEmpty()) throw ImportError("manifesto sem partes")
+    if (m.uncompressedBytes <= 0) throw ImportError("manifesto sem o tamanho extraído")
+    for (p in m.parts) {
+      if (!Regex("[0-9a-fA-F]{64}").matches(p.sha256) || p.bytes <= 0) throw ImportError("manifesto com a parte ${p.name} inválida")
+    }
+    if (m.parts.sumOf { it.bytes } != m.bytes) throw ImportError("as partes do manifesto não somam ${m.bytes} bytes")
+    if (m.parts.map { it.sha256.lowercase() }.toSet().size != m.parts.size) throw ImportError("manifesto com partes repetidas")
+  }
+
+  fun sha256(input: InputStream, onRead: (Long) -> Unit = {}): String {
+    val md = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(1 shl 20)
+    var total = 0L
+    while (true) {
+      val n = input.read(buffer)
+      if (n < 0) break
+      md.update(buffer, 0, n)
+      total += n
+      onRead(total)
+    }
+    return md.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  /**
+   * Leva para `fresh` o que existe em `old` e não existe em `fresh`. Com
+   * `recursive`, entra nas pastas que existem nos dois (sem seguir links);
+   * sem, só olha o primeiro nível. Nada que veio no rootfs novo é trocado.
+   * Tudo é rename dentro do mesmo sistema de arquivos: não copia nada.
+   * Devolve os caminhos movidos, relativos a `old`.
+   */
+  fun carryOver(old: File, fresh: File, recursive: Boolean, prefix: String = ""): List<String> {
+    if (!isRealDir(old)) return emptyList()
+    if (!exists(fresh)) {
+      fresh.parentFile?.mkdirs()
+      return if (old.renameTo(fresh)) listOf(prefix.trimEnd('/').ifEmpty { "." }) else throw IOException("não foi possível mover ${old.path}")
+    }
+    if (!isRealDir(fresh)) return emptyList()
+    val moved = ArrayList<String>()
+    for (child in old.listFiles()?.sortedBy { it.name } ?: emptyList()) {
+      val target = File(fresh, child.name)
+      val rel = prefix + child.name
+      if (!exists(target)) {
+        if (!child.renameTo(target)) throw IOException("não foi possível mover ${child.path} para ${target.path}")
+        moved.add(rel)
+      } else if (recursive && isRealDir(child) && isRealDir(target)) {
+        moved.addAll(carryOver(child, target, true, "$rel/"))
+      }
+    }
+    return moved
+  }
+
+  /** Os arquivos em `filesDir` que a importação usa. */
+  class Layout(val dir: File) {
+    val root = File(dir, "rootfs")
+    val fresh = File(dir, "rootfs.new")
+    val version = File(dir, "rootfs.version")
+    /** Versão da bancada completa instalada; com ela o rootfs do APK não a substitui. */
+    val full = File(dir, "rootfs.full")
+    /** Versão de um `rootfs.new` já extraído inteiro: a troca está em andamento. */
+    val pending = File(dir, "rootfs.import")
+
+    fun olds(): List<File> = dir.listFiles()?.filter { it.name.startsWith("rootfs.old-") }?.sortedBy { it.name } ?: emptyList()
+
+    fun hasLeftovers(): Boolean = exists(fresh) || pending.exists() || olds().isNotEmpty()
+
+    fun isFull(): Boolean = readTrim(full)?.let { it == readTrim(version) } == true && hasEnv(root)
+  }
+
+  /** O que volta do rootfs antigo para o novo, e se entra nas subpastas. */
+  val CARRY = listOf("opt/workbench" to false, "root" to true, "home" to true)
+
+  /**
+   * Termina a troca de rootfs, ou a desfaz. É o fim de uma importação e também
+   * o que roda na partida seguinte se o app morreu no meio dela, por isso
+   * tudo aqui pode ser repetido.
+   *
+   * Com `rootfs.import` e um `rootfs.new` inteiro, o rootfs atual vira
+   * `rootfs.old-<hora>` e o novo toma o lugar dele. Com o novo no lugar, o
+   * que a pessoa tinha no antigo ([CARRY]) passa para ele e o antigo é
+   * apagado. Sem rootfs utilizável, o antigo volta para o lugar.
+   */
+  fun settle(l: Layout, onStep: (String) -> Unit = {}) {
+    val pending = readTrim(l.pending)
+    if (pending != null && hasEnv(l.fresh)) {
+      if (exists(l.root)) rename(l.root, File(l.dir, "rootfs.old-${System.currentTimeMillis()}"))
+      rename(l.fresh, l.root)
+    }
+    if (pending != null && !exists(l.fresh) && hasEnv(l.root)) {
+      l.full.writeText(pending)
+      l.version.writeText(pending)
+    }
+    l.pending.delete()
+    if (exists(l.fresh)) {
+      onStep("cleaning")
+      deleteTree(l.fresh)
+    }
+    val olds = l.olds()
+    if (olds.isEmpty()) return
+    if (hasEnv(l.root)) {
+      onStep("merging")
+      for (old in olds) for ((rel, recursive) in CARRY) carryOver(File(old, rel), File(l.root, rel), recursive, "$rel/")
+      onStep("cleaning")
+      olds.forEach { deleteTree(it) }
+    } else {
+      if (exists(l.root)) deleteTree(l.root)
+      rename(olds.last(), l.root)
+      olds.dropLast(1).forEach { deleteTree(it) }
+    }
+  }
+
+  /** `usr/bin/env` presente, sem seguir links (um link absoluto do Debian apontaria para fora). */
+  fun hasEnv(root: File): Boolean = Files.exists(File(root, "usr/bin/env").toPath(), LinkOption.NOFOLLOW_LINKS)
+
+  /** Apaga sem seguir links e dando ao dono a permissão que uma pasta 0555 negaria. */
+  fun deleteTree(f: File) {
+    if (!isLink(f) && f.isDirectory) {
+      f.setReadable(true, true)
+      f.setWritable(true, true)
+      f.setExecutable(true, true)
+      f.listFiles()?.forEach { deleteTree(it) }
+    }
+    f.delete()
+  }
+
+  fun readTrim(f: File): String? =
+    try {
+      f.readText().trim().ifEmpty { null }
+    } catch (_: IOException) {
+      null
+    }
+
+  private fun exists(f: File): Boolean = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+  private fun rename(from: File, to: File) {
+    if (!from.renameTo(to)) throw IOException("não foi possível mover ${from.path} para ${to.path}")
+  }
+
+  fun isLink(f: File): Boolean = Files.isSymbolicLink(f.toPath())
+
+  fun isRealDir(f: File): Boolean = Files.isDirectory(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+  fun mib(bytes: Long): String =
+    if (bytes >= (1L shl 30)) "%.1f GB".format(bytes / (1L shl 30).toDouble()) else "${bytes shr 20} MB"
+
+  /** "nome (1).part-00", "nome.part-00.bin" e "nome.part-00" são o mesmo download. */
+  private fun sameBase(a: String, b: String): Boolean = normalize(a) == normalize(b)
+
+  private fun normalize(name: String): String = name.replace(Regex(""" \(\d+\)"""), "").removeSuffix(".bin")
+}

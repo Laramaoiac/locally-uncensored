@@ -75,6 +75,8 @@ const COMMANDS: &[&str] = &[
     "iap_purchase",
     "iap_finish",
     "iap_unfinished",
+    // Trecompi Studio: a bancada completa a partir das partes baixadas (Android)
+    "rootfs_import_full",
 ];
 
 fn main() {

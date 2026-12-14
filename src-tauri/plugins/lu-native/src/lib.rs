@@ -596,6 +596,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::iap_purchase,
             commands::iap_finish,
             commands::iap_unfinished,
+            commands::rootfs_import_full,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

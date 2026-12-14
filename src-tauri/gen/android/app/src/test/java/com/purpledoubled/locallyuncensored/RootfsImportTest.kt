@@ -1,0 +1,232 @@
+package com.purpledoubled.locallyuncensored
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.file.Files
+
+class RootfsImportTest {
+  @get:Rule val tmp = TemporaryFolder()
+
+  private val shaA = "a".repeat(64)
+  private val shaB = "b".repeat(64)
+  private val manifest = RootfsImport.Manifest(
+    version = "0123456789abcdef",
+    bytes = 300,
+    uncompressedBytes = 1000,
+    parts = listOf(RootfsImport.Part("x.part-00", 200, shaA), RootfsImport.Part("x.part-01", 100, shaB)),
+  )
+
+  @Test
+  fun partsAreMatchedByHashWhateverTheirNames() {
+    val first = RootfsImport.Picked("u1", "download.bin", 200L)
+    val second = RootfsImport.Picked("u2", "x.part-01 (1)", 100L)
+    val ordered = RootfsImport.match(manifest, mapOf(second to shaB, first to shaA.uppercase()))
+    assertEquals(listOf("u1", "u2"), ordered.map { it.second.handle })
+    assertEquals(listOf("x.part-00", "x.part-01"), ordered.map { it.first.name })
+  }
+
+  @Test
+  fun aMissingPartIsNamedAndAShortDownloadIsPointedOut() {
+    val short = RootfsImport.Picked("u2", "x.part-01 (1)", 40L)
+    val first = RootfsImport.Picked("u1", "x.part-00", 200L)
+    val e = assertThrows(RootfsImport.ImportError::class.java) {
+      RootfsImport.match(manifest, mapOf(first to shaA, short to "c".repeat(64)))
+    }
+    assertTrue(e.message, e.message!!.contains("x.part-01"))
+    assertTrue(e.message, e.message!!.contains("não terminou"))
+    assertFalse(e.message, e.message!!.contains("x.part-00 ("))
+  }
+
+  @Test
+  fun candidatesAreFilesOfAPartSizeOrOfUnknownSize() {
+    val m = RootfsImport.Picked("m", "x.manifest.json", 900L)
+    val picked = listOf(
+      m,
+      RootfsImport.Picked("a", "a", 200L),
+      RootfsImport.Picked("b", "b", 100L),
+      RootfsImport.Picked("c", "c", 150L),
+      RootfsImport.Picked("d", "d", -1L),
+    )
+    assertEquals(listOf("a", "b", "d"), RootfsImport.candidates(manifest, picked, m).map { it.handle })
+  }
+
+  @Test
+  fun manifestsThatCannotBeCheckedAreRefused() {
+    RootfsImport.validate(manifest)
+    fun refused(m: RootfsImport.Manifest) = assertThrows(RootfsImport.ImportError::class.java) { RootfsImport.validate(m) }
+    refused(RootfsImport.Manifest("../../x", 300, 1000, manifest.parts))
+    refused(RootfsImport.Manifest(manifest.version, 301, 1000, manifest.parts))
+    refused(RootfsImport.Manifest(manifest.version, 300, 0, manifest.parts))
+    refused(RootfsImport.Manifest(manifest.version, 0, 1000, emptyList()))
+    refused(RootfsImport.Manifest(manifest.version, 400, 1000, manifest.parts + RootfsImport.Part("x.part-02", 100, shaB)))
+    refused(RootfsImport.Manifest(manifest.version, 300, 1000, listOf(RootfsImport.Part("x", 300, "nope"))))
+  }
+
+  @Test
+  fun spaceCoversMoreThanTheTar() {
+    assertTrue(RootfsImport.spaceNeeded(manifest) > manifest.uncompressedBytes + (1L shl 30))
+  }
+
+  @Test
+  fun sha256OfAKnownText() {
+    var seen = 0L
+    val sha = RootfsImport.sha256("abc".byteInputStream()) { seen = it }
+    assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", sha)
+    assertEquals(3L, seen)
+  }
+
+  @Test
+  fun carryOverMovesOnlyWhatTheNewTreeLacks() {
+    val old = tmp.newFolder("old")
+    val fresh = tmp.newFolder("fresh")
+    write(old, "projeto/a.txt", "meu")
+    write(old, "LIEF/README", "antigo")
+    write(fresh, "LIEF/README", "novo")
+    write(fresh, "LIEF/src/x.cpp", "novo")
+    write(old, "LIEF/notas.txt", "minhas")
+
+    val moved = RootfsImport.carryOver(old, fresh, recursive = false)
+    assertEquals(listOf("projeto"), moved)
+    assertEquals("meu", File(fresh, "projeto/a.txt").readText())
+    assertEquals("novo", File(fresh, "LIEF/README").readText())
+    assertFalse(File(fresh, "LIEF/notas.txt").exists())
+
+    val deep = RootfsImport.carryOver(old, fresh, recursive = true)
+    assertEquals(listOf("LIEF/notas.txt"), deep)
+    assertEquals("novo", File(fresh, "LIEF/README").readText())
+  }
+
+  @Test
+  fun carryOverDoesNotEnterALinkedDirectory() {
+    val outside = tmp.newFolder("fora")
+    write(outside, "segredo", "x")
+    val old = tmp.newFolder("old")
+    val fresh = tmp.newFolder("fresh")
+    File(fresh, "link").mkdirs()
+    Files.createSymbolicLink(File(old, "link").toPath(), outside.toPath())
+    assertEquals(emptyList<String>(), RootfsImport.carryOver(old, fresh, recursive = true))
+    assertTrue(File(outside, "segredo").exists())
+  }
+
+  @Test
+  fun settleInstallsTheNewTreeAndKeepsWhatThePersonHad() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    debian(l.root)
+    write(l.root, "opt/workbench/meu-repo/x", "meu")
+    write(l.root, "opt/workbench/LIEF/velho", "velho")
+    write(l.root, "root/.bashrc", "antigo")
+    write(l.root, "root/notas.txt", "minhas")
+    write(l.root, "home/ana/a", "a")
+    l.version.writeText("9ae7c7f7ed3de732")
+    debian(l.fresh)
+    write(l.fresh, "opt/workbench/LIEF/README", "novo")
+    write(l.fresh, "root/.bashrc", "novo")
+    l.pending.writeText("0123456789abcdef")
+
+    val steps = ArrayList<String>()
+    RootfsImport.settle(l) { steps.add(it) }
+
+    assertTrue(l.isFull())
+    assertEquals("0123456789abcdef", RootfsImport.readTrim(l.version))
+    assertEquals("meu", File(l.root, "opt/workbench/meu-repo/x").readText())
+    assertFalse(File(l.root, "opt/workbench/LIEF/velho").exists())
+    assertEquals("novo", File(l.root, "root/.bashrc").readText())
+    assertEquals("minhas", File(l.root, "root/notas.txt").readText())
+    assertEquals("a", File(l.root, "home/ana/a").readText())
+    assertFalse(l.hasLeftovers())
+    assertEquals(listOf("merging", "cleaning"), steps)
+  }
+
+  @Test
+  fun settleResumesASwapCutAfterTheOldTreeMoved() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    debian(File(l.dir, "rootfs.old-1"))
+    write(l.dir, "rootfs.old-1/root/notas.txt", "minhas")
+    debian(l.fresh)
+    l.version.writeText("9ae7c7f7ed3de732")
+    l.pending.writeText("0123456789abcdef")
+
+    RootfsImport.settle(l)
+
+    assertTrue(l.isFull())
+    assertEquals("minhas", File(l.root, "root/notas.txt").readText())
+    assertFalse(l.hasLeftovers())
+  }
+
+  @Test
+  fun settleResumesASwapCutBeforeTheVersionWasWritten() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    debian(l.root)
+    debian(File(l.dir, "rootfs.old-1"))
+    l.version.writeText("9ae7c7f7ed3de732")
+    l.pending.writeText("0123456789abcdef")
+
+    RootfsImport.settle(l)
+
+    assertEquals("0123456789abcdef", RootfsImport.readTrim(l.version))
+    assertTrue(l.isFull())
+    assertFalse(l.hasLeftovers())
+  }
+
+  @Test
+  fun anUnfinishedExtractionIsDroppedAndTheCurrentTreeStays() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    debian(l.root)
+    write(l.root, "root/notas.txt", "minhas")
+    l.version.writeText("9ae7c7f7ed3de732")
+    write(l.fresh, "usr/lib/pela-metade", "x")
+
+    RootfsImport.settle(l)
+
+    assertFalse(l.fresh.exists())
+    assertEquals("minhas", File(l.root, "root/notas.txt").readText())
+    assertEquals("9ae7c7f7ed3de732", RootfsImport.readTrim(l.version))
+    assertFalse(l.isFull())
+  }
+
+  @Test
+  fun aGivenUpSwapPutsTheOldTreeBack() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    debian(File(l.dir, "rootfs.old-1"))
+    write(l.dir, "rootfs.old-1/root/notas.txt", "minhas")
+    debian(l.fresh)
+    l.version.writeText("9ae7c7f7ed3de732")
+    // A importação falhou depois de tirar o rootfs do lugar e desistiu da troca.
+
+    RootfsImport.settle(l)
+
+    assertEquals("minhas", File(l.root, "root/notas.txt").readText())
+    assertEquals("9ae7c7f7ed3de732", RootfsImport.readTrim(l.version))
+    assertFalse(l.hasLeftovers())
+    assertFalse(l.isFull())
+  }
+
+  @Test
+  fun deleteTreeOpensReadOnlyFoldersAndDoesNotFollowLinks() {
+    val outside = tmp.newFolder("fora")
+    write(outside, "fica", "x")
+    val tree = tmp.newFolder("arvore")
+    write(tree, "ro/a", "a")
+    Files.createSymbolicLink(File(tree, "ro/link").toPath(), outside.toPath())
+    File(tree, "ro").setWritable(false, false)
+
+    RootfsImport.deleteTree(tree)
+
+    assertFalse(tree.exists())
+    assertTrue(File(outside, "fica").exists())
+  }
+
+  private fun debian(root: File) = write(root, "usr/bin/env", "#!")
+
+  private fun write(dir: File, rel: String, text: String) {
+    val f = File(dir, rel)
+    f.parentFile.mkdirs()
+    f.writeText(text)
+  }
+}

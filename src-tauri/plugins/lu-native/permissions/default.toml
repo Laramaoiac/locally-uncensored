@@ -54,4 +54,5 @@ permissions = [
   "allow-iap-purchase",
   "allow-iap-finish",
   "allow-iap-unfinished",
+  "allow-rootfs-import-full",
 ]

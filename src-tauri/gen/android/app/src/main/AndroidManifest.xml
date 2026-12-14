@@ -19,6 +19,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Extração e importação da bancada completa: minutos de CPU com a
+         tela apagada. Permissão normal, sem pedido à pessoa. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Trecompi Studio: /sdcard dentro do Debian e entrada do pbdump. Com
          targetSdk 28 vale o armazenamento legado; o pedido em tempo de
          execução fica na interface. -->

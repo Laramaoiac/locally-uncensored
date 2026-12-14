@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ComponentCallbacks2
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -1197,6 +1198,81 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(ok())
   }
 
+  // ── Trecompi Studio: a bancada completa ───────────────────────────────
+
+  /**
+   * O seletor de documentos com várias escolhas: as partes da bancada
+   * completa e o manifesto. Quem confere e instala é o RootfsService do app,
+   * que este módulo só alcança pelo nome.
+   */
+  @Command
+  fun rootfsImportFull(invoke: Invoke) {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+    intent.addCategory(Intent.CATEGORY_OPENABLE)
+    intent.type = "*/*"
+    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    try {
+      startActivityForResult(invoke, intent, "rootfsImportFullResult")
+    } catch (e: Exception) {
+      invoke.reject("O seletor de arquivos não abriu.")
+    }
+  }
+
+  @ActivityCallback
+  fun rootfsImportFullResult(invoke: Invoke, result: ActivityResult) {
+    val data = result.data
+    val uris = ArrayList<Uri>()
+    data?.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(uris::add) }
+    if (uris.isEmpty()) data?.data?.let(uris::add)
+    if (result.resultCode != Activity.RESULT_OK || uris.isEmpty()) {
+      val ret = JSObject()
+      ret.put("cancelled", true)
+      invoke.resolve(ret)
+      return
+    }
+    // A importação leva minutos e continua com o app em segundo plano: a
+    // leitura não pode acabar junto com esta tela. O serviço devolve no fim.
+    val resolver = activity.contentResolver
+    for (uri in uris) {
+      try {
+        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      } catch (_: SecurityException) {
+      }
+    }
+    val clip = ClipData.newRawUri("rootfs", uris[0])
+    uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+    try {
+      val component = rootfsService() ?: throw IllegalStateException("este app não tem o serviço do Linux embarcado")
+      val service = Intent(ROOTFS_IMPORT_ACTION)
+        .setComponent(component)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      service.clipData = clip
+      if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(service) else activity.startService(service)
+    } catch (e: Exception) {
+      for (uri in uris) {
+        try {
+          resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: SecurityException) {
+        }
+      }
+      invoke.reject("A importação não começou: ${e.message}")
+      return
+    }
+    val ret = JSObject()
+    ret.put("started", true)
+    ret.put("files", uris.size)
+    invoke.resolve(ret)
+  }
+
+  /** O RootfsService do app, pela lista de serviços do pacote. */
+  private fun rootfsService(): ComponentName? {
+    val pkg = activity.packageName
+    @Suppress("DEPRECATION")
+    val services = activity.packageManager.getPackageInfo(pkg, PackageManager.GET_SERVICES).services ?: return null
+    val name = services.firstOrNull { it.name.endsWith(ROOTFS_SERVICE_SUFFIX) }?.name ?: return null
+    return ComponentName(pkg, name)
+  }
+
   // ── the speed limit of the downloads ──────────────────────────────────
 
   /** Set (`bytesPerSecond`, 0 for none) or ask (nothing) the limit. Answers the one that holds. */
@@ -1385,5 +1461,8 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
     private const val TAG = "LuNative"
     private const val BACK_ANSWER_MS = 1500L
     private const val MEMORY_POLL_MS = 5000L
+    /** O serviço do app Trecompi (achado pelo fim do nome) e a ação dele (RootfsService.ACTION_IMPORT_FULL). */
+    private const val ROOTFS_SERVICE_SUFFIX = ".RootfsService"
+    private const val ROOTFS_IMPORT_ACTION = "trecompi.rootfs.IMPORT_FULL"
   }
 }

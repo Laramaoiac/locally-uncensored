@@ -7,8 +7,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.StatFs
+import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
@@ -40,6 +44,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * app morto no meio) a próxima partida apaga o que ficou e começa de novo.
  * O progresso vai para `filesDir/rootfs.progress` (JSON), que o Rust lê em
  * `rootfs_status`, e para a notificação.
+ *
+ * Com [ACTION_IMPORT_FULL] o serviço instala a bancada completa a partir das
+ * partes que a pessoa baixou da release: confere cada uma pelo sha256 do
+ * manifesto, extrai em `rootfs.new` e só então troca de rootfs
+ * ([RootfsImport.settle]). Até a troca o rootfs atual segue intacto; uma
+ * falha só apaga o `rootfs.new`.
  */
 class RootfsService : Service() {
 
@@ -52,6 +62,11 @@ class RootfsService : Service() {
     private const val VERSION_ASSET = "rootfs/trecompi.version"
     /** Depois disto, uma versão que falhou só é tentada de novo com outro APK. */
     private const val MAX_ATTEMPTS = 3
+    /**
+     * Mandada pelo plugin lu-native (rootfsImportFull), que acha este serviço
+     * pelo fim do nome, com as Uris escolhidas no ClipData e leitura persistente.
+     */
+    const val ACTION_IMPORT_FULL = "trecompi.rootfs.IMPORT_FULL"
     private val running = AtomicBoolean(false)
 
     fun rootfsDir(ctx: Context) = File(ctx.filesDir, "rootfs")
@@ -75,21 +90,49 @@ class RootfsService : Service() {
         "vc-${if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()}"
       }
 
-    fun isCurrent(ctx: Context): Boolean =
-      versionFile(ctx).let { it.isFile && it.readText().trim() == bundledVersion(ctx) } &&
-        hasEnv(rootfsDir(ctx))
+    fun layout(ctx: Context) = RootfsImport.Layout(ctx.filesDir)
+
+    /**
+     * O rootfs extraído é o do APK, ou uma bancada completa importada: essa
+     * fica mesmo quando um APK novo traz outro rootfs (ela já tem tudo dele).
+     */
+    fun isCurrent(ctx: Context): Boolean {
+      val l = layout(ctx)
+      val version = RootfsImport.readTrim(l.version) ?: return false
+      return (version == bundledVersion(ctx) || version == RootfsImport.readTrim(l.full)) && hasEnv(l.root)
+    }
 
     /**
      * `usr/bin/env` presente sem seguir links: um link absoluto do Debian
      * resolvido no Android apontaria para fora do rootfs.
      */
-    fun hasEnv(root: File): Boolean =
-      try {
-        Os.lstat(File(root, "usr/bin/env").path)
-        true
-      } catch (_: ErrnoException) {
-        false
+    fun hasEnv(root: File): Boolean = RootfsImport.hasEnv(root)
+
+    /**
+     * Com nada rodando, um `rootfs.progress` de importação ainda no meio é de
+     * um app que morreu: vira "done" se aquela versão ficou instalada (a troca
+     * é retomada na partida), ou erro, para a tela não esperar para sempre.
+     */
+    fun closeStaleImport(ctx: Context) {
+      val json = try {
+        JSONObject(progressFile(ctx).readText())
+      } catch (_: Exception) {
+        return
       }
+      val state = json.optString("state")
+      if (json.optString("kind") != "import" || state == "done" || state == "error") return
+      val l = layout(ctx)
+      val installed = l.isFull() && RootfsImport.readTrim(l.version) == json.optString("version")
+      json.put("state", if (installed) "done" else "error")
+      if (!installed) json.put("error", "a importação foi interrompida (o app foi fechado no meio): escolha as partes de novo")
+      try {
+        val tmp = File(ctx.filesDir, "rootfs.progress.tmp")
+        tmp.writeText(json.toString())
+        tmp.renameTo(progressFile(ctx))
+      } catch (e: IOException) {
+        Log.w(TAG, "progresso: ${e.message}")
+      }
+    }
 
     /** Tentativas que já falharam com a versão `version`. */
     fun failedAttempts(ctx: Context, version: String): Int =
@@ -100,12 +143,18 @@ class RootfsService : Service() {
         0
       }
 
-    /** Chamado pela MainActivity: só sobe o serviço se houver o que extrair. */
+    /**
+     * Chamado pela MainActivity: só sobe o serviço se houver o que extrair ou
+     * uma troca de rootfs que o app não terminou.
+     */
     fun startIfNeeded(ctx: Context) {
-      if (running.get() || isCurrent(ctx) || chunkNames(ctx).isEmpty()) return
+      if (running.get()) return
+      if (!layout(ctx).hasLeftovers()) closeStaleImport(ctx)
       // Uma falha que se repete (rootfs malformado, sem espaço) não pode
       // custar minutos de CPU e bateria a cada abertura do app.
-      if (failedAttempts(ctx, bundledVersion(ctx)) >= MAX_ATTEMPTS) return
+      val extract = !isCurrent(ctx) && chunkNames(ctx).isNotEmpty() &&
+        failedAttempts(ctx, bundledVersion(ctx)) < MAX_ATTEMPTS
+      if (!extract && !layout(ctx).hasLeftovers()) return
       val intent = Intent(ctx, RootfsService::class.java)
       if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
     }
@@ -114,6 +163,11 @@ class RootfsService : Service() {
   private lateinit var notifications: NotificationManager
   private var lastPercent = -1
   private var lastProgressWrite = 0L
+  /** Campos `kind` e `version` do `rootfs.progress`, e o texto da notificação. */
+  private var progressKind = "extract"
+  private var progressVersion: String? = null
+  private var progressLabel = "Preparando o Linux embarcado…"
+  private var progressState = "extracting"
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -128,21 +182,77 @@ class RootfsService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val notification = build("Preparando o Linux embarcado…", 0, true)
+    val import = intent?.action == ACTION_IMPORT_FULL
+    val notification = build(if (import) "Importando a bancada completa…" else "Preparando o Linux embarcado…", 0, true)
     if (Build.VERSION.SDK_INT >= 29) {
       startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     } else {
       startForeground(NOTIFICATION_ID, notification)
     }
     if (running.compareAndSet(false, true)) {
-      Thread({ runExtraction() }, "trecompi-rootfs").start()
+      val uris = if (import) clipUris(intent) else emptyList()
+      Thread({ withWakeLock { if (import) runImport(uris) else runExtraction() } }, "trecompi-rootfs").start()
+    } else if (import) {
+      // A tela só oferece a importação com o Linux pronto, ou seja, sem
+      // extração rodando; isto é a corrida rara entre as duas.
+      Log.w(TAG, "importação recusada: já há uma extração em andamento")
+      clipUris(intent).forEach(::releaseUri)
+      refuseImport("o Linux embarcado ainda está sendo preparado: espere terminar e escolha as partes de novo")
     }
     return START_NOT_STICKY
   }
 
-  private fun runExtraction() {
+  /** Responde à tela sem mexer nos campos do trabalho que está rodando. */
+  private fun refuseImport(message: String) {
+    val json = JSONObject().put("kind", "import").put("state", "error").put("done", 0).put("total", 0).put("error", message)
     try {
+      val tmp = File(filesDir, "rootfs.progress.refused")
+      tmp.writeText(json.toString())
+      tmp.renameTo(progressFile(this))
+    } catch (e: IOException) {
+      Log.w(TAG, "progresso: ${e.message}")
+    }
+  }
+
+  private fun clipUris(intent: Intent?): List<Uri> {
+    val clip = intent?.clipData ?: return listOfNotNull(intent?.data)
+    return (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+  }
+
+  /** A tela apagada não pode suspender minutos de extração no meio. */
+  private fun withWakeLock(job: () -> Unit) {
+    val lock = getSystemService(PowerManager::class.java)
+      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "trecompi:rootfs")
+    lock.setReferenceCounted(false)
+    lock.acquire(3 * 60 * 60 * 1000L)
+    try {
+      job()
+    } finally {
+      if (lock.isHeld) lock.release()
+    }
+  }
+
+  /** Termina uma troca de rootfs que o app não terminou (ele morreu no meio). */
+  private fun settleLeftovers() {
+    val l = layout(this)
+    if (!l.hasLeftovers()) return
+    try {
+      RootfsImport.settle(l)
+    } catch (e: IOException) {
+      Log.e(TAG, "troca de rootfs pendente", e)
+    }
+  }
+
+  private fun runExtraction() {
+    progressKind = "extract"
+    progressVersion = null
+    progressLabel = "Preparando o Linux embarcado…"
+    progressState = "extracting"
+    try {
+      settleLeftovers()
+      closeStaleImport(this)
       if (isCurrent(this)) return
+      if (chunkNames(this).isEmpty() || failedAttempts(this, bundledVersion(this)) >= MAX_ATTEMPTS) return
       extract()
       failedFile(this).delete()
       writeProgress("done", 1, 1, null)
@@ -152,7 +262,7 @@ class RootfsService : Service() {
       val message = describe(t)
       // Um rootfs pela metade ocupa gigabytes e não serve para nada.
       versionFile(this).delete()
-      deleteTree(rootfsDir(this))
+      RootfsImport.deleteTree(rootfsDir(this))
       recordFailure()
       writeProgress("error", 0, 0, message)
       finish("Falha ao preparar o Linux: $message", true)
@@ -171,7 +281,8 @@ class RootfsService : Service() {
 
     // Resto de uma extração anterior (ou de outra versão): apaga tudo antes.
     versionFile(this).delete()
-    if (root.exists()) deleteTree(root)
+    layout(this).full.delete()
+    if (root.exists()) RootfsImport.deleteTree(root)
     check(root.mkdirs()) { "não foi possível criar ${root.path}" }
 
     // noCompress garante que cada bloco é armazenado sem compressão no APK,
@@ -181,7 +292,15 @@ class RootfsService : Service() {
     val counted = CountingStream(SequenceInputStream(Collections.enumeration(streams))) { read ->
       reportProgress(read, total)
     }
+    unpack(counted, root)
+    versionFile(this).writeText(version)
+  }
 
+  /**
+   * `tar | zstd` de `input` em `root`, que precisa existir vazia. No fim
+   * `root` tem `usr/bin/env`, `/tmp` 0777 e o ponto de montagem de /workspace.
+   */
+  private fun unpack(counted: InputStream, root: File) {
     val dirModes = ArrayList<Pair<File, Int>>()
     ZstdInputStream(BufferedInputStream(counted, 1 shl 20)).use { zstd ->
       TarArchiveInputStream(zstd).use { tar ->
@@ -236,7 +355,202 @@ class RootfsService : Service() {
     // a uma nova extração. Dentro do rootfs fica só o ponto de montagem.
     File(root, "workspace").mkdirs()
     File(filesDir, "workspace/.logs").mkdirs()
-    versionFile(this).writeText(version)
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Bancada completa
+  // ───────────────────────────────────────────────────────────────────────────
+
+  private fun runImport(uris: List<Uri>) {
+    val l = layout(this)
+    progressKind = "import"
+    progressVersion = null
+    progressLabel = "Importando a bancada completa…"
+    progressState = "verifying"
+    // A tela passa a mostrar a importação já, antes de ler o primeiro byte.
+    writeProgress("verifying", 0, 0, null)
+    try {
+      settleLeftovers()
+      val version = import(l, uris)
+      writeProgress("done", 1, 1, null)
+      notifications.notify(
+        NOTIFICATION_ID + 1,
+        build("Bancada completa $version instalada. As partes baixadas já podem ser apagadas.", 100, false),
+      )
+    } catch (t: Throwable) {
+      Log.e(TAG, "importação falhou", t)
+      val message = when {
+        t is RootfsImport.ImportError -> t.message.orEmpty()
+        noSpace(t) -> "o aparelho ficou sem espaço no meio da extração"
+        else -> t.message ?: t.javaClass.simpleName
+      }
+      // Desiste da troca: o rootfs.new sai e, se o atual já tinha saído do
+      // lugar, ele volta. O rootfs que funcionava continua funcionando.
+      l.pending.delete()
+      try {
+        RootfsImport.settle(l)
+      } catch (e: IOException) {
+        Log.e(TAG, "desfazendo a importação", e)
+      }
+      writeProgress("error", 0, 0, message)
+      finish("Falha ao importar a bancada completa: $message", true)
+    } finally {
+      uris.forEach(::releaseUri)
+      running.set(false)
+      stopForegroundCompat()
+      stopSelf()
+    }
+  }
+
+  /** Confere, extrai e troca. Devolve a versão instalada. */
+  private fun import(l: RootfsImport.Layout, uris: List<Uri>): String {
+    if (uris.isEmpty()) throw RootfsImport.ImportError("nenhum arquivo escolhido")
+    val picked = uris.map { RootfsImport.Picked(it, displayName(it), size(it)) }
+
+    val manifests = picked.mapNotNull { p -> readManifest(p)?.let { p to it } }
+    if (manifests.isEmpty()) {
+      throw RootfsImport.ImportError(
+        "nenhum manifesto entre os arquivos escolhidos: escolha também o …-full.manifest.json da release, junto com as partes"
+      )
+    }
+    if (manifests.map { it.second.version }.toSet().size > 1) {
+      throw RootfsImport.ImportError("há manifestos de mais de uma versão: escolha só os arquivos de uma release")
+    }
+    val (manifestFile, manifest) = manifests.first()
+    RootfsImport.validate(manifest)
+    progressVersion = manifest.version
+    if (RootfsImport.readTrim(l.version) == manifest.version && l.isFull()) return manifest.version
+
+    val free = StatFs(filesDir.path).availableBytes
+    val need = RootfsImport.spaceNeeded(manifest)
+    if (free < need) {
+      throw RootfsImport.ImportError(
+        "falta espaço: a bancada completa precisa de ${RootfsImport.mib(need)} livres e há ${RootfsImport.mib(free)}. " +
+          "As partes baixadas continuam necessárias até o fim da importação."
+      )
+    }
+
+    // sha256 de cada arquivo que pode ser parte. Os nomes não contam.
+    progressLabel = "Conferindo as partes da bancada completa…"
+    progressState = "verifying"
+    val candidates = RootfsImport.candidates(manifest, picked, manifestFile).sortedBy { it.name }
+    val total = candidates.sumOf { maxOf(it.size, 0L) }
+    val hashes = LinkedHashMap<RootfsImport.Picked<Uri>, String>()
+    val wanted = manifest.parts.map { it.sha256.lowercase() }.toMutableSet()
+    var base = 0L
+    for (c in candidates) {
+      if (wanted.isEmpty()) break
+      val sha = open(c.handle).use { RootfsImport.sha256(it) { read -> reportProgress(base + read, total) } }
+      hashes[c] = sha
+      wanted.remove(sha)
+      base += maxOf(c.size, 0L)
+    }
+    val ordered = RootfsImport.match(manifest, hashes)
+
+    progressLabel = "Extraindo a bancada completa…"
+    progressState = "extracting"
+    lastPercent = -1
+    if (l.fresh.exists()) RootfsImport.deleteTree(l.fresh)
+    check(l.fresh.mkdirs()) { "não foi possível criar ${l.fresh.path}" }
+    val parts = ordered.iterator()
+    val sequence = SequenceInputStream(object : java.util.Enumeration<InputStream> {
+      override fun hasMoreElements() = parts.hasNext()
+      // Uma parte aberta por vez: a SequenceInputStream fecha cada uma no fim.
+      override fun nextElement(): InputStream = open(parts.next().second.handle)
+    })
+    val counted = CountingStream(sequence) { read -> reportProgress(read, manifest.bytes) }
+    unpack(counted, l.fresh)
+
+    // A partir daqui a troca é retomada mesmo que o app morra.
+    progressLabel = "Instalando a bancada completa…"
+    l.pending.writeText(manifest.version)
+    RootfsImport.settle(l) { step ->
+      progressState = step
+      writeProgress(step, 0, 0, null)
+    }
+    if (!l.isFull()) throw IOException("a troca de rootfs não terminou")
+    return manifest.version
+  }
+
+  /** O manifesto da bancada completa, ou `null` se o arquivo não é um. */
+  private fun readManifest(p: RootfsImport.Picked<Uri>): RootfsImport.Manifest? {
+    if (p.size > RootfsImport.MANIFEST_MAX) return null
+    if (p.size < 0 && !p.name.endsWith(".json")) return null
+    val bytes = try {
+      open(p.handle).use { input ->
+        val data = input.readNBytesCompat((RootfsImport.MANIFEST_MAX + 1).toInt())
+        if (data.size > RootfsImport.MANIFEST_MAX) return null
+        data
+      }
+    } catch (e: IOException) {
+      Log.w(TAG, "lendo ${p.name}: ${e.message}")
+      return null
+    }
+    val json = try {
+      JSONObject(String(bytes, Charsets.UTF_8))
+    } catch (_: org.json.JSONException) {
+      return null
+    }
+    if (json.optString("kind") != RootfsImport.KIND) return null
+    val format = json.optInt("format", 0)
+    if (format != 1) {
+      throw RootfsImport.ImportError("manifesto de formato $format, que esta versão do app não conhece: atualize o app")
+    }
+    val parts = json.optJSONArray("parts") ?: throw RootfsImport.ImportError("manifesto sem a lista de partes")
+    return RootfsImport.Manifest(
+      version = json.optString("version"),
+      bytes = json.optLong("bytes", -1),
+      uncompressedBytes = json.optLong("uncompressed_bytes", -1),
+      parts = (0 until parts.length()).map { i ->
+        val o = parts.getJSONObject(i)
+        RootfsImport.Part(o.optString("name"), o.optLong("bytes", -1), o.optString("sha256"))
+      },
+    )
+  }
+
+  private fun open(uri: Uri): InputStream =
+    contentResolver.openInputStream(uri)?.let { BufferedInputStream(it, 1 shl 20) }
+      ?: throw IOException("não foi possível abrir $uri")
+
+  private fun displayName(uri: Uri): String = query(uri, OpenableColumns.DISPLAY_NAME)?.toString()
+    ?: uri.lastPathSegment?.substringAfterLast('/')
+    ?: uri.toString()
+
+  private fun size(uri: Uri): Long = (query(uri, OpenableColumns.SIZE) as? Long) ?: -1L
+
+  private fun query(uri: Uri, column: String): Any? =
+    try {
+      contentResolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
+        if (!c.moveToFirst() || c.isNull(0)) {
+          null
+        } else if (column == OpenableColumns.SIZE) {
+          c.getLong(0)
+        } else {
+          c.getString(0)
+        }
+      }
+    } catch (e: RuntimeException) {
+      Log.w(TAG, "consulta de $column em $uri: ${e.message}")
+      null
+    }
+
+  private fun releaseUri(uri: Uri) {
+    try {
+      contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    } catch (_: SecurityException) {
+    }
+  }
+
+  /** InputStream.readNBytes só existe a partir do Android 13. */
+  private fun InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (out.size() < limit) {
+      val n = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+      if (n < 0) break
+      out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
   }
 
   /**
@@ -282,18 +596,23 @@ class RootfsService : Service() {
 
   /** Mensagem para a pessoa; falta de espaço diz quanto o pacote ocupa. */
   private fun describe(t: Throwable): String {
+    if (noSpace(t)) {
+      // Já estamos tratando uma falha: medir os blocos não pode lançar outra.
+      val packed = runCatching { chunkNames(this).sumOf { assetLength("$ASSET_DIR/$it") } }.getOrNull()
+      val size = packed?.let { " (o Linux compactado tem ${it / (1 shl 20)} MB e extraído ocupa várias vezes isso)" }.orEmpty()
+      return "sem espaço no aparelho$size"
+    }
+    return t.message ?: t.javaClass.simpleName
+  }
+
+  private fun noSpace(t: Throwable): Boolean {
     var cause: Throwable? = t
     while (cause != null) {
       val m = cause.message.orEmpty()
-      if (cause is ErrnoException && cause.errno == android.system.OsConstants.ENOSPC || m.contains("ENOSPC") || m.contains("No space left")) {
-        // Já estamos tratando uma falha: medir os blocos não pode lançar outra.
-        val packed = runCatching { chunkNames(this).sumOf { assetLength("$ASSET_DIR/$it") } }.getOrNull()
-        val size = packed?.let { " (o Linux compactado tem ${it / (1 shl 20)} MB e extraído ocupa várias vezes isso)" }.orEmpty()
-        return "sem espaço no aparelho$size"
-      }
+      if (cause is ErrnoException && cause.errno == android.system.OsConstants.ENOSPC || m.contains("ENOSPC") || m.contains("No space left")) return true
       cause = cause.cause
     }
-    return t.message ?: t.javaClass.simpleName
+    return false
   }
 
   /**
@@ -331,42 +650,26 @@ class RootfsService : Service() {
     }
   }
 
-  /** Apaga sem seguir links simbólicos para fora da árvore. */
-  private fun deleteTree(f: File) {
-    val isLink = try {
-      android.system.OsConstants.S_ISLNK(Os.lstat(f.path).st_mode)
-    } catch (_: ErrnoException) {
-      false
-    }
-    if (!isLink && f.isDirectory) {
-      try {
-        Os.chmod(f.path, 0x1C0)
-      } catch (_: ErrnoException) {
-      }
-      f.listFiles()?.forEach { deleteTree(it) }
-    }
-    f.delete()
-  }
-
   private fun reportProgress(read: Long, total: Long) {
     val percent = if (total > 0) ((read * 100) / total).toInt().coerceIn(0, 100) else 0
     val now = System.currentTimeMillis()
     if (percent != lastPercent) {
       lastPercent = percent
-      notifications.notify(NOTIFICATION_ID, build("Preparando o Linux embarcado… $percent%", percent, true))
+      notifications.notify(NOTIFICATION_ID, build("$progressLabel $percent%", percent, true))
     }
     if (now - lastProgressWrite > 1000) {
       lastProgressWrite = now
-      writeProgress("extracting", read, total, null)
+      writeProgress(progressState, read, total, null)
     }
   }
 
   private fun writeProgress(state: String, done: Long, total: Long, error: String?) {
     val json = JSONObject()
+      .put("kind", progressKind)
       .put("state", state)
       .put("done", done)
       .put("total", total)
-      .put("version", bundledVersion(this))
+      .put("version", progressVersion ?: bundledVersion(this))
     if (error != null) json.put("error", error)
     try {
       val tmp = File(filesDir, "rootfs.progress.tmp")
@@ -397,7 +700,7 @@ class RootfsService : Service() {
     if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true)
   }
 
-  /** Conta os bytes comprimidos lidos dos assets, para o progresso. */
+  /** Conta os bytes comprimidos lidos, para o progresso. */
   private class CountingStream(input: InputStream, private val onRead: (Long) -> Unit) : FilterInputStream(input) {
     private var count = 0L
 

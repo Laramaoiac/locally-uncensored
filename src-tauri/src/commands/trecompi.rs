@@ -464,20 +464,30 @@ pub async fn colab_logout(state: State<'_, Trecompi>) -> Result<(), ColabError> 
 // Linux local (PRoot)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Estado da extração escrito pelo RootfsService (`rootfs.progress`) e se o
-/// Debian já pode ser usado.
+/// Estado da extração (ou da importação da bancada completa) escrito pelo
+/// RootfsService (`rootfs.progress`), se o Debian já pode ser usado e se ele
+/// é a bancada completa (`full`).
 #[tauri::command]
 pub async fn rootfs_status(state: State<'_, Trecompi>) -> Result<Value, String> {
     let exec = state.bridge.exec();
     let progress = std::fs::read_to_string(state.files_dir.join("rootfs.progress"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let version = exec.extracted_version();
     Ok(json!({
         "ready": exec.ready(),
-        "version": exec.extracted_version(),
+        "full": is_full(&state.files_dir, version.as_deref()),
+        "version": version,
         "prootPresent": exec.proot.is_file(),
         "progress": progress,
     }))
+}
+
+/// O RootfsService grava a versão da bancada completa em `rootfs.full` e a
+/// do rootfs extraído em `rootfs.version`: é a completa quando as duas batem.
+fn is_full(files_dir: &std::path::Path, version: Option<&str>) -> bool {
+    let full = std::fs::read_to_string(files_dir.join("rootfs.full")).unwrap_or_default();
+    matches!(version, Some(v) if !v.is_empty() && full.trim() == v)
 }
 
 #[tauri::command]
@@ -554,6 +564,20 @@ mod tests {
         assert_eq!(parse_reason("503"), FailReason::ServerError { status: 503 });
         assert_eq!(parse_reason("INSUFFICIENT_CU"), FailReason::LowBalance { balance: 0.0 });
         assert!(matches!(parse_reason("unreachable"), FailReason::Unreachable { .. }));
+    }
+
+    #[test]
+    fn full_only_when_the_markers_match() {
+        let dir = std::env::temp_dir().join(format!("trecompi-full-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!is_full(&dir, Some("9ae7c7f7ed3de732")));
+        std::fs::write(dir.join("rootfs.full"), "0123456789abcdef\n").unwrap();
+        assert!(is_full(&dir, Some("0123456789abcdef")));
+        assert!(!is_full(&dir, Some("9ae7c7f7ed3de732")));
+        assert!(!is_full(&dir, None));
+        std::fs::write(dir.join("rootfs.full"), "").unwrap();
+        assert!(!is_full(&dir, Some("")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

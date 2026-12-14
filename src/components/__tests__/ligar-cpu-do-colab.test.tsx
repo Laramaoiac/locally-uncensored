@@ -19,6 +19,7 @@ vi.mock('../../lib/lu-native', () => ({
     if (on) watchTitles.push(opts.title)
     return true
   },
+  rootfsImportFull: undefined,
 }))
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (channel: string, handler: (e: { payload: unknown }) => void) => {

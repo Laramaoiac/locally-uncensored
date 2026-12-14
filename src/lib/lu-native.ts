@@ -1373,6 +1373,30 @@ export const scanQr: (() => Promise<string | null>) | undefined = onIos() || onA
   ? async () => (await call<string | null>('scan_qr')) ?? null
   : undefined
 
+/** What `rootfsImportFull` answers once the files are chosen. */
+export interface RootfsImportStarted {
+  /** How many files were handed to the import (parts and manifest). */
+  files: number
+}
+
+/**
+ * Trecompi Studio: the file picker of the system, with several files at a
+ * time, for the parts and the manifest of the full bench (a release of
+ * bancada-workbench-apk). The RootfsService of the app checks every part
+ * against the sha256 in the manifest and installs it in the background;
+ * `rootfs_status` follows it (`progress.kind === 'import'`). Resolves with
+ * `null` when the user closed the picker.
+ *
+ * Exists on Android only and is `undefined` everywhere else.
+ */
+export const rootfsImportFull: (() => Promise<RootfsImportStarted | null>) | undefined = onAndroid()
+  ? async () => {
+      const answer = await call<{ cancelled?: boolean; started?: boolean; files?: number } | null>('rootfs_import_full')
+      if (!answer || answer.cancelled === true || answer.started !== true) return null
+      return { files: answer.files ?? 0 }
+    }
+  : undefined
+
 /**
  * The sign-in sheet of the system for a web page (ASWebAuthenticationSession):
  * the page of Google or GitHub opens over the app, and the sheet closes by

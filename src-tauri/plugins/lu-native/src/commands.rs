@@ -565,6 +565,23 @@ pub(crate) async fn iap_unfinished<R: Runtime>(app: AppHandle<R>) -> Result<Valu
     }
 }
 
+/// Trecompi Studio (Android): o seletor de arquivos do sistema para as partes
+/// e o manifesto da bancada completa; com eles escolhidos, o RootfsService do
+/// app começa a importação em segundo plano. Responde `{ cancelled: true }`
+/// ou `{ started: true, files }`. O andamento sai em `rootfs_status`.
+#[command]
+pub(crate) async fn rootfs_import_full<R: Runtime>(app: AppHandle<R>) -> Result<Value> {
+    #[cfg(target_os = "android")]
+    {
+        app.lu_native().call("rootfsImportFull", json!({})).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err(Error::new("A bancada completa só se importa no app Android."))
+    }
+}
+
 /// Android: the status bar and the navigation bar take the colour of the
 /// page, and their symbols turn dark on a light page (`light: true`). The
 /// bridge calls this whenever the theme of the page changes. On iOS the page
