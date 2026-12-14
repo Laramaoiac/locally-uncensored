@@ -173,3 +173,19 @@
   border-color: var(--m-accent-edge, #a094f8) !important;
   color: var(--m-accent-text, #b1a6ff) !important;
 }
+
+.m-tcb-bench {
+  background: var(--m-fill-2, rgba(255, 255, 255, 0.1)) !important;
+  border-color: var(--m-edge, rgba(255, 255, 255, 0.14)) !important;
+  color: var(--m-t1, #e5e7eb) !important;
+}
+
+.m-tcb-bench.is-ready {
+  border: 1px solid var(--m-ok, #22c55e);
+  border-radius: 999px;
+  padding: 1px 8px;
+  color: var(--m-ok, #4ade80) !important;
+  background: transparent !important;
+  font-size: var(--m-text-label, 0.75rem);
+  white-space: nowrap;
+}

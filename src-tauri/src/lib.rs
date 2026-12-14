@@ -1459,6 +1459,7 @@ pub fn run() {
             commands::trecompi::colab_check_usage,
             commands::trecompi::colab_start_gpu,
             commands::trecompi::colab_stop_gpu,
+            commands::trecompi::colab_install_bench,
             commands::trecompi::colab_keepalive_tunnel,
             commands::trecompi::colab_begin_login,
             commands::trecompi::colab_finish_login,

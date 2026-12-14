@@ -59,6 +59,7 @@ type ColabError =
   | { kind: 'tunnel'; detail: string }
   | { kind: 'spawn'; detail: string }
   | { kind: 'cli'; command: string; exit: number | null; detail: string }
+  | { kind: 'bench'; detail: string }
   | { kind: 'busy' }
   | { kind: 'cancelled' }
 
@@ -171,6 +172,8 @@ function colabErrorText(e: unknown): string {
       return `Túnel: ${err.detail}`
     case 'spawn':
       return `Linux embarcado indisponível: ${err.detail}`
+    case 'bench':
+      return `Bancada na VM: ${err.detail}`
     case 'cli':
       return `colab ${err.command}: ${err.detail}`
     case 'busy':
@@ -218,6 +221,8 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const [requestedCpu, setRequestedCpu] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [loggingIn, setLoggingIn] = useState(false)
+  const [bench, setBench] = useState<'idle' | 'installing' | 'ready' | 'failed'>('idle')
+  const [benchError, setBenchError] = useState('')
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const gpu = gpuStateOf(phase)
@@ -270,7 +275,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
         } else if (payload.event === 'usage') {
           setUsage(payload.usage)
         } else if (payload.event === 'log') {
-          setLastLog(payload.line.replace(/^\[trecompi\]\s*/, '').slice(0, 90))
+          setLastLog(payload.line.replace(/^\[(trecompi|bancada)\]\s*/, '').slice(0, 90))
           setLogLines((prev) => [...prev, payload.line].slice(-LOG_LINES))
         }
       })
@@ -435,6 +440,30 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
     }
   }
 
+  // A bancada é de cada VM: outra VM começa sem ela.
+  useEffect(() => {
+    if (gpu !== 'RUNNING') setBench((b) => (b === 'installing' ? b : 'idle'))
+  }, [gpu])
+
+  const installBench = async () => {
+    setBench('installing')
+    setShowLog(false)
+    setLogLines([])
+    setLastLog('')
+    try {
+      await call('colab_install_bench')
+      setBench('ready')
+      onNotice(
+        execTarget === 'cloud_colab'
+          ? 'Bancada pronta na VM: o agente já tem jadx, Ghidra, radare2, .NET e Il2CppDumper nas ferramentas da Nuvem.'
+          : 'Bancada pronta na VM. Escolha "Nuvem (Colab)" para o agente usar jadx, Ghidra, radare2, .NET e Il2CppDumper.',
+      )
+    } catch (e) {
+      setBench('failed')
+      setBenchError(colabErrorText(e))
+    }
+  }
+
   const chooseExec = async (next: ExecTarget) => {
     if (next === execTarget) return
     try {
@@ -534,10 +563,42 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
             Nuvem (Colab)
           </button>
         </div>
+        {gpu === 'RUNNING' && bench === 'ready' ? (
+          <span className="m-tcb-bench is-ready" data-testid="m-trecompi-bench-ready">
+            Bancada pronta
+          </span>
+        ) : null}
+        {gpu === 'RUNNING' && bench !== 'ready' ? (
+          <button
+            type="button"
+            className="m-tcb-bench"
+            onClick={() => void installBench()}
+            disabled={bench === 'installing' || shuttingDown}
+            title="Roda o bootstrap_workbench.sh do antigravity-workbench-backup na VM: jadx, Ghidra, radare2, .NET, Il2CppDumper e o resto da bancada"
+            data-testid="m-trecompi-bench"
+          >
+            {bench === 'installing' ? 'Instalando bancada…' : 'Instalar bancada'}
+          </button>
+        ) : null}
         {via ? <span className="m-tcb-via">{via}</span> : null}
       </div>
 
       {starting || shuttingDown ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
+      {bench === 'installing' && !starting && !shuttingDown ? (
+        <div className="m-tcb-line" data-testid="m-trecompi-bench-line">
+          {lastLog || 'Enviando a bancada para a VM…'}
+        </div>
+      ) : null}
+      {bench === 'failed' && gpu === 'RUNNING' ? (
+        <div className="m-tcb-fail" role="alert" data-testid="m-trecompi-bench-failure">
+          <span className="m-tcb-fail-text">{benchError}</span>
+          {logLines.length > 0 ? (
+            <button type="button" onClick={() => setShowLog((v) => !v)} aria-expanded={showLog} data-testid="m-trecompi-bench-log-toggle">
+              {showLog ? 'Fechar registro' : 'Registro'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {phase.phase === 'failed' && !starting ? (
         <div className="m-tcb-fail" role="alert" data-testid="m-trecompi-failure">
@@ -549,7 +610,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
           ) : null}
         </div>
       ) : null}
-      {showLog && phase.phase === 'failed' ? (
+      {showLog && (phase.phase === 'failed' || bench === 'failed') ? (
         <pre className="m-tcb-log" data-testid="m-trecompi-log">
           {logLines.join('\n')}
         </pre>

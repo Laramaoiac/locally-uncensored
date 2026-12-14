@@ -44,6 +44,16 @@ pub const BOOTSTRAP_SCRIPT: &str = include_str!("../trecompi/bootstrap_qwen4.sh"
 /// Marcador que o bootstrap_qwen4.sh imprime quando o modelo já está carregado na VRAM.
 const READY_MARKER: &str = "TRECOMPI_READY";
 
+/// Instalador da bancada de recompilação na VM (bootstrap_workbench.sh).
+pub const BENCH_SCRIPT: &str = include_str!("../trecompi/bench_colab.sh");
+const BENCH_READY: &str = "TRECOMPI_BENCH_READY";
+const BENCH_ERROR: &str = "ERRO_BANCADA:";
+/// Os dois repositórios privados da bancada vão do celular para a VM pelo
+/// stdin do `colab ssh`; a VM não tem como baixá-los do GitHub.
+const BENCH_PIPE: &str = r#"set -o pipefail
+tar -C /opt/workbench -cf - antigravity-workbench-backup bancada-workbench-apk |
+  "$1" ssh -s "$2" -i "$3" -- bash -c "$4" trecompi-bench"#;
+
 /// Ambiente extra de todo `colab`: traceback padrão do Python em vez do
 /// quadro do rich, para a última linha do stderr ser a exceção.
 const CLI_ENV: &[(&str, &str)] = &[("TYPER_STANDARD_TRACEBACK", "1"), ("_TYPER_STANDARD_TRACEBACK", "1")];
@@ -207,6 +217,8 @@ pub enum ColabError {
     Spawn { detail: String },
     /// Qualquer outra saída de erro do CLI.
     Cli { command: String, exit: Option<i32>, detail: String },
+    /// A instalação da bancada na VM não terminou.
+    Bench { detail: String },
     /// Já existe uma operação de ligar/desligar em andamento.
     Busy,
     /// "Desligar GPU" interrompeu o "Ligar GPU".
@@ -228,6 +240,7 @@ impl std::fmt::Display for ColabError {
                 write!(f, "colab {command} saiu com código {code}: {detail}")
             }
             ColabError::Cli { command, exit: None, detail } => write!(f, "colab {command}: {detail}"),
+            ColabError::Bench { detail } => write!(f, "Bancada na VM: {detail}"),
             ColabError::Busy => write!(f, "Colab: já há uma operação em andamento"),
             ColabError::Cancelled => write!(f, "Colab: o início da GPU foi cancelado"),
         }
@@ -492,6 +505,8 @@ pub struct ColabPower {
     op_lock: Arc<Mutex<()>>,
     /// `power_off` interrompe um `power_on` em andamento por aqui.
     cancel: Arc<Notify>,
+    /// Uma instalação da bancada por vez.
+    bench_lock: Arc<Mutex<()>>,
     events: broadcast::Sender<ColabEvent>,
     http: reqwest::Client,
 }
@@ -516,6 +531,7 @@ impl ColabPower {
                 want_cpu: false,
             })),
             op_lock: Arc::new(Mutex::new(())),
+            bench_lock: Arc::new(Mutex::new(())),
             cancel: Arc::new(Notify::new()),
             events,
             http,
@@ -1347,6 +1363,100 @@ impl ColabPower {
     }
 }
 
+impl ColabPower {
+    /// Instala a bancada de recompilação na VM ligada, com o
+    /// bootstrap_workbench.sh do antigravity-workbench-backup. Numa VM que já
+    /// a tem, volta na hora; se a conexão cair, chamar de novo volta a
+    /// acompanhar a instalação, que segue sozinha na VM.
+    pub async fn install_bench(&self) -> Result<(), ColabError> {
+        let _bench = self.bench_lock.try_lock().map_err(|_| ColabError::Busy)?;
+        // No meio de um ligar/desligar o `--force` do bootstrap derrubaria esta conexão.
+        drop(self.op_lock.try_lock().map_err(|_| ColabError::Busy)?);
+        let cfg = self.cfg.lock().await.clone();
+        // A VM pode estar ligada sem a barra saber (o app foi reaberto).
+        if self.status().await?.is_none() {
+            return Err(ColabError::Bench { detail: format!("a sessão {} não está ligada no Colab; toque em Ligar CPU ou Ligar GPU antes", cfg.session) });
+        }
+        self.log("enviando a bancada para a VM");
+        let argv = Self::bench_argv(&cfg);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let mut child = self.exec.command(&argv, &[]).spawn().map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        for stream in [
+            child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stream).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    let _ = tx.send(strip_ansi(&l));
+                }
+            });
+        }
+        drop(tx);
+
+        // O bootstrap inteiro leva de 20 a 40 min numa VM nova; 2 h é o teto.
+        let deadline = Instant::now() + Duration::from_secs(2 * 60 * 60);
+        let (mut ready, mut error, mut recent) = (false, None::<String>, Vec::<String>::new());
+        loop {
+            match tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), rx.recv()).await {
+                Ok(Some(line)) => {
+                    if line.contains(BENCH_READY) {
+                        ready = true;
+                    } else if let Some(i) = line.find(BENCH_ERROR) {
+                        error = Some(line[i + BENCH_ERROR.len()..].trim().to_string());
+                    }
+                    // O registro do bootstrap (apt, cargo...) fica inteiro na VM,
+                    // em /root/trecompi-bench/log; aqui vão os marcos.
+                    let t = line.trim_start();
+                    if t.starts_with("[bancada]") || t.starts_with("=== [") || t.starts_with("[colab]") {
+                        self.log(line.clone());
+                    }
+                    if !line.trim().is_empty() {
+                        recent.push(line);
+                        if recent.len() > 8 {
+                            recent.remove(0);
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    return Err(ColabError::Bench {
+                        detail: "passou de 2 h; a instalação continua na VM, toque em Instalar bancada para acompanhar".into(),
+                    });
+                }
+            }
+        }
+        let status = child.wait().await.map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
+        if ready && status.success() {
+            self.log("bancada pronta na VM");
+            return Ok(());
+        }
+        let all = recent.join("\n");
+        if looks_like_login_prompt(&all) {
+            return Err(ColabError::NeedsLogin);
+        }
+        let detail = match error {
+            Some(e) => e,
+            None if vm_lost_ssh(&all) => "a VM não aceita mais SSH; ligue a VM de novo".into(),
+            None => format!("a conexão terminou (saída {}): {}", status.code().unwrap_or(-1), tail(&all, 2)),
+        };
+        Err(ColabError::Bench { detail })
+    }
+
+    fn bench_argv(cfg: &ColabConfig) -> Vec<String> {
+        ["/bin/bash", "-c", BENCH_PIPE, "trecompi-bench-pipe", &cfg.colab_bin, &cfg.session, &cfg.ssh_key, BENCH_SCRIPT]
+            .map(String::from)
+            .to_vec()
+    }
+}
+
 /// Confere que o rootfs tem o que este módulo usa, antes de mostrar o botão.
 pub fn rootfs_ready(exec: &RootfsExec, cfg: &ColabConfig) -> Result<(), String> {
     let need = [cfg.colab_bin.as_str(), "/usr/bin/ssh", "/usr/bin/ssh-keygen", "/bin/sh", "/usr/bin/env"];
@@ -1374,6 +1484,18 @@ mod tests {
         assert_eq!(u.rate_per_hour, 1.71);
         assert_eq!(u.active_assignments, 1);
         assert!((u.hours_left().unwrap() - 51.08).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_bench_goes_to_the_vm_without_killing_the_tunnel() {
+        let cfg = ColabConfig::default();
+        let argv = ColabPower::bench_argv(&cfg);
+        assert_eq!(argv[..2], ["/bin/bash", "-c"]);
+        assert_eq!(argv[4..7], [cfg.colab_bin.clone(), cfg.session.clone(), cfg.ssh_key.clone()]);
+        // --force derrubaria a sessão SSH do túnel do chat.
+        assert!(!argv[2].contains("--force"));
+        assert!(argv[2].contains("antigravity-workbench-backup bancada-workbench-apk"));
+        assert!(argv[7].contains("bootstrap_workbench.sh"));
     }
 
     #[test]

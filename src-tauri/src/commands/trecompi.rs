@@ -420,6 +420,12 @@ pub async fn colab_stop_gpu(state: State<'_, Trecompi>) -> Result<(), ColabError
     state.router.colab().power_off().await
 }
 
+/// Instala a bancada de recompilação (bootstrap_workbench.sh) na VM ligada.
+#[tauri::command]
+pub async fn colab_install_bench(state: State<'_, Trecompi>) -> Result<(), ColabError> {
+    state.router.colab().install_bench().await
+}
+
 /// Não faz nada se o túnel está saudável; senão religa reaproveitando a VM.
 /// A renovação antes dos 60 min já é automática (supervisor do túnel).
 #[tauri::command]
