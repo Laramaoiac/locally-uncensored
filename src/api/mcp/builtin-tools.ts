@@ -47,7 +47,7 @@ import { guardWebUrl, rememberUrls } from '../../lib/web-url-provenance'
 import { BROWSER_EXECUTORS, BROWSER_TOOL_DEFS, browserExistsHere } from '../../lib/browser-tools'
 import { RETIRED_MUTATING_NAMES } from '../../lib/retired-tools'
 import { fileSavedText, shownToolPath } from '../../lib/phone-file-path'
-import { isMobile } from '../../lib/device-kind'
+import { isAndroid, isMobile } from '../../lib/device-kind'
 import { FETCH_OFFLINE_TOOL_RESULT, SEARCH_OFFLINE_TOOL_RESULT, deviceSaysOffline, searchFailedOffline } from '../../lib/search-offline'
 import {
   retiredToolRunsOnThisDevice, toolDefinitionForThisDevice, toolExistsOnThisDevice, workflowsForThisDevice,
@@ -1051,6 +1051,12 @@ async function executeShellExecute(
   if (abort?.aborted) return 'Cancelled: the user stopped the run before this command started.'
   // Background-task actions: the three shell_task_* tools folded in (2.6.6).
   const task = argString(args, 'task')
+  // Android: the shell runs in the app's Debian and the phone keeps no task
+  // registry, so a command always runs in the foreground (below).
+  const android = isAndroid()
+  if (android && task && !argString(args, 'command').trim()) {
+    return 'shell_execute: there are no background tasks on this phone. Run the command itself, with a longer `timeout` (up to 1800000 ms) for a long build.'
+  }
   if (task === 'list') return executeShellTaskList()
   if (task === 'status' || task === 'kill') {
     const id = argString(args, 'task_id', 'id')
@@ -1094,21 +1100,28 @@ async function executeShellExecute(
   const refusal = rejectShellCommand(command) ?? hardBlockedShellCommand(command)
   if (refusal) return refusal
   // Vor der Hintergrund-Weiche, aus demselben Grund wie die Sperre darueber.
-  const outside = await outsideFolderRefusal(command, args.cwd, run)
+  // Not on Android: the command runs in the app's Debian, whose paths (/opt,
+  // /usr, /workspace) are the point of it and mean nothing to the phone's
+  // file check; the Linux reaches only the app's folders and /sdcard.
+  const outside = android ? null : await outsideFolderRefusal(command, args.cwd, run)
   if (outside) return outside
 
   // `shell` muss mit: das Backend leitet die Argumentform seit ba9557df aus dem
   // Shell-NAMEN ab (shell::shell_argv), das Durchreichen ist also folgenlos
   // richtig. `stdin`, `args` und `timeout` bleiben absichtlich draussen — die
   // kennt StartArgs auf der Rust-Seite gar nicht.
+  // Android keeps no task registry: there the command runs in the foreground below.
+  if (android) args = { ...args, background: false }
   if (args.background) return executeShellExecuteBg({ command, cwd: args.cwd, shell: args.shell }, run, abort)
 
   // What the model asks for is a wish under the cap (CA, 14.11.2026: one model
   // asked for 600 s per `find /`); a recognised test run keeps the run_tests
   // budget (300 s). A command still running at its timeout is not killed, it
   // goes on as a background task (T1 below).
-  const { cappedShellTimeout, SHELL_TIMEOUT_DEFAULT_MS } = await import('../../lib/shell-scope')
-  const timeout = cappedShellTimeout(argNumber(args, 'timeout') || undefined, commandTimeoutMs(command, SHELL_TIMEOUT_DEFAULT_MS))
+  const { cappedShellTimeout, androidShellTimeout, SHELL_TIMEOUT_DEFAULT_MS } = await import('../../lib/shell-scope')
+  const timeout = android
+    ? androidShellTimeout(argNumber(args, 'timeout') || undefined, command)
+    : cappedShellTimeout(argNumber(args, 'timeout') || undefined, commandTimeoutMs(command, SHELL_TIMEOUT_DEFAULT_MS))
   const data = await invokeShell({
     command,
     args: args.args || null,

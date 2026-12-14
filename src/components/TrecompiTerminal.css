@@ -1,0 +1,78 @@
+/* Trecompi Studio: terminal do Linux local, em tela cheia por cima do chat. */
+.m-term {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: #0d1117;
+  color: #e6edf3;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.m-term-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.m-term-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.m-term-head button,
+.m-term-keys button {
+  min-height: 36px;
+  min-width: 40px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e6edf3;
+  font-size: 13px;
+}
+
+.m-term-head button:focus-visible,
+.m-term-keys button:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 1px;
+}
+
+.m-term-status {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #c9d1d9;
+}
+
+.m-term-status:empty {
+  padding: 0;
+}
+
+.m-term-screen {
+  flex: 1;
+  min-height: 0;
+  padding: 4px;
+  overflow: hidden;
+}
+
+.m-term-keys {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.m-term-keys button {
+  flex: 0 0 auto;
+  font-family: ui-monospace, monospace;
+}
+
+.m-term-keys button.is-on {
+  background: #1f6feb;
+  border-color: #58a6ff;
+}

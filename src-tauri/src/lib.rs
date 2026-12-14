@@ -31,6 +31,7 @@ mod colab_power;
 mod pbdump_native;
 mod profile_router;
 mod proot_bridge;
+mod proot_terminal;
 mod ram_guard;
 mod commands;
 mod crash_report;
@@ -1471,6 +1472,10 @@ pub fn run() {
             commands::trecompi::rootfs_status,
             commands::trecompi::proot_exec,
             commands::trecompi::proot_cancel,
+            commands::trecompi::term_open,
+            commands::trecompi::term_write,
+            commands::trecompi::term_resize,
+            commands::trecompi::term_close,
             commands::trecompi::bench_local_status,
             commands::trecompi::bench_local_install,
             commands::trecompi::bench_local_cancel,

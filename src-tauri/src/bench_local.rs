@@ -522,6 +522,7 @@ mod tests {
             rootfs: std::env::temp_dir().join("bench-local-nada"),
             workspace: std::env::temp_dir().join("bench-local-ws"),
             proot_tmp: std::env::temp_dir(),
+            same_path_binds: Vec::new(),
         };
         let bench = BenchLocal::new(exec);
         let fut = bench.install(BenchMode::All, None);

@@ -16,7 +16,7 @@
 // tokens that also spare the agent a system_info round trip and improve every
 // other shell task, not just opening a folder.
 
-import { isMobile, nativeHost } from './device-kind'
+import { isAndroid, isMobile, nativeHost } from './device-kind'
 
 export type HostPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'unknown'
 
@@ -67,6 +67,17 @@ function platformOf(nav: NavLike): HostPlatform {
 export const MOBILE_PLATFORM_LINE =
   'This device is a phone or tablet. There is no shell, no terminal and no desktop to open things on. Files live only in the working folder of this app; use the file tools with paths relative to that folder.'
 
+/** The platform sentence on Android, where shell_execute runs bash in the
+ *  Debian 13 the app carries (src-tauri/src/proot_bridge.rs) and the working
+ *  folder has the same full path inside it. */
+export const ANDROID_PLATFORM_LINE =
+  'This device is an Android phone or tablet with a Debian 13 ARM64 Linux inside this app: shell_execute runs bash there. Use it to unpack archives, build (gradlew, make, cargo), run Python and java and the bench tools in /opt/workbench/bin and /opt/tools. Your working folder has the same full path in that Linux, so a path from the file tools or an attachment works in the shell; with the file tools use paths relative to that folder. /workspace is the Linux\'s own work folder, /sdcard the shared storage. There is no desktop to open things on.'
+
+/** The platform sentence of this handheld: Android has the Linux, iOS not. */
+export function handheldPlatformLine(): string {
+  return isAndroid() ? ANDROID_PLATFORM_LINE : MOBILE_PLATFORM_LINE
+}
+
 /**
  * The platform sentence for the agent system prompt.
  *
@@ -81,8 +92,9 @@ export function platformPromptLine(p: HostPlatform = hostPlatform()): string {
     case 'windows':
       return 'This machine runs Windows and shell_execute runs PowerShell. Open a file or folder with `Invoke-Item <path>`, reveal it in Explorer with `explorer "/select,<path>"` (one argument, the comma matters), start an application with `Start-Process "<App Name>"`.'
     case 'ios':
-    case 'android':
       return MOBILE_PLATFORM_LINE
+    case 'android':
+      return ANDROID_PLATFORM_LINE
     case 'linux':
       return 'This machine runs Linux and shell_execute runs bash. Open a file or folder with `xdg-open <path>`, start an application with `gtk-launch <name>`. There is no reveal, so open the containing folder instead.'
     default:

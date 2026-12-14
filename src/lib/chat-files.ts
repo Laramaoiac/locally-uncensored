@@ -31,6 +31,7 @@
  */
 import { backendCall } from '../api/backend'
 import type { FileAttachment } from '../types/chat'
+import { isAndroid } from './device-kind'
 import { detectFileKind } from './file-magic'
 import { formatBytes } from './formatters'
 import { log } from './logger'
@@ -386,7 +387,9 @@ export function fileBlock(file: FileAttachment, surface: 'chat' | 'workspace'): 
   // directly". The working folder path is what LU's own file and shell tools
   // take; a tool of a plugin (REA's open_binary) runs in its own folder and
   // needs the full path.
-  const full = file.absolutePath ? `Full path on this computer: ${file.absolutePath}` : null
+  const full = file.absolutePath
+    ? `${isAndroid() ? 'Full path on this phone and in its Linux' : 'Full path on this computer'}: ${file.absolutePath}`
+    : null
   if (file.workspacePath && binary) {
     return [
       ...facts,
@@ -398,7 +401,9 @@ export function fileBlock(file: FileAttachment, surface: 'chat' | 'workspace'): 
   }
   // The sentence differs on a phone (no shell there); the full path, when
   // there is one, stands right under the working folder path.
-  const inWorkspace = file.workspacePath ? platformText('attachedFileInWorkspace', { path: file.workspacePath }) : null
+  const inWorkspace = file.workspacePath
+    ? (isAndroid() ? androidWorkspaceText(file.workspacePath) : platformText('attachedFileInWorkspace', { path: file.workspacePath }))
+    : null
   const where = inWorkspace
     ? (full ? inWorkspace.replace('\n', `\n${full}\n`) : inWorkspace)
     : surface === 'workspace'
@@ -413,6 +418,13 @@ export function fileBlock(file: FileAttachment, surface: 'chat' | 'workspace'): 
     file.summary,
     `[End of attached file: ${file.name}]`,
   ].join('\n')
+}
+
+/** On Android the working folder has the same full path in the app's Debian
+ *  (src-tauri/src/commands/trecompi.rs, same_path_binds), so the shell opens
+ *  the file too: an archive can be unpacked and a project built there. */
+function androidWorkspaceText(path: string): string {
+  return `Path in your working folder: ${path}\nUse your file tools on that path, or shell_execute, which runs bash in the Linux of this app where its full path works too (unpack it, build it with its gradlew, run it), for anything this summary does not answer.`
 }
 
 /**

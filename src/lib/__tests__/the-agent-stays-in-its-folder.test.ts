@@ -10,8 +10,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  cappedShellTimeout, outsideRefusal, scanCodePaths, scanShellPaths, shellReachOutside,
-  SHELL_TIMEOUT_DEFAULT_MS, SHELL_TIMEOUT_MAX_MS, TEST_RUN_TIMEOUT_MAX_MS,
+  androidShellTimeout, cappedShellTimeout, outsideRefusal, scanCodePaths, scanShellPaths, shellReachOutside,
+  ANDROID_SHELL_TIMEOUT_MAX_MS, SHELL_TIMEOUT_DEFAULT_MS, SHELL_TIMEOUT_MAX_MS, TEST_RUN_TIMEOUT_MAX_MS,
 } from '../shell-scope'
 import { AgentLoopGuard, huntHaltAnswer, isHuntCall } from '../agent-loop-guard'
 
@@ -116,6 +116,14 @@ describe('the timeout cap', () => {
     expect(cappedShellTimeout(5_000, SHELL_TIMEOUT_DEFAULT_MS)).toBe(5_000)
     expect(cappedShellTimeout(undefined, 300_000)).toBe(300_000)
     expect(cappedShellTimeout(3_600_000, 300_000)).toBe(TEST_RUN_TIMEOUT_MAX_MS)
+  })
+
+  it('Android: a build in the app\'s Linux runs in the foreground, so it gets minutes, never more than 30', () => {
+    expect(androidShellTimeout(undefined, 'ls -la')).toBe(SHELL_TIMEOUT_DEFAULT_MS)
+    expect(androidShellTimeout(undefined, './gradlew assembleDebug')).toBeGreaterThan(SHELL_TIMEOUT_MAX_MS)
+    expect(androidShellTimeout(undefined, 'unzip game.zip -d game')).toBeGreaterThan(SHELL_TIMEOUT_MAX_MS)
+    expect(androidShellTimeout(7_200_000, './gradlew build')).toBe(ANDROID_SHELL_TIMEOUT_MAX_MS)
+    expect(androidShellTimeout(5_000, './gradlew build')).toBe(5_000)
   })
 })
 

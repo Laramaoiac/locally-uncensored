@@ -23,14 +23,18 @@
  * Os avisos (troca de provedor, quedas) chegam por `onNotice`, que a tela
  * transforma em toast.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri } from '../api/in-tauri'
+import { isAndroid } from '../lib/device-kind'
 import { onTrecompiNotice, type FailReason } from '../lib/trecompi/router-transport'
 import { selectTrecompiModel } from '../lib/trecompi/provider-setup'
 import { remoteWatch } from '../lib/lu-native'
 import { TrecompiBenchLocal } from './TrecompiBenchLocal'
 import { TrecompiFullBench } from './TrecompiFullBench'
 import './TrecompiControlBar.css'
+
+// xterm.js só carrega quando o terminal abre.
+const TrecompiTerminal = lazy(() => import('./TrecompiTerminal'))
 
 type Mode = 'paid' | 'free'
 type GpuState = 'STOPPED' | 'STARTING' | 'RUNNING'
@@ -218,6 +222,8 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const [logLines, setLogLines] = useState<string[]>([])
   const [showLog, setShowLog] = useState(false)
   const [execTarget, setExecTarget] = useState<ExecTarget>(readExecTarget)
+  const [terminal, setTerminal] = useState(false)
+  const terminalButton = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState(false)
   // Ligar e desligar têm estado próprio: "Desligar GPU" precisa funcionar
   // enquanto o "Ligar GPU" ainda está no meio.
@@ -567,6 +573,17 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
             Nuvem (Colab)
           </button>
         </div>
+        {execTarget === 'local_proot' && isTauri() && isAndroid() ? (
+          <button
+            type="button"
+            ref={terminalButton}
+            onClick={() => setTerminal(true)}
+            title="Abre o bash do Debian deste app, o mesmo Linux que a IA usa"
+            data-testid="m-trecompi-terminal-open"
+          >
+            Terminal
+          </button>
+        ) : null}
         {gpu === 'RUNNING' && bench === 'ready' ? (
           <span className="m-tcb-bench is-ready" data-testid="m-trecompi-bench-ready">
             Bancada pronta
@@ -589,6 +606,16 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
 
       <TrecompiFullBench onNotice={onNotice} show={execTarget === 'local_proot'} />
       <TrecompiBenchLocal onNotice={onNotice} show={execTarget === 'local_proot'} />
+      {terminal ? (
+        <Suspense fallback={<div className="m-tcb-line">Abrindo o terminal…</div>}>
+          <TrecompiTerminal
+            onClose={() => {
+              setTerminal(false)
+              requestAnimationFrame(() => terminalButton.current?.focus())
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       {starting || shuttingDown ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
       {bench === 'installing' && !starting && !shuttingDown ? (

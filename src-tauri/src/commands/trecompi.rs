@@ -23,12 +23,15 @@ use crate::colab_power::{ColabConfig, ColabError, ColabPhase, ColabPower, ColabU
 use crate::pbdump_native::{Pbdump, PbdumpResult};
 use crate::profile_router::{FailReason, KeySource, Mode, ProfileRouter, ProfileStatus, ProfilesFile, RouteError, RoutedReply};
 use crate::proot_bridge::{CloudShell, ProotBridge, RootfsExec, ShellRequest, ShellResult, ToolTarget};
+use crate::proot_terminal::{TermEvent, Terminals};
 
 pub struct Trecompi {
     pub router: Arc<ProfileRouter>,
     pub bridge: Arc<ProotBridge>,
     pub bench: Arc<BenchLocal>,
     pub pbdump: Pbdump,
+    /// Terminais interativos no Debian (a tela Terminal).
+    pub terminals: Arc<Terminals>,
     pub files_dir: PathBuf,
     /// Fora do Android não há Keystore: as chaves ficam só na memória.
     #[cfg(not(mobile))]
@@ -146,12 +149,17 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         rootfs: files.join("rootfs"),
         workspace: files.join("workspace"),
         proot_tmp,
+        // As pastas de trabalho do agente (e os anexos dos chats) aparecem
+        // no Debian no mesmo caminho: o shell da IA e as ferramentas de
+        // arquivo falam da mesma pasta.
+        same_path_binds: vec![crate::os_paths::agent_workspace_root()],
     };
 
     let bridge = Arc::new(ProotBridge::new(exec.clone()));
     ProotBridge::install_global(bridge.clone());
     let pbdump = Pbdump::new(&lib_dir, Some(exec.clone()), cache.clone());
     let bench = Arc::new(BenchLocal::new(exec.clone()));
+    let terminals = Arc::new(Terminals::new(exec.clone()));
     let colab = ColabPower::new(exec, ColabConfig::default());
 
     #[cfg(mobile)]
@@ -172,6 +180,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         bridge,
         bench,
         pbdump,
+        terminals,
         files_dir: files,
         #[cfg(not(mobile))]
         keys: memory,
@@ -528,6 +537,46 @@ pub async fn proot_exec(
 #[tauri::command]
 pub async fn proot_cancel(state: State<'_, Trecompi>, call_id: String) -> Result<bool, String> {
     Ok(state.bridge.cancel(&call_id).await)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Terminal interativo (proot_terminal.rs)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Abre um terminal no Debian. Os eventos vão por `on_event`:
+/// `{type:"output", data:<base64>}` e, no fim, `{type:"exit", code, note}`.
+#[tauri::command]
+pub async fn term_open(
+    state: State<'_, Trecompi>,
+    id: String,
+    cols: u16,
+    rows: u16,
+    cwd: Option<String>,
+    on_event: tauri::ipc::Channel<Value>,
+) -> Result<(), String> {
+    use base64::Engine;
+    state.terminals.open(id, cols, rows, cwd.as_deref(), move |event| {
+        let message = match event {
+            TermEvent::Output(bytes) => json!({ "type": "output", "data": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+            TermEvent::Exit { code, note } => json!({ "type": "exit", "code": code, "note": note }),
+        };
+        let _ = on_event.send(message);
+    })
+}
+
+#[tauri::command]
+pub async fn term_write(state: State<'_, Trecompi>, id: String, data: String) -> Result<(), String> {
+    state.terminals.write(&id, data.as_bytes())
+}
+
+#[tauri::command]
+pub async fn term_resize(state: State<'_, Trecompi>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+    state.terminals.resize(&id, cols, rows)
+}
+
+#[tauri::command]
+pub async fn term_close(state: State<'_, Trecompi>, id: String) -> Result<bool, String> {
+    Ok(state.terminals.close(&id))
 }
 
 /// Onde o token do GitHub para os repositórios privados da bancada fica no

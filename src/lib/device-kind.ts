@@ -60,6 +60,13 @@ export function isAndroid(): boolean {
   return /Android/.test(navigator.userAgent || "");
 }
 
+/** True where shell_execute has a shell to run in: every desktop, and the
+ *  Android app, whose agent shell runs bash in the Debian 13 the app carries
+ *  (src-tauri/src/proot_bridge.rs). iOS has none. */
+export function hasAgentShell(): boolean {
+  return !isMobile() || isAndroid();
+}
+
 /** True on a phone or tablet, Android or iOS. The one question to ask where
  *  the desktop and the handheld differ; isAndroid and isIOS are only for the
  *  few places where the two handhelds differ from each other. */

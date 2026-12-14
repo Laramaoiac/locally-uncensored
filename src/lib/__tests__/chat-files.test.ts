@@ -224,6 +224,21 @@ describe('the message the model receives', () => {
     expect(block).not.toContain('not available to you')
   })
 
+  it('Android: the block sends the model to the shell of the app\'s Linux, where the full path works', async () => {
+    const { standOn } = await import('../../test-support/devices')
+    standOn('android')
+    try {
+      const block = fileBlock({ ...attachment, name: 'game.zip', kind: 'ZIP archive', workspacePath: 'game.zip', absolutePath: '/data/user/0/app/agent-workspace/c1/game.zip' }, 'workspace')
+      expect(block).toContain('Path in your working folder: game.zip\nFull path on this phone and in its Linux: /data/user/0/app/agent-workspace/c1/game.zip\n')
+      expect(block).toContain('shell_execute')
+      expect(block).not.toContain('not available to you')
+      standOn('iphone')
+      expect(fileBlock({ ...attachment, workspacePath: 'emerald.txt', binary: false }, 'workspace')).not.toContain('shell_execute')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('Agent and Code, copy failed: the block does not promise a path', () => {
     const block = fileBlock(attachment, 'workspace')
     expect(block).toContain('could not be copied into your working folder')

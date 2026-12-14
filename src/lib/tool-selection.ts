@@ -235,7 +235,11 @@ const TOOL_GROUPS: ToolGroup[] = [
       'git', 'commit', 'push', 'branch', 'merge', 'rebase', 'stage', 'staged', 'diff', 'changelog', 'version control',
       'test', 'tests', 'spec', 'vitest', 'jest', 'pytest', 'cargo test', 'failing', 'make it green', 'suite',
       'background', 'long running', 'long-running', 'dataset', 'refactor everything', 'task status', 'still running',
-      'scaffold', 'new project', 'init a', 'initialize', 'bootstrap', 'starter'],
+      'scaffold', 'new project', 'init a', 'initialize', 'bootstrap', 'starter',
+      // Archives and builds of attached projects, and the Portuguese the
+      // Android app is used in (Trecompi Studio: the shell is its Linux).
+      'gradle', 'apk', 'unzip', 'extract', 'archive', 'attached binary',
+      'compilar', 'recompilar', 'descompact', 'extrair', 'executar', 'rodar', 'instalar', 'comando'],
     tools: ['shell_execute'],
   },
   {

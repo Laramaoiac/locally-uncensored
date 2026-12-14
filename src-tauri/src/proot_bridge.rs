@@ -73,6 +73,11 @@ pub struct RootfsExec {
     /// Diretório gravável fora do rootfs para os temporários do próprio PRoot
     /// (`PROOT_TMP_DIR`), por exemplo `cacheDir/proot`.
     pub proot_tmp: PathBuf,
+    /// Pastas do Android montadas no mesmo caminho dentro do Debian: as
+    /// pastas de trabalho do agente. O caminho que as ferramentas de arquivo
+    /// e os anexos dão à IA vale igual no shell.
+    #[serde(default)]
+    pub same_path_binds: Vec<PathBuf>,
 }
 
 impl RootfsExec {
@@ -132,6 +137,10 @@ impl RootfsExec {
         cmd.arg("-b").arg(format!("{}:{GUEST_WORKSPACE}", self.workspace.display()));
         if let Some(sd) = Self::shared_storage() {
             cmd.arg("-b").arg(format!("{sd}:/sdcard"));
+        }
+        for dir in &self.same_path_binds {
+            let _ = std::fs::create_dir_all(dir);
+            cmd.arg("-b").arg(dir);
         }
         cmd.args(["-w", cwd, "/usr/bin/env", "-i"]);
         let _ = self.ensure_resolv_conf();
@@ -213,6 +222,10 @@ impl RootfsExec {
         }
         if let Some(rest) = guest.strip_prefix(GUEST_WORKSPACE).and_then(|r| r.strip_prefix('/')) {
             return self.workspace.join(rest);
+        }
+        let path = Path::new(guest);
+        if self.same_path_binds.iter().any(|dir| path.starts_with(dir)) {
+            return path.to_path_buf();
         }
         self.rootfs.join(guest.trim_start_matches('/'))
     }
@@ -651,6 +664,7 @@ mod tests {
             rootfs: root.join("rootfs"),
             workspace: root.join("workspace"),
             proot_tmp: root.join("tmp"),
+            same_path_binds: Vec::new(),
         };
         let etc = e.host_path("/etc");
         let resolv = e.host_path("/etc/resolv.conf");
@@ -685,11 +699,48 @@ mod tests {
             rootfs: "/f/rootfs".into(),
             workspace: "/f/workspace".into(),
             proot_tmp: "/c/proot".into(),
+            same_path_binds: Vec::new(),
         };
         assert_eq!(e.host_path("/workspace/.logs/a.log"), PathBuf::from("/f/workspace/.logs/a.log"));
         assert_eq!(e.host_path("/workspace"), PathBuf::from("/f/workspace"));
         assert_eq!(e.host_path("/workspaces/x"), PathBuf::from("/f/rootfs/workspaces/x"));
         assert_eq!(e.host_path("/opt/tools"), PathBuf::from("/f/rootfs/opt/tools"));
+    }
+
+    #[test]
+    fn agent_folders_keep_their_path_in_the_linux() {
+        let e = RootfsExec {
+            proot: "/x/libproot.so".into(),
+            loader: None,
+            rootfs: "/f/rootfs".into(),
+            workspace: "/f/workspace".into(),
+            proot_tmp: "/c".into(),
+            same_path_binds: vec!["/d/agent-workspace".into()],
+        };
+        assert_eq!(e.host_path("/d/agent-workspace/chat/a.zip"), PathBuf::from("/d/agent-workspace/chat/a.zip"));
+        assert_eq!(e.host_path("/d/agent-workspace2/a"), PathBuf::from("/f/rootfs/d/agent-workspace2/a"));
+        let cmd = e.command_in(&["true"], &[], "/root");
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = args.iter().position(|a| a == "/d/agent-workspace").expect("bind");
+        assert_eq!(args[at - 1], "-b");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_shell_starts_in_the_chat_folder_of_the_agent() {
+        let (bridge, dir) = fake_bridge("agentdir");
+        let agent = dir.join("agent-workspace");
+        let chat = agent.join("chat-1");
+        std::fs::create_dir_all(&chat).unwrap();
+        let mut exec = bridge.exec().clone();
+        exec.same_path_binds = vec![agent];
+        let bridge = ProotBridge::new(exec);
+        let r = bridge
+            .run(ShellRequest { command: "pwd".into(), cwd: Some(chat.display().to_string()), timeout_ms: Some(10_000), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(r.cwd, chat.display().to_string());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -700,6 +751,7 @@ mod tests {
             rootfs: "/f/rootfs".into(),
             workspace: "/f/workspace".into(),
             proot_tmp: "/c".into(),
+            same_path_binds: Vec::new(),
         });
         assert_eq!(b.target(), ToolTarget::LocalProot);
         assert!(b.set_target(ToolTarget::CloudColab, None).is_err());
@@ -731,6 +783,7 @@ mod tests {
             rootfs: dir.join("rootfs"),
             workspace: dir.join("workspace"),
             proot_tmp: dir.join("tmp"),
+            same_path_binds: Vec::new(),
         };
         (ProotBridge::new(exec), dir)
     }

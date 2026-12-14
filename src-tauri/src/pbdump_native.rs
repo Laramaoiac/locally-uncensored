@@ -212,6 +212,7 @@ mod tests {
             rootfs: dir.join("rootfs"),
             workspace: dir.join("workspace"),
             proot_tmp: dir.join("tmp"),
+            same_path_binds: Vec::new(),
         };
         Pbdump::new(dir, Some(rootfs), dir.join("cache"))
     }

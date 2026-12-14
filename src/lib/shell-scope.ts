@@ -136,6 +136,19 @@ export const SHELL_TIMEOUT_DEFAULT_MS = 120_000
 export const SHELL_TIMEOUT_MAX_MS = 120_000
 export const TEST_RUN_TIMEOUT_MAX_MS = 300_000
 
+/** Android: the shell runs in the app's Debian, in the foreground (there is
+ *  no task registry to hand a long command to), with the RAM watcher of
+ *  src-tauri/src/ram_guard.rs. A build there takes minutes. */
+export const ANDROID_SHELL_TIMEOUT_MAX_MS = 1_800_000
+export const ANDROID_BUILD_TIMEOUT_MS = 1_200_000
+const ANDROID_BUILD = /\b(gradlew|gradle|make|ninja|cmake|cargo|dotnet|msbuild|xbuild|mvn|npm|pnpm|yarn|pip|apt-get|apt|go build|meson|bench-local|unzip|7z|7za|tar)\b/
+
+export function androidShellTimeout(requested: number | undefined, command: string): number {
+  const fallback = ANDROID_BUILD.test(command) ? ANDROID_BUILD_TIMEOUT_MS : SHELL_TIMEOUT_DEFAULT_MS
+  const want = requested && requested > 0 ? requested : fallback
+  return Math.min(Math.max(want, 1_000), ANDROID_SHELL_TIMEOUT_MAX_MS)
+}
+
 /**
  * The timeout a command runs with. What the model asks for is a wish below the
  * cap; a recognised test run may use the test budget.

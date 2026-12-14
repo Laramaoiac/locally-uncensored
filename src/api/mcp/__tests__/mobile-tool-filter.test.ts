@@ -61,16 +61,20 @@ const STAYS = [
 /** The LU browser (P-L, 3.1.0): macOS and Windows desktop only. */
 const BROWSER = ['browser_open', 'browser_snapshot', 'browser_scroll', 'browser_click_link', 'browser_screenshot']
 const DESKTOP_WORDS = /this computer|shell_execute|image_generate|video_generate|PowerShell|drive letter|uname|Get-ComputerInfo|ComfyUI|Finder/
+/** Android: shell_execute runs bash in the Debian of the app (Trecompi Studio). */
+const DESKTOP_WORDS_BUT_SHELL = /this computer|image_generate|video_generate|PowerShell|drive letter|uname|Get-ComputerInfo|ComfyUI|Finder/
+const shellOn = (device: string): string[] => (device === 'android' ? ['shell_execute'] : [])
 
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('the catalog on a phone', () => {
   for (const device of HANDHELDS) {
-    it(`${device}: shell, screenshot and local media tools are not registered`, () => {
+    it(`${device}: screenshot and local media tools are not registered, the shell only on Android`, () => {
       standOn(device)
       const names = registryHere().getAll().map((t) => t.name)
-      for (const name of [...GONE, ...SETTINGS]) expect(names).not.toContain(name)
-      expect(names.sort()).toEqual([...STAYS].sort())
+      const shell = shellOn(device)
+      for (const name of [...GONE, ...SETTINGS].filter((n) => !shell.includes(n))) expect(names).not.toContain(name)
+      expect(names.sort()).toEqual([...STAYS, ...shell].sort())
     })
   }
 
@@ -80,7 +84,8 @@ describe('the catalog on a phone', () => {
     // filter of its own.
     standOn('android')
     const offered = registryHere().getAll().map((t) => t.name).filter((n) => n !== 'delegate_task')
-    for (const name of GONE) expect(offered).not.toContain(name)
+    for (const name of GONE.filter((n) => n !== 'shell_execute')) expect(offered).not.toContain(name)
+    expect(offered).toContain('shell_execute')
     expect(src('api/agents/sub-agent.ts')).toMatch(/toolRegistry\s*\.getAll\(\)\s*(\/\/[^\n]*\s*)?\.filter\(\(t\) => t\.name !== DELEGATE_TASK_TOOL_DEF\.name && !isSelfControlToolName\(t\.name\)\)/)
   })
 
@@ -112,7 +117,12 @@ describe('the catalog on a phone', () => {
     }
     expect(registry.getToolByName('run_workflow')!.description).not.toMatch(/Code Review/)
     // The roster in the prompt is rendered from these, so it is clean as well.
-    expect(renderToolRoster(registry.getAll())).not.toMatch(DESKTOP_WORDS)
+    expect(renderToolRoster(registry.getAll().filter((t) => t.name !== 'shell_execute'))).not.toMatch(DESKTOP_WORDS)
+    // The shell is the one of the app's Linux: no PowerShell, no background tasks.
+    const shell = registry.getToolByName('shell_execute')!
+    expect(shell.description).toMatch(/Debian/)
+    expect(shell.description).not.toMatch(/PowerShell|background/)
+    expect(Object.keys(shell.inputSchema.properties).sort()).toEqual(['command', 'cwd', 'stdin', 'timeout'])
   })
 })
 
@@ -164,13 +174,17 @@ describe('slash commands and workflows', () => {
     )
   })
 
-  it('phone: Code Review is not offered, a user workflow with a shell step is not either', () => {
+  it('phone: Code Review is not offered, a user workflow with a shell step only on Android', () => {
     standOn('android')
     const own = (id: string, toolName?: string): AgentWorkflow => ({
       id, name: id, description: '', icon: 'X', isBuiltIn: false, createdAt: 1, updatedAt: 1, variables: {},
       steps: [{ id: 's', type: toolName ? 'tool' : 'prompt', label: 's', toolName }],
     } as unknown as AgentWorkflow)
     const all = [...BUILT_IN_WORKFLOWS, own('mine-web', 'web_fetch'), own('mine-shell', 'shell_execute'), own('mine-git', 'git_status'), own('mine-prompt')]
+    expect(workflowsForThisDevice(all).map((w) => w.id)).toEqual([
+      'builtin-research-topic', 'builtin-summarize-url', 'mine-web', 'mine-shell', 'mine-prompt',
+    ])
+    standOn('iphone')
     expect(workflowsForThisDevice(all).map((w) => w.id)).toEqual([
       'builtin-research-topic', 'builtin-summarize-url', 'mine-web', 'mine-prompt',
     ])
@@ -188,14 +202,15 @@ describe('the prompt builders', () => {
   const roster = '- web_search: search\n- file_write: write'
 
   for (const device of HANDHELDS) {
-    it(`${device}: no computer, no shell, no media tools, no dashes`, () => {
+    it(`${device}: no computer, no media tools, no dashes, the shell only on Android`, () => {
       standOn(device)
+      const desktopWords = shellOn(device).length ? DESKTOP_WORDS_BUT_SHELL : DESKTOP_WORDS
       for (const prompt of [
         buildAgentSystemPrompt('', roster),
         buildAgentSystemPromptLean('', 'file_read, file_write'),
         buildChatToolsSystemPrompt(''),
       ]) {
-        expect(prompt).not.toMatch(DESKTOP_WORDS)
+        expect(prompt).not.toMatch(desktopWords)
         expect(prompt).toMatch(/phone or tablet|Create in this app/)
         expect(prompt).not.toMatch(/[\u2013\u2014]/)
       }

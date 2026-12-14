@@ -1011,10 +1011,22 @@ pub async fn shell_execute(
     // Output Guard (truncated, logPath). Caminhos são os do Debian.
     #[cfg(target_os = "android")]
     {
-        let _ = (shell, chatId, backgroundOnTimeout);
+        let _ = (shell, backgroundOnTimeout);
         let bridge = crate::proot_bridge::ProotBridge::global()
             .ok_or_else(|| "O Linux embarcado não foi iniciado.".to_string())?;
-        return bridge.run_as_agent_shell(command, args, workingDirectory.or(cwd), timeout, stdin, callId).await;
+        // A pasta do chat aparece no Debian no mesmo caminho (same_path_binds
+        // em commands/trecompi.rs): o comando começa nela, e um `cwd` relativo
+        // do modelo é relativo a ela, como nas ferramentas de arquivo.
+        let folder = crate::commands::filesystem::workspace_root(chatId.as_deref(), workingDirectory.as_deref());
+        let _ = std::fs::create_dir_all(&folder);
+        let dir = match cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            Some(c) if c.starts_with('/') => std::path::PathBuf::from(c),
+            Some(c) => folder.join(c),
+            None => folder,
+        };
+        return bridge
+            .run_as_agent_shell(command, args, Some(dir.to_string_lossy().into_owned()), timeout, stdin, callId)
+            .await;
     }
     #[cfg(not(target_os = "android"))]
     return tokio::task::spawn_blocking(move || {

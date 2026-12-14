@@ -9,7 +9,7 @@
 
 import type { MCPToolDefinition } from '../api/mcp/types'
 import type { AgentWorkflow } from '../types/agent-workflows'
-import { isMobile } from './device-kind'
+import { hasAgentShell, isMobile } from './device-kind'
 
 /**
  * Tools of the catalog that have nothing to run on a phone: the shell and the
@@ -45,9 +45,16 @@ export const MOBILE_UNBUILT_TOOLS: ReadonlySet<string> = new Set([
  *  a process list or a repository. */
 export const MOBILE_RETIRED_ALLOWED: ReadonlySet<string> = new Set(['get_current_time'])
 
+/** Removed on this device. The shell stays on Android, where it runs in the
+ *  app's own Debian (src-tauri/src/proot_bridge.rs). */
+function removedOnThisDevice(name: string): boolean {
+  if (name === 'shell_execute' && hasAgentShell()) return false
+  return MOBILE_REMOVED_TOOLS.has(name)
+}
+
 /** Is this catalog tool registered on this device? */
 export function toolExistsOnThisDevice(name: string): boolean {
-  return !isMobile() || (!MOBILE_REMOVED_TOOLS.has(name) && !MOBILE_UNBUILT_TOOLS.has(name))
+  return !isMobile() || (!removedOnThisDevice(name) && !MOBILE_UNBUILT_TOOLS.has(name))
 }
 
 /** Does this retired name still redirect on this device? */
@@ -76,6 +83,14 @@ const MOBILE_DESCRIPTIONS: Record<string, string> = {
     'List directory contents inside the working folder of this app. Returns name, isDir, size and full path per entry. '
     + 'Supports recursive=true and a glob pattern ("*.md", "**/*.txt"). '
     + 'For content search use file_search.',
+  shell_execute:
+    'THE terminal: bash inside the Debian 13 ARM64 Linux that this app carries (PRoot). Returns stdout, stderr, exit code. '
+    + 'Use it to unpack archives, build (gradlew, make, cargo, cmake), run Python, java and the bench tools in /opt/workbench/bin and /opt/tools. '
+    + 'Your working folder has the same full path inside this Linux, so the paths the file tools and attachments name work here too; '
+    + '/workspace is the Linux\'s own work folder and /sdcard the phone\'s shared storage. '
+    + 'Feed a script through `stdin` (command `python3 -` or `bash -s`). '
+    + 'Timeout up to 1800000 ms (30 min) for long builds; the phone stops a command that uses too much memory. '
+    + '`--no-verify` is refused, and NEVER delete permanently without confirmation.',
   run_workflow:
     'Execute a saved agent workflow by name. Runs a nested ReAct with a pre-built step chain. '
     + 'USE for repeatable multi-step tasks: "Research Topic", "Summarize URL", plus any user-created workflows. '
@@ -92,6 +107,7 @@ export function toolDefinitionForThisDevice(tool: MCPToolDefinition): MCPToolDef
   if (!isMobile()) return tool
   const description = MOBILE_DESCRIPTIONS[tool.name]
   if (!description) return tool
+  if (tool.name === 'shell_execute') return androidShellDefinition(tool, description)
   const properties = tool.inputSchema?.properties
   const path = properties?.path
   if (path && typeof path.description === 'string' && /relative to the workspace|absolute preferred/.test(path.description)) {
@@ -108,6 +124,25 @@ export function toolDefinitionForThisDevice(tool: MCPToolDefinition): MCPToolDef
     }
   }
   return { ...tool, description }
+}
+
+/** The shell on Android: no background tasks (the phone has no task
+ *  registry), no choice of shell, a longer timeout for builds. */
+function androidShellDefinition(tool: MCPToolDefinition, description: string): MCPToolDefinition {
+  const { background: _b, task: _t, task_id: _i, shell: _s, ...properties } = tool.inputSchema?.properties ?? {}
+  return {
+    ...tool,
+    description,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: {
+        ...properties,
+        cwd: { type: 'string', description: 'Working directory (optional): relative to your working folder, or a full path in the Linux' },
+        timeout: { type: 'number', description: 'Timeout in ms (default 120000, at most 1800000 for long builds)' },
+      },
+      required: ['command'],
+    },
+  }
 }
 
 /** The slash commands offered on a phone. The rest of the list expands to
@@ -134,7 +169,7 @@ export function workflowRunsOnThisDevice(workflow: AgentWorkflow): boolean {
   // allow list that mentions a missing tool simply offers one tool fewer.
   for (const step of workflow.steps ?? []) {
     const name = step.toolName
-    if (name && (MOBILE_REMOVED_TOOLS.has(name) || RETIRED_SHELL_NAMES.has(name))) return false
+    if (name && (removedOnThisDevice(name) || RETIRED_SHELL_NAMES.has(name))) return false
   }
   return true
 }

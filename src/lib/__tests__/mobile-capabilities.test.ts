@@ -19,7 +19,7 @@ import {
   hasComfy, hasFileDialog, hasForeignBackends, hasKeychain, hasLocalVoice, hasMlx,
   hasShell, pathsFoldCase, setMobileKeychainAvailable, singleModelSlot, usesCommandKey,
 } from '../capabilities'
-import { hostPlatform, platformPromptLine, MOBILE_PLATFORM_LINE } from '../host-platform'
+import { hostPlatform, platformPromptLine, ANDROID_PLATFORM_LINE, MOBILE_PLATFORM_LINE } from '../host-platform'
 import { isMlxImageHost } from '../../api/mlx-image'
 import { samePath } from '../../api/engine'
 
@@ -125,16 +125,26 @@ describe('the agent is told which device it stands on', () => {
     expect(hostPlatform(DEVICES.linux)).toBe('linux')
   })
 
-  it('the mobile line names no shell and no desktop verb', () => {
-    for (const p of ['ios', 'android'] as const) {
-      const line = platformPromptLine(p)
-      expect(line).toBe(MOBILE_PLATFORM_LINE)
-      expect(line).not.toMatch(/shell_execute|bash|PowerShell|Finder|Explorer|xdg-open|this computer|this machine/i)
-      expect(line).toMatch(/phone or tablet/)
-      expect(line).toMatch(/working folder/)
-      // House rule for every text a user or a model reads.
-      expect(line).not.toMatch(/[\u2013\u2014]/)
-    }
+  it('the iOS line names no shell and no desktop verb', () => {
+    const line = platformPromptLine('ios')
+    expect(line).toBe(MOBILE_PLATFORM_LINE)
+    expect(line).not.toMatch(/shell_execute|bash|PowerShell|Finder|Explorer|xdg-open|this computer|this machine/i)
+    expect(line).toMatch(/phone or tablet/)
+    expect(line).toMatch(/working folder/)
+    // House rule for every text a user or a model reads.
+    expect(line).not.toMatch(/[\u2013\u2014]/)
+  })
+
+  it('the Android line names the shell of its Linux and no desktop verb', () => {
+    // Trecompi Studio: shell_execute runs bash in the Debian the app carries.
+    const line = platformPromptLine('android')
+    expect(line).toBe(ANDROID_PLATFORM_LINE)
+    expect(line).toMatch(/shell_execute runs bash/)
+    expect(line).toMatch(/Debian/)
+    expect(line).not.toMatch(/PowerShell|Finder|Explorer|xdg-open|this computer|this machine/i)
+    expect(line).toMatch(/phone or tablet/)
+    expect(line).toMatch(/working folder/)
+    expect(line).not.toMatch(/[\u2013\u2014]/)
   })
 
   it('the desktop lines are word for word what they were', () => {

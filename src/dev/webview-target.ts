@@ -218,6 +218,9 @@ export const EXEMPTIONS: Exemption[] = [
   // The voice surface of the desktop. The phone never loads it (components/layout/AppShell.tsx is its only
   // importer), and the find is a method of the call client's own reader, not of Blob.
   { feature: 'Blob.bytes', file: /(?:^|\/)VoiceView-[\w-]+\.js$/, why: 'the voice surface of the desktop, never loaded by the phone' },
+  // xterm.js picks its idle queue with `'requestIdleCallback' in window` and its idle debounce with a typeof
+  // test, falling back to timers; the terminal opens only on Android, whose web view has had it since 47.
+  { feature: 'requestIdleCallback', file: /(?:^|\/)TrecompiTerminal-[\w-]+\.js$/, why: 'xterm.js tests for it and falls back to timers (Safari); the terminal is Android only' },
   { feature: 'scrollbar-width', file: /\.css$/, why: `${DEGRADES} (the ::-webkit-scrollbar rules beside it hide the bar)` },
   { feature: 'scrollbar-color', file: /\.css$/, why: DEGRADES },
   { feature: 'text-wrap: balance', file: /\.css$/, why: DEGRADES },
