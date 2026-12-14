@@ -4,9 +4,13 @@
 # Apple Silicon) com Docker.
 #
 #   build-rootfs-arm64.sh [--out DIR] [--repo-dir NOME=CAMINHO]...
-#                         [--allow-missing NOME]... [--allow-emulation]
+#                         [--allow-missing NOME]... [--allow-emulation] [--full]
 #
 #   --out DIR            onde gravar o resultado (padrão: ./rootfs-out)
+#   --full               bancada completa: todos os repositórios da lista de
+#                        recompilação (com .git, clone raso) e as ferramentas
+#                        compiladas ou baixadas para ARM64 (rootfs/full.sh);
+#                        sai em partes de até 1900 MiB com um manifesto JSON
 #   --repo-dir N=DIR     usa um checkout local como /opt/workbench/N (é assim
 #                        que entram os repositórios privados; o .git sai)
 #   --allow-missing N    não falha se N (de --repo-dir) não foi dado
@@ -16,12 +20,21 @@
 # recente), PBS_PYTHON (3.12), JAVA_VERSION (21, cai para 17 se faltar),
 # COLAB_CLI_VERSION (0.8.1), APKTOOL_VERSION (2.9.3), UBER_VERSION (1.3.0),
 # IMAGE (debian:trixie-slim), GITHUB_TOKEN (opcional, só para a API).
+# Com --full: FULL_STEPS (etapas do rootfs/full.sh; padrão: todas) e
+# WORKBENCH_TOKEN (opcional: clona os repositórios privados da lista; o token
+# só vai no ambiente do git, nunca para o .git/config).
 #
 # Saída em DIR:
 #   debian-trixie-arm64.tar.zst          zstd -9 --long=26 (janela 64 MiB)
 #   debian-trixie-arm64.tar.zst.sha256
 #   debian-trixie-arm64.version          16 hex do sha256 (o trecompi.version)
 #   debian-trixie-arm64.manifest.txt     versões, commits e verificações
+#
+# Com --full, em vez do .tar.zst:
+#   debian-trixie-arm64-full.tar.zst.part-00 …   o mesmo tar.zst fatiado
+#   debian-trixie-arm64-full.manifest.json       partes, tamanhos e sha256
+#   debian-trixie-arm64-full.manifest.txt        e debian-trixie-arm64-full.status.txt
+# O app importa essas partes (Linux → Bancada completa).
 #
 # Depois: prepare-android-assets.sh --rootfs DIR/debian-trixie-arm64.tar.zst
 #
@@ -47,6 +60,28 @@ UBER_VERSION=${UBER_VERSION:-1.3.0}
 GITHUB_OWNER=Laramaoiac
 PUBLIC_REPOS=(PortBridge claude-skills GhidraMCP IPA-Decrypt ipadecrypt fairplay-decrypt FairPlayed
   unfair carutil ipa-metadata AnacondaDecompiler blutter hermes-dec)
+
+# Bancada completa: a lista do regen-repo-archives (antigravity-workbench-backup)
+# mais o claude-skills. bancada-workbench-apk e antigravity-workbench-backup
+# entram com --repo-dir (ou, no celular, vêm do Linux que já está lá).
+FULL_REPOS=(
+  Anaconda AnacondaDecompiler CTFAK CTFAK2.0 NebulaFD SourceExplorer
+  Cpp2IL Il2CppDumper AssetRipper gdsdecomp UndertaleModTool Dumper-7 ILSpy hermes-dec blutter
+  jadx Apktool AntiSplit-M asar
+  IPA-Decrypt ipadecrypt fairplay-decrypt FairPlayed unfair carutil ipa-metadata ipsw
+  ghidra GhidraMCP radare2 rea LIEF frida craft-anything
+  N64Recomp Vajra PortBridge
+  box64 FEX winlator darling touchHLE
+  nuclearrt ruffle renpy love-android
+  cargo-ndk xbuild SDL tauri capacitor cordova-android bubblewrap buildozer briefcase python-for-android
+  uber-apk-signer locally-uncensored claude-skills
+)
+# Privados: só com WORKBENCH_TOKEN; sem ele ficam de fora sem falhar.
+FULL_PRIVATE=(pbdump.cpp zorbie-engine-kt android-compose-template antigravity-workbench-backup)
+# Clonados com submódulos (o build do N64Recomp precisa; o love-android é modelo).
+SUBMODULE_REPOS=(N64Recomp love-android)
+# Branch que a bancada usa quando não é a padrão.
+declare -A REPO_BRANCH=([locally-uncensored]=trecompi-studio)
 
 # Symlinks quebrados conhecidos nos repositórios: caminho=novo-alvo ou caminho=remove.
 #   claude-skills renomeou research/dsh-deepread para research/deepread, que
@@ -91,17 +126,48 @@ inside() {
   install_python
   install_tools
   install_workbench
+  if [[ ${FULL:-0} == 1 ]]; then
+    # shellcheck source=rootfs/full.sh
+    . "$B/rootfs/full.sh"
+    install_full
+  fi
   fix_links
   install_profile
 
   log "limpeza"
   apt-get clean
-  rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/debconf/*-old /root/.cache /tmp/* /var/tmp/*
+  rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/debconf/*-old /root/.cache /tmp/* /var/tmp/* \
+    /root/.npm /root/.dotnet /root/.nuget /root/.wget-hsts /root/.lesshst
   find /var/log -type f -name '*.log' -delete
 
   write_manifest
   log "doctor.sh"
   bash /opt/workbench/scripts/doctor.sh | tee -a /etc/trecompi-rootfs.manifest
+  if [[ ${FULL:-0} == 1 ]]; then
+    log "doctor-full.sh"
+    bash /opt/workbench/scripts/doctor-full.sh | tee -a /etc/trecompi-rootfs.manifest || true
+  fi
+}
+
+# Shebangs do pip fixos em /opt/venv/bin/python3 (ele grava o caminho do python3.12).
+fix_venv_shebangs() {
+  local f
+  for f in /opt/venv/bin/*; do
+    [[ -f $f && ! -L $f ]] || continue
+    head -c 2 "$f" | grep -q '^#!' || continue
+    sed -i '1s|^#!.*/python[0-9.]*$|#!/opt/venv/bin/python3|' "$f"
+  done
+}
+
+# Repositórios clonados do GitHub como estão (públicos): nesses, symlinks
+# quebrados e textos que parecem segredo são do próprio projeto.
+public_tree() {
+  local n
+  [[ -f $B/public-trees.txt ]] || return 1
+  while IFS= read -r n; do
+    [[ -n $n && $1 == /opt/workbench/$n/* ]] && return 0
+  done <"$B/public-trees.txt"
+  return 1
 }
 
 # Primeiro nome que existe no apt (pacotes de transição podem sumir no trixie).
@@ -135,13 +201,7 @@ install_python() {
   log "pip: google-colab-cli==$COLAB_CLI_VERSION keyrings.alt"
   /opt/venv/bin/python3 -m pip install -q --no-cache-dir --disable-pip-version-check --root-user-action=ignore \
     "google-colab-cli==$COLAB_CLI_VERSION" keyrings.alt
-  # Shebang fixo em /opt/venv/bin/python3 (o pip grava o caminho do python3.12).
-  local f
-  for f in /opt/venv/bin/*; do
-    [[ -f $f && ! -L $f ]] || continue
-    head -c 2 "$f" | grep -q '^#!' || continue
-    sed -i '1s|^#!.*/python[0-9.]*$|#!/opt/venv/bin/python3|' "$f"
-  done
+  fix_venv_shebangs
   mkdir -p /root/.local/bin
   ln -sf /opt/venv/bin/colab /root/.local/bin/colab
   ln -sf /opt/venv/bin/colab /usr/local/bin/colab
@@ -185,6 +245,8 @@ install_workbench() {
   for d in "$B/repos"/*/; do
     n=$(basename "$d")
     cp -a "$d" "/opt/workbench/$n"
+    # Na completa os repositórios ficam inteiros, com .git (git pull funciona).
+    [[ ${FULL:-0} == 1 ]] && continue
     # .git em qualquer nível; testes e docs só na raiz de cada repositório.
     find "/opt/workbench/$n" -name .git -prune -exec rm -rf {} +
     rm -rf "/opt/workbench/$n"/{tests,test,docs}
@@ -192,6 +254,9 @@ install_workbench() {
   chown -R root:root /opt/workbench
   install -m 644 "$B/rootfs/env.sh" /opt/workbench/scripts/env.sh
   install -m 755 "$B/rootfs/doctor.sh" /opt/workbench/scripts/doctor.sh
+  if [[ ${FULL:-0} == 1 ]]; then
+    install -m 755 "$B/rootfs/doctor-full.sh" /opt/workbench/scripts/doctor-full.sh
+  fi
 
   # Ajudantes da bancada do desktop, com os caminhos do Debian embarcado.
   # O bootstrap_workbench.sh fica só no repositório: instala pacotes x86-64
@@ -219,6 +284,8 @@ install_workbench() {
 fix_links() {
   log "symlinks da bancada"
   local fix path target link
+  # Na completa os repositórios têm .git: mexer nos links deixaria o git sujo.
+  [[ ${FULL:-0} == 1 ]] && LINK_FIXES=()
   for fix in "${LINK_FIXES[@]}"; do
     path=/opt/workbench/${fix%%=*} target=${fix#*=}
     [[ -L $path && ! -e $path ]] || continue
@@ -231,6 +298,7 @@ fix_links() {
   done
   # Links absolutos para o desktop: viram relativos quando o alvo existe aqui.
   while IFS= read -r -d '' link; do
+    public_tree "$link" && continue
     target=$(readlink "$link")
     local mapped=${target/#\/home\/antigravity\/tools/\/opt\/workbench}
     mapped=${mapped/#\/home\/antigravity\/work/\/workspace}
@@ -239,9 +307,19 @@ fix_links() {
       log "  $link: $target -> $(readlink "$link")"
     fi
   done < <(find /opt/workbench -type l -lname '/home/*' -print0)
-  local broken
-  broken=$(find /opt /root/.local /usr/local -xtype l -printf '%p -> %l\n')
-  [[ -z $broken ]] || die "symlinks quebrados:"$'\n'"$broken"
+  local broken="" line
+  while IFS= read -r -d '' link; do
+    public_tree "$link" && continue
+    line="$link -> $(readlink "$link")"
+    broken+=$line$'\n'
+  done < <(find /opt /root/.local /usr/local -xtype l -print0)
+  [[ -z $broken ]] && return
+  if [[ ${FULL:-0} == 1 ]]; then
+    log "aviso: symlinks quebrados fora dos repositórios:"$'\n'"$broken"
+    printf 'aviso   symlink quebrado: %s\n' "${broken%$'\n'}" >>/opt/workbench/STATUS.txt
+  else
+    die "symlinks quebrados:"$'\n'"$broken"
+  fi
 }
 
 install_profile() {
@@ -271,7 +349,7 @@ write_manifest() {
 # No host
 # ═════════════════════════════════════════════════════════════════════════════
 host() {
-  local out=./rootfs-out allow_emulation=0
+  local out=./rootfs-out allow_emulation=0 full=0
   local -a repo_dirs=() allow_missing=()
   while (($#)); do
     case $1 in
@@ -279,7 +357,8 @@ host() {
       --repo-dir) repo_dirs+=("${2:?}"); shift ;;
       --allow-missing) allow_missing+=("${2:?}"); shift ;;
       --allow-emulation) allow_emulation=1 ;;
-      -h | --help) sed -n '2,31p' "$0"; exit 0 ;;
+      --full) full=1 ;;
+      -h | --help) sed -n '2,45p' "$0"; exit 0 ;;
       *) die "opção desconhecida: $1" ;;
     esac
     shift
@@ -300,15 +379,35 @@ host() {
   local work=$WORK cname=$CNAME
   mkdir -p "$work/repos" "$work/rootfs"
   cp "$0" "$work/build-rootfs-arm64.sh"
-  cp "$HERE/rootfs/env.sh" "$HERE/rootfs/doctor.sh" "$work/rootfs/"
+  cp "$HERE/rootfs/env.sh" "$HERE/rootfs/doctor.sh" "$HERE/rootfs/full.sh" "$HERE/rootfs/doctor-full.sh" "$work/rootfs/"
   : >"$work/repos.txt"
+  : >"$work/public-trees.txt"
+  export GIT_TERMINAL_PROMPT=0
 
   local r spec n dir sha
-  for r in "${PUBLIC_REPOS[@]}"; do
-    log "clonando $GITHUB_OWNER/$r"
-    git clone -q --depth 1 "https://github.com/$GITHUB_OWNER/$r.git" "$work/repos/$r"
-    echo "repo $r=$(git -C "$work/repos/$r" rev-parse HEAD)" >>"$work/repos.txt"
-  done
+  if ((full)); then
+    for r in "${FULL_REPOS[@]}"; do
+      log "clonando $GITHUB_OWNER/$r"
+      clone_repo "$r" "$work/repos/$r" || die "não consegui clonar $GITHUB_OWNER/$r"
+      echo "repo $r=$(git -C "$work/repos/$r" rev-parse HEAD) ($(git -C "$work/repos/$r" rev-parse --abbrev-ref HEAD))" >>"$work/repos.txt"
+      echo "$r" >>"$work/public-trees.txt"
+    done
+    for r in "${FULL_PRIVATE[@]}"; do
+      if [[ -z ${WORKBENCH_TOKEN:-} ]] || [[ " ${repo_dirs[*]} " == *" $r="* ]]; then continue; fi
+      log "clonando $GITHUB_OWNER/$r (privado)"
+      if private_clone "$r" "$work/repos/$r"; then
+        echo "repo $r=$(git -C "$work/repos/$r" rev-parse HEAD) (privado)" >>"$work/repos.txt"
+      else
+        log "aviso: $r não clonou com o WORKBENCH_TOKEN"
+      fi
+    done
+  else
+    for r in "${PUBLIC_REPOS[@]}"; do
+      log "clonando $GITHUB_OWNER/$r"
+      git clone -q --depth 1 "https://github.com/$GITHUB_OWNER/$r.git" "$work/repos/$r"
+      echo "repo $r=$(git -C "$work/repos/$r" rev-parse HEAD)" >>"$work/repos.txt"
+    done
+  fi
   for spec in "${repo_dirs[@]}"; do
     n=${spec%%=*} dir=${spec#*=}
     [[ -d $dir ]] || die "--repo-dir $n: $dir não existe"
@@ -321,13 +420,27 @@ host() {
   for n in "${allow_missing[@]}"; do
     [[ -d $work/repos/$n ]] || { log "aviso: $n ficou de fora"; echo "repo $n=AUSENTE" >>"$work/repos.txt"; }
   done
+  if ((full)); then
+    for n in "${FULL_PRIVATE[@]}"; do
+      [[ -d $work/repos/$n ]] || grep -q "^repo $n=" "$work/repos.txt" || echo "repo $n=AUSENTE (privado)" >>"$work/repos.txt"
+    done
+    log "repositórios: $(du -sh "$work/repos" | cut -f1)"
+    df -h "$work" >&2
+  fi
 
   log "container $IMAGE (linux/arm64)"
   docker run --name "$cname" --platform linux/arm64 -v "$work:/build:ro" \
     -e PBS_TAG="$PBS_TAG" -e PBS_PYTHON="$PBS_PYTHON" -e JAVA_VERSION="$JAVA_VERSION" \
     -e COLAB_CLI_VERSION="$COLAB_CLI_VERSION" -e APKTOOL_VERSION="$APKTOOL_VERSION" \
-    -e UBER_VERSION="$UBER_VERSION" -e IMAGE="$IMAGE" \
+    -e UBER_VERSION="$UBER_VERSION" -e IMAGE="$IMAGE" -e FULL="$full" -e FULL_STEPS="${FULL_STEPS:-}" \
     "$IMAGE" bash /build/build-rootfs-arm64.sh --inside
+
+  if ((full)); then
+    # O container já tem a sua cópia: os clones só ocupariam disco no export.
+    rm -rf "$work/repos"
+    host_output_full "$out" "$work" "$cname"
+    return
+  fi
 
   log "export + finalize_rootfs.py + zstd -9 --long=26"
   local tarzst=$out/$NAME.tar.zst
@@ -351,6 +464,88 @@ host() {
     echo "uncompressed bytes=$(zstd -dcq --long=26 "$tarzst" | wc -c)"
   } >>"$out/$NAME.manifest.txt"
   log "pronto: $tarzst ($(du -h "$tarzst" | cut -f1), janela $((window >> 20)) MiB, versão ${sha:0:16})"
+}
+
+clone_repo() { # nome destino
+  local r=$1 dst=$2 b=${REPO_BRANCH[$1]:-} try
+  local -a args=(-q --depth 1)
+  [[ " ${SUBMODULE_REPOS[*]} " == *" $r "* ]] && args+=(--recurse-submodules --shallow-submodules --jobs 4)
+  for try in 1 2 3; do
+    rm -rf "$dst"
+    if [[ -n $b ]] && git clone "${args[@]}" --branch "$b" "https://github.com/$GITHUB_OWNER/$r.git" "$dst"; then
+      return 0
+    fi
+    rm -rf "$dst"
+    git clone "${args[@]}" "https://github.com/$GITHUB_OWNER/$r.git" "$dst" && return 0
+    log "  tentativa $try de $r falhou"
+    sleep $((try * 15))
+  done
+  return 1
+}
+
+# Clone de repositório privado com o WORKBENCH_TOKEN só no ambiente do git:
+# nada vai para o .git/config do clone (que o finalize_rootfs.py também confere).
+private_clone() { # nome destino
+  local auth
+  auth=$(printf 'x-access-token:%s' "$WORKBENCH_TOKEN" | base64 -w0)
+  rm -rf "$2"
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+    GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+    git clone -q --depth 1 "https://github.com/$GITHUB_OWNER/$1.git" "$2" 2>/dev/null
+}
+
+# Bancada completa: o mesmo tar.zst, fatiado em partes que cabem como asset
+# de release (limite de 2 GiB) e com um manifesto que o app confere.
+host_output_full() { # out work container
+  local out=$1 work=$2 cname=$3 base=$NAME-full
+  local prefix=$out/$base.tar.zst.part-
+  local -a args=(--public-trees "$work/public-trees.txt" --lenient
+    --require opt/workbench/STATUS.txt --require opt/workbench/scripts/doctor-full.sh)
+  rm -f "$prefix"*
+  log "export + finalize_rootfs.py + zstd -9 --long=26 + split 1900 MiB"
+  docker export "$cname" | python3 -I "$HERE/rootfs/finalize_rootfs.py" "${args[@]}" 2>"$work/finalize.log" |
+    zstd -q -9 --long=26 -T0 | split -b 1900M -d -a 2 - "$prefix" ||
+    { cat "$work/finalize.log" >&2; die "export/finalize_rootfs.py/zstd falhou"; }
+  cat "$work/finalize.log" >&2
+  docker cp "$cname:/etc/trecompi-rootfs.manifest" "$out/$base.manifest.txt"
+  docker cp "$cname:/opt/workbench/STATUS.txt" "$out/$base.status.txt"
+  docker rm -f "$cname" >/dev/null
+  cat "$work/finalize.log" >>"$out/$base.manifest.txt"
+
+  local -a parts=("$prefix"*)
+  ((${#parts[@]})) || die "nenhuma parte gerada"
+  log "conferindo ${#parts[@]} partes (zstd -t com janela até 64 MiB)"
+  cat "${parts[@]}" | zstd -t -q --long=26 -M64MB - || die "zstd -t falhou (ou janela acima de 64 MiB)"
+  local sha bytes raw
+  sha=$(cat "${parts[@]}" | sha256sum | cut -d' ' -f1)
+  bytes=$(cat "${parts[@]}" | wc -c)
+  raw=$(cat "${parts[@]}" | zstd -dcq --long=26 | wc -c)
+  python3 -I - "$out/$base.manifest.json" "$sha" "$bytes" "$raw" "${parts[@]}" <<'PY'
+import hashlib, json, os, sys, time
+dest, sha, size, raw, *parts = sys.argv[1:]
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+json.dump({
+    "format": 1,
+    "kind": "trecompi-rootfs-full",
+    "name": "debian-trixie-arm64-full",
+    "version": sha[:16],
+    "sha256": sha,
+    "bytes": int(size),
+    "uncompressed_bytes": int(raw),
+    "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "parts": [{"name": os.path.basename(p), "bytes": os.path.getsize(p), "sha256": digest(p)} for p in parts],
+}, open(dest, "w"), indent=2)
+PY
+  {
+    echo "tar.zst sha256=$sha bytes=$bytes partes=${#parts[@]}"
+    echo "uncompressed bytes=$raw"
+  } >>"$out/$base.manifest.txt"
+  log "pronto: ${#parts[@]} partes, $((bytes >> 20)) MiB compactado, $((raw >> 20)) MiB extraído, versão ${sha:0:16}"
 }
 
 if [[ ${1:-} == --inside ]]; then

@@ -14,8 +14,19 @@ Lê o tar no stdin e escreve o rootfs no stdout (PAX, nomes sem "./"):
   exemplo da documentação, como AKIAIOSFODNN7EXAMPLE, não contam).
 
 O relatório vai para stderr. Sai com 1 se alguma verificação falhar.
+
+Opções (bancada completa):
+  --public-trees ARQ  nomes de repositórios (um por linha) clonados do GitHub
+                      como estão em opt/workbench/<nome>/: neles só o
+                      .git/config é procurado por segredos (o resto já é
+                      público), e symlinks quebrados só geram aviso
+  --lenient           symlinks quebrados viram aviso também fora deles
+  --require CAMINHO   mais um caminho obrigatório (repetível)
+
+Os binários x86-64 do box64 (usr/lib/box64-*) são esperados e não contam.
 """
 
+import argparse
 import io
 import posixpath
 import re
@@ -33,6 +44,8 @@ REPLACE = {
 DROP = {".dockerenv"}
 STRICT_LINK_DIRS = ("opt/", "root/", "usr/local/")
 ARM64_ONLY_DIRS = ("usr/", "opt/venv/", "opt/tools/")
+# Bibliotecas x86-64 que o box64 carrega no lugar das do programa emulado.
+ARM64_EXEMPT = ("usr/lib/box64-",)
 EM_AARCH64 = 183
 SCAN_DIRS = ("opt/workbench/", "root/", "etc/")
 SCAN_MAX = 8 << 20
@@ -142,7 +155,22 @@ def log(*args):
     print(*args, file=sys.stderr)
 
 
+def git_config(name):
+    return name.endswith("/config") and "/.git/" in name
+
+
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--public-trees")
+    ap.add_argument("--lenient", action="store_true")
+    ap.add_argument("--require", action="append", default=[])
+    opts = ap.parse_args()
+    public = ()
+    if opts.public_trees:
+        with open(opts.public_trees) as f:
+            public = tuple(f"opt/workbench/{n.strip()}/" for n in f if n.strip())
+    required = REQUIRED + opts.require
+
     src = tarfile.open(fileobj=sys.stdin.buffer, mode="r|")
     dst = tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT)
     kinds, links, elf, leaks = {}, {}, {}, []
@@ -166,7 +194,8 @@ def main():
         if m.issym():
             links[name] = m.linkname
         if m.isreg():
-            f = Sniff(src.extractfile(m), name.startswith(SCAN_DIRS) and m.size <= SCAN_MAX)
+            scan = name.startswith(SCAN_DIRS) and m.size <= SCAN_MAX and (not name.startswith(public) or git_config(name))
+            f = Sniff(src.extractfile(m), scan)
             dst.addfile(m, f)
             mach = elf_machine(f.head)
             if mach is not None:
@@ -190,12 +219,18 @@ def main():
     log(f"rootfs: {count} entradas, {len(elf)} ELF; reescritos: {', '.join(sorted(REPLACE))}")
 
     dangling = sorted(n for n in links if resolve(n, kinds, links) is None)
-    strict = [n for n in dangling if n.startswith(STRICT_LINK_DIRS)]
+    strict = [] if opts.lenient else [n for n in dangling if n.startswith(STRICT_LINK_DIRS) and not n.startswith(public)]
+    in_repos = sum(1 for n in dangling if n.startswith(public))
+    if in_repos:
+        log(f"aviso: {in_repos} symlinks quebrados dentro dos repositórios clonados")
     for n in dangling:
-        log(f"{'ERRO' if n in strict else 'aviso'}: symlink quebrado /{n} -> {links[n]}")
+        if not n.startswith(public):
+            log(f"{'ERRO' if n in strict else 'aviso'}: symlink quebrado /{n} -> {links[n]}")
     ok &= not strict
 
-    wrong = sorted(n for n, mach in elf.items() if mach != EM_AARCH64 and n.startswith(ARM64_ONLY_DIRS))
+    wrong = sorted(
+        n for n, mach in elf.items() if mach != EM_AARCH64 and n.startswith(ARM64_ONLY_DIRS) and not n.startswith(ARM64_EXEMPT)
+    )
     for n in wrong[:20]:
         log(f"ERRO: /{n} é ELF de outra arquitetura (e_machine {elf[n]})")
     other = sum(1 for n, mach in elf.items() if mach != EM_AARCH64 and not n.startswith(ARM64_ONLY_DIRS))
@@ -207,7 +242,7 @@ def main():
         log(f"ERRO: segredo ({label}) em /{name}")
     ok &= not leaks
 
-    for path in REQUIRED:
+    for path in required:
         final = resolve(path, kinds, links)
         if final is None or kinds.get(final) != tarfile.REGTYPE:
             log(f"ERRO: falta /{path}")
