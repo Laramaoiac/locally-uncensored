@@ -22,6 +22,8 @@ die() { printf 'addons.sh: %s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=full.sh
 . "$HERE/full.sh"
+# shellcheck source=repos.sh
+. "$HERE/repos.sh"
 FULL_STATUS=/opt/workbench/COMPLEMENTOS.txt
 FULL_LOGS=/opt/workbench/logs/complementos
 # shellcheck disable=SC2034 # lidos pelo run_step do full.sh
@@ -38,7 +40,8 @@ CTFAK2_BRANCH=${CTFAK2_BRANCH:-claude/optimistic-goldberg-1516l5}
 CTFAK2_URL=https://github.com/Laramaoiac/CTFAK2.0
 CTFAK_REQUIREMENTS=https://github.com/CTFAK/.github/raw/main/ctfakrequirements.zip
 
-ADDON_ALL_STEPS="apt python2 anaconda blutter ghidramcp ctfak2 nuclearrt sourceexplorer gdsdecomp ruffle fex"
+ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 nuclearrt sourceexplorer gdsdecomp ruffle fex
+  libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
 # no COMPLEMENTOS.txt e saem da lista "Só código" do STATUS.txt.
@@ -52,6 +55,17 @@ declare -A ADDON_REPOS=(
   [gdsdecomp]=gdsdecomp
   [ruffle]=ruffle
   [fex]=FEX
+  [libwap32]=libwap32
+  [openclaw]=OpenClaw
+  [smacker]="libsmacker smk"
+  [cncddraw]=cnc-ddraw
+  [unpackerr]="unpackerr xt"
+  [ouch]=ouch
+  [patool]=patool
+  [7zip]=7zip
+  [libarchive]=libarchive
+  [minizip]=minizip-ng
+  [javaarchive]="zip4j commons-compress"
 )
 
 # Os que continuam só como código depois dos complementos, e por quê.
@@ -62,6 +76,9 @@ STILL_SOURCE=(
   "CTFAK=versão 1, de Windows Forms; o CTFAK2.0 dos complementos a substitui"
   "winlator=app Android à parte (APK próprio, não roda dentro do Linux)"
   "touchHLE=app Android à parte (APK próprio, não roda dentro do Linux)"
+  "winlator-app=app Android à parte (APK próprio, não roda dentro do Linux)"
+  "WapMap=editor de mapas de Windows (HGE + Direct3D 9); o libwap32 lê e grava os mesmos .WWD"
+  "DDrawCompat=DLL de Windows (MSVC) que não funciona no Wine; para o Wine/winlator é o cnc-ddraw"
 )
 
 addon_env() {
@@ -133,6 +150,10 @@ addon_apt() {
     mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri
     libbz2-dev libreadline-dev libsqlite3-dev libncurses-dev libgdbm-dev
     libjpeg-dev libpng-dev libfreetype-dev
+    libx11-xcb-dev libxcb1-dev libxrandr-dev libxkbcommon-dev libwayland-dev wayland-protocols libcairo2-dev
+    libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-gfx-dev
+    gcc-mingw-w64-i686 binutils-mingw-w64-i686 autoconf automake libtool
+    liblzma-dev libzstd-dev liblz4-dev libssl-dev libxml2-dev libacl1-dev libattr1-dev libb2-dev maven
   )
   local have=() p
   for p in "${want[@]}"; do
@@ -164,6 +185,8 @@ addon_python2() {
   make install
   cd /
   rm -rf "$src"
+  # A suíte de testes do CPython traz chaves PEM de teste (e não serve aqui).
+  rm -rf /opt/python2.7/lib/python2.7/test
   local py=/opt/python2.7/bin/python2.7
   pypi_sdist Cython "$CYTHON_PY2" /tmp/Cython.tar.gz
   "$py" -m pip install --no-index --no-build-isolation /tmp/Cython.tar.gz
@@ -191,6 +214,10 @@ anaconda_build() { # repositório destino
   while IFS= read -r -d '' f; do
     rm -f "${f%.pyx}.cpp" "${f%.pyx}.c"
   done < <(find "$dest" -name '*.pyx' -print0)
+  # Os loaders x86 do modo standalone não rodam aqui (e a bancada é só AArch64).
+  drop_foreign_elf "$dest"
+  # Options.directive_defaults saiu no Cython 0.29: o dicionário vem da função.
+  sed -i 's/^directive_defaults = Options\.directive_defaults$/directive_defaults = getattr(Options, "directive_defaults", None) or Options.get_directive_defaults()/' "$dest/build.py"
   (cd "$dest" && CFLAGS="-O2 -fpermissive" /opt/python2.7/bin/python2.7 build.py build_ext --inplace)
   rm -rf "$dest/build"
   (cd "$dest/tools" && /opt/python2.7/bin/python2.7 -c "import sys; sys.path.append('..')
@@ -234,6 +261,23 @@ addon_blutter() {
   blutter --help
 }
 
+# Apaga de DIR os ELF que não são AArch64.
+drop_foreign_elf() {
+  /opt/venv/bin/python3 -I - "$1" <<'PY'
+import os, struct, sys
+for raiz, _, arquivos in os.walk(sys.argv[1]):
+    for a in arquivos:
+        p = os.path.join(raiz, a)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        with open(p, "rb") as f:
+            h = f.read(20)
+        if len(h) == 20 and h[:4] == b"\x7fELF" and struct.unpack("<H" if h[5] == 1 else ">H", h[18:20])[0] != 183:
+            print("ELF de outra arquitetura apagado:", p)
+            os.unlink(p)
+PY
+}
+
 fix_venv_shebangs() {
   local f
   for f in /opt/venv/bin/*; do
@@ -268,8 +312,9 @@ addon_ghidramcp() {
   [[ -d /opt/ghidra ]] || { echo "sem /opt/ghidra na bancada"; return 1; }
   local src gradle zip
   src=$(scratch_copy GhidraMCP)
-  export JAVA_HOME
-  JAVA_HOME=$(jdk21_home)
+  # O Ghidra 12 compila só com o Java 25 (application.java.min=25).
+  export JAVA_HOME=/opt/jdk-25
+  [[ -x $JAVA_HOME/bin/javac ]] || JAVA_HOME=$(jdk21_home)
   export GHIDRA_INSTALL_DIR=/opt/ghidra
   gradle=$(ghidra_gradle)
   (cd "$src/extension" && "$gradle" --no-daemon -PGHIDRA_INSTALL_DIR=/opt/ghidra buildExtension)
@@ -340,6 +385,14 @@ cmake -S "$src" -B "$src/build/linux" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLAT
   rm -rf "$b"
   cp -a "$dest/runtime" "$b"
   find "$b/source" -name '*.template.cpp' -delete
+  # Os headers que o exportador gera saem dos modelos, com os campos vazios;
+  # o Frame.template.h vira um header por quadro, e sem jogo não há quadro.
+  rm -f "$b/include/Frame.template.h"
+  local t
+  for t in "$b"/include/*.template.h; do
+    sed -E 's/\{\{ *[A-Z_]+ *\}\}//g' "$t" >"${t%.template.h}.h"
+    rm "$t"
+  done
   cmake -S "$b" -B "$b/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLATFORM_BACKEND=SDL2
   local objs
   objs=$(ninja -C "$b/build" -t targets all | sed -n 's/^\(.*\.o\): .*/\1/p')
@@ -406,7 +459,11 @@ addon_gdsdecomp() {
   cp -a "$godot/modules/gdsdecomp/standalone" "$dest/standalone"
   cd /
   rm -rf "$godot"
-  "$dest/godot" --headless --version
+  # O --version do editor sai com 1 mesmo quando imprime a versão.
+  local ver
+  ver=$("$dest/godot" --headless --version 2>&1 || true)
+  echo "$ver" | tail -n 3
+  grep -qi 'godot\|re tools' <<<"$ver"
   # Importa os recursos do projeto uma vez (o README pede abrir o editor antes).
   timeout 1800 "$dest/godot" --headless --path "$dest/standalone" --import ||
     echo "AVISO: --import saiu com erro; na primeira execução o Godot importa de novo"
@@ -473,7 +530,8 @@ addon_fex() {
   rm -rf "$dest"
   cmake -S "$src" -B "$src/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$dest" \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-    -DENABLE_LTO=OFF -DBUILD_TESTING=OFF -DBUILD_TESTS=OFF -DBUILD_FEXCONFIG=OFF -DENABLE_CCACHE=OFF
+    -DENABLE_LTO=OFF -DBUILD_TESTING=OFF -DBUILD_TESTS=OFF -DBUILD_FEXCONFIG=OFF -DENABLE_CCACHE=OFF \
+    -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
   ninja -C "$src/build" -j"$(nproc)"
   ninja -C "$src/build" install
   ls "$dest/bin"
@@ -483,6 +541,289 @@ addon_fex() {
   done
   [[ -x $dest/bin/FEXInterpreter ]]
   rm -rf "$src"
+}
+
+# ─── Repositórios novos ─────────────────────────────────────────────────────
+
+# Os que entraram no repos.sh depois da bancada publicada: clonados aqui,
+# vão no pacote dos complementos (o "Baixar o que falta" clona os mesmos).
+addon_repos() {
+  local r n=0
+  for r in "${FULL_REPOS[@]}"; do
+    [[ -e /opt/workbench/$r ]] && continue
+    clone_repo "$r" "/opt/workbench/$r" || { echo "não clonei $r (${REPO_SOURCE[$r]:-$GITHUB_OWNER/$r})"; return 1; }
+    git -C "/opt/workbench/$r" log -1 --format="$r %h %s"
+    n=$((n + 1))
+  done
+  echo "repositórios novos: $n"
+}
+
+need_repo() {
+  [[ -d /opt/workbench/$1 ]] || { echo "sem /opt/workbench/$1 (rode a etapa repos)"; return 1; }
+}
+
+# ─── WAP32: Claw, Gruntz, Get Medieval ──────────────────────────────────────
+
+# libwap32 lê e grava os formatos do motor WAP32 (.WWD dos níveis...). A
+# biblioteca, os headers e o wwd2html (o nível em HTML) em /opt/bench/libwap32.
+addon_libwap32() {
+  need_repo libwap32
+  local src dest=$BENCH/libwap32
+  src=$(scratch_copy libwap32)
+  # Apóstrofo tipográfico num #error, que o g++ recusa em C++11 mesmo sem usar.
+  sed -i "s/two’s complement/twos complement/" "$src/include/wap32/common.h"
+  # Sem -DNDEBUG: os testes são assert.
+  cmake -S "$src" -B "$src/_build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O2 \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SKIP_BUILD_RPATH=ON
+  ninja -C "$src/_build"
+  (cd "$src/tests/wwd_files" && LD_LIBRARY_PATH=$src/_build "$src/_build/tests/test_wwd" RETAIL01_nocompress.WWD)
+  rm -rf "$dest"
+  mkdir -p "$dest/lib"
+  cp -a "$src/include" "$src/tools" "$dest/"
+  cp "$src/_build/libwap32.so" "$dest/lib/"
+  # O pywap32 abre a biblioteca por um caminho de macOS.
+  sed -i "s#'../../build/Release/libwap32.dylib'#'../../lib/libwap32.so'#" "$dest/tools/wwd2html/pywap32.py"
+  /opt/venv/bin/python3 -m pip install -q cffi mako
+  fix_venv_shebangs
+  wrapper wwd2html '[ $# -ge 1 ] || { echo "uso: wwd2html NIVEL.WWD [SAIDA.html]  (o HTML usa as imagens em CLAW/, extraídas do CLAW.REZ)" >&2; exit 2; }
+in=$(realpath "$1"); out=$(realpath -m "${2:-${1%.*}.html}")
+cd '"$dest"'/tools/wwd2html && exec /opt/venv/bin/python3 wwd2html.py -o "$out" "$in"'
+  wwd2html "$src/tests/wwd_files/RETAIL01.WWD" /tmp/retail01.html
+  [[ -s /tmp/retail01.html ]]
+  rm -rf "$src" /tmp/retail01.html
+}
+
+# OpenClaw: o Captain Claw reescrito em C++ com SDL2. Precisa do CLAW.REZ do
+# jogo original (não vem aqui); o openclaw roda numa pasta com ele.
+addon_openclaw() {
+  need_repo OpenClaw
+  local src dest=$BENCH/openclaw f
+  src=$(scratch_copy OpenClaw)
+  cmake -S "$src" -B "$src/_build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  ninja -C "$src/_build" -j"$(nproc)"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  install -m 755 "$src/Build_Release/openclaw" "$dest/openclaw"
+  strip "$dest/openclaw"
+  for f in ASSETS.ZIP clacon.ttf console02.tga config.xml MENU.xml SAVES.XML startup_commands.txt; do
+    cp "$src/Build_Release/$f" "$dest/"
+  done
+  wrapper openclaw 'dir=$(realpath "${1:-.}")
+[ -f "$dir/CLAW.REZ" ] || { echo "uso: openclaw [PASTA]  (a PASTA precisa do CLAW.REZ do Captain Claw original; é ali que ficam config e saves)" >&2; exit 2; }
+[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || echo "openclaw: precisa de um servidor X (DISPLAY), como o Termux:X11" >&2
+for f in ASSETS.ZIP clacon.ttf console02.tga config.xml MENU.xml SAVES.XML startup_commands.txt; do
+  [ -e "$dir/$f" ] || cp "'"$dest"'/$f" "$dir/"
+done
+cd "$dir" && exec '"$dest"'/openclaw "$@"'
+  if ldd "$dest/openclaw" | grep 'not found'; then return 1; fi
+  rm -rf "$src"
+}
+
+# Smacker (.smk, os vídeos dos jogos WAP32 e de muitos outros dos anos 90):
+# libsmacker (smk2avi, smk-dump) e o smk em Rust (smk-extract: quadros e áudio).
+addon_smacker() {
+  need_repo libsmacker
+  need_repo smk
+  local src dest=$BENCH/smacker
+  src=$(scratch_copy libsmacker)
+  rm -rf "$dest"
+  (cd "$src" && autoreconf -fi && ./configure --prefix="$dest" && make -j"$(nproc)" && make install)
+  mkdir -p "$dest/bin"
+  # driver e smk2avi são noinst: o libtool deixa o binário de verdade em .libs.
+  install -m 755 "$src/.libs/smk2avi" "$dest/bin/smk2avi"
+  install -m 755 "$src/.libs/driver" "$dest/bin/smk-dump"
+  lib_wrapper smk2avi "$dest"
+  lib_wrapper smk-dump "$dest"
+  rm -rf "$src"
+  src=$(scratch_copy smk)
+  (cd "$src" && cargo build --release --example extract)
+  install -m 755 "$CARGO_TARGET_DIR/release/examples/extract" "$dest/bin/smk-extract"
+  wrapper smk-extract "[ \$# -ge 1 ] || { echo 'uso: smk-extract VIDEO.smk [PASTA]' >&2; exit 2; }
+exec $dest/bin/smk-extract \"\$@\""
+  rm -rf "$src" "$CARGO_TARGET_DIR"
+  if LD_LIBRARY_PATH=$dest/lib ldd "$dest/bin/smk2avi" | grep 'not found'; then return 1; fi
+  [[ -x $dest/bin/smk-extract && -f $dest/lib/libsmacker.so ]]
+}
+
+# Os binários do libsmacker acham a libsmacker.so pelo LD_LIBRARY_PATH do wrapper.
+lib_wrapper() { # nome destino
+  wrapper "$1" "LD_LIBRARY_PATH=$2/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH} exec $2/bin/$1 \"\$@\""
+}
+
+# cnc-ddraw: o ddraw.dll que troca o DirectDraw dos jogos antigos por
+# OpenGL/GDI, feito para o Wine (no winlator também). É uma DLL de Windows
+# x86: o mingw-w64 a compila aqui; ela não roda no Linux, vai para o Wine.
+addon_cncddraw() {
+  need_repo cnc-ddraw
+  local src dest=$BENCH/cnc-ddraw
+  src=$(scratch_copy cnc-ddraw)
+  command -v i686-w64-mingw32-gcc >/dev/null || { echo "sem i686-w64-mingw32-gcc (etapa apt)"; return 1; }
+  make -C "$src" -j"$(nproc)"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  cp "$src/ddraw.dll" "$dest/"
+  [[ -f $src/ddraw.ini ]] && cp "$src/ddraw.ini" "$dest/"
+  cat >"$dest/LEIA-ME.txt" <<'TXT'
+cnc-ddraw (ddraw.dll para Windows x86, compilado com o mingw-w64)
+
+No Wine ou no winlator: copie ddraw.dll (e o ddraw.ini, se quiser ajustar) para
+a pasta do .exe do jogo e force a DLL nativa:
+    WINEDLLOVERRIDES="ddraw=n,b" wine JOGO.exe
+No winlator: Container > Wine Configuration > Libraries, ddraw como "native".
+TXT
+  file "$dest/ddraw.dll" | grep -q 'PE32.*Intel 80386'
+  rm -rf "$src"
+}
+
+# ─── Descompactadores ───────────────────────────────────────────────────────
+
+# unpackerr (extrai o que os *arr baixam) e o xt, o extrator de linha de
+# comando da mesma biblioteca (xtractr, que recusa entradas fora da pasta).
+addon_unpackerr() {
+  need_repo unpackerr
+  need_repo xt
+  local r src dest=$BENCH/unpackerr
+  rm -rf "$dest"
+  mkdir -p "$dest/bin"
+  export GOMODCACHE=/tmp/go-mod GOCACHE=/tmp/go-cache
+  for r in unpackerr xt; do
+    src=$(scratch_copy "$r")
+    (cd "$src" && go build -trimpath -o "$dest/bin/$r" .)
+    rm -rf "$src"
+    ln -sfn "$dest/bin/$r" "/opt/bin/$r"
+  done
+  rm -rf /tmp/go-mod /tmp/go-cache
+  unpackerr --help 2>&1 | head -3 || true
+  xt --help 2>&1 | head -3 || true
+  [[ -x $dest/bin/unpackerr && -x $dest/bin/xt ]]
+}
+
+addon_ouch() {
+  need_repo ouch
+  local src dest=$BENCH/ouch
+  src=$(scratch_copy ouch)
+  # O rust-toolchain.toml fixa uma versão: o stable da bancada evita baixar
+  # outro toolchain para dentro do pacote.
+  (cd "$src" && RUSTUP_TOOLCHAIN=stable cargo build --release --locked)
+  rm -rf "$dest"
+  mkdir -p "$dest/bin"
+  install -m 755 "$CARGO_TARGET_DIR/release/ouch" "$dest/bin/"
+  ln -sfn "$dest/bin/ouch" /opt/bin/ouch
+  rm -rf "$src" "$CARGO_TARGET_DIR"
+  ouch --version
+}
+
+# patool: uma interface para dezenas de formatos, chamando os programas da
+# bancada (7zz, bsdtar, unzip...).
+addon_patool() {
+  need_repo patool
+  local dest=$BENCH/patool
+  rm -rf "$dest"
+  /opt/venv/bin/python3 -m venv "$dest"
+  "$dest/bin/python3" -m pip install -q /opt/workbench/patool
+  wrapper patool "exec $dest/bin/patool \"\$@\""
+  patool version
+}
+
+# 7-Zip oficial (7zz, com RAR, APFS, VHD...), o makefile de ARM64 do projeto.
+addon_7zip() {
+  need_repo 7zip
+  local src dest=$BENCH/7zip
+  src=$(scratch_copy 7zip)
+  make -C "$src/CPP/7zip/Bundles/Alone2" -f ../../cmpl_gcc_arm64.mak -j"$(nproc)"
+  rm -rf "$dest"
+  mkdir -p "$dest/bin"
+  install -m 755 "$(find "$src/CPP/7zip/Bundles/Alone2" -type f -name 7zz | head -1)" "$dest/bin/7zz"
+  ln -sfn "$dest/bin/7zz" /opt/bin/7zz
+  rm -rf "$src"
+  7zz i | head -4
+}
+
+# libarchive: bsdtar, bsdcpio, bsdcat e bsdunzip.
+addon_libarchive() {
+  need_repo libarchive
+  local src dest=$BENCH/libarchive b
+  src=$(scratch_copy libarchive)
+  rm -rf "$dest"
+  cmake -S "$src" -B "$src/_build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$dest" \
+    -DENABLE_TEST=OFF -DCMAKE_INSTALL_RPATH="$dest/lib"
+  ninja -C "$src/_build" -j"$(nproc)"
+  ninja -C "$src/_build" install
+  for b in bsdtar bsdcpio bsdcat bsdunzip; do
+    [[ -x $dest/bin/$b ]] && ln -sfn "$dest/bin/$b" "/opt/bin/$b"
+  done
+  rm -rf "$src"
+  bsdtar --version
+}
+
+# minizip-ng: o minizip (zip com AES, zstd, lzma, bzip2) e a biblioteca.
+addon_minizip() {
+  need_repo minizip-ng
+  local src dest=$BENCH/minizip-ng
+  src=$(scratch_copy minizip-ng)
+  rm -rf "$dest"
+  cmake -S "$src" -B "$src/_build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$dest" \
+    -DMZ_BUILD_TESTS=ON -DMZ_COMPAT=OFF -DMZ_FETCH_LIBS=ON
+  ninja -C "$src/_build" -j"$(nproc)"
+  ninja -C "$src/_build" install
+  mkdir -p "$dest/bin"
+  install -m 755 "$src/_build/minizip" "$dest/bin/minizip"
+  ln -sfn "$dest/bin/minizip" /opt/bin/minizip
+  rm -rf "$src"
+  minizip -h 2>&1 | head -2
+}
+
+# zip4j e Apache Commons Compress: bibliotecas Java (os .jar e as dependências
+# em /opt/bench/java-archive). commons-compress-list lista um arquivo pelo
+# Lister do próprio Commons Compress.
+addon_javaarchive() {
+  need_repo zip4j
+  need_repo commons-compress
+  local dest=$BENCH/java-archive src jar
+  export JAVA_HOME
+  JAVA_HOME=$(jdk21_home)
+  local mvn=(mvn -B -q -Dmaven.repo.local=/tmp/m2 -DskipTests)
+  rm -rf "$dest"
+  mkdir -p "$dest/lib"
+  src=$(scratch_copy zip4j)
+  (cd "$src" && "${mvn[@]}" package)
+  jar=$(find "$src/target" -maxdepth 1 -name 'zip4j-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -1)
+  cp "$jar" "$dest/"
+  rm -rf "$src"
+  src=$(scratch_copy commons-compress)
+  (cd "$src" && "${mvn[@]}" -Drat.skip -Djapicmp.skip -Danimal.sniffer.skip -Dmaven.javadoc.skip -Dcyclonedx.skip -Dspdx.skip \
+    -Dmaven.source.skip package &&
+    "${mvn[@]}" dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$dest/lib")
+  jar=$(find "$src/target" -maxdepth 1 -name 'commons-compress-*.jar' ! -name '*-sources.jar' ! -name '*-tests.jar' ! -name '*-test-sources.jar' ! -name '*-javadoc.jar' | head -1)
+  cp "$jar" "$dest/"
+  rm -rf "$src" /tmp/m2
+  chmod 644 "$dest"/*.jar "$dest"/lib/*.jar
+  wrapper commons-compress-list "[ \$# -ge 1 ] || { echo 'uso: commons-compress-list ARQUIVO [FORMATO]' >&2; exit 2; }
+exec java -cp '$dest/*:$dest/lib/*' org.apache.commons.compress.archivers.Lister \"\$@\""
+  ls "$dest" "$dest/lib"
+}
+
+# extrair: descompacta qualquer formato numa pasta, recusando Zip Slip (nada
+# sai da pasta, nem por link) e bomba de descompressão (limite de tamanho).
+addon_extrair() {
+  local dest=$BENCH/extrair t=/tmp/extrair-teste
+  rm -rf "$dest" "$t"
+  mkdir -p "$dest" "$t"
+  install -m 755 "$HERE/extrair.py" "$dest/extrair.py"
+  wrapper extrair "exec /opt/venv/bin/python3 -I $dest/extrair.py \"\$@\""
+  # Um zip com "../" tem de ser recusado, e um normal, extraído.
+  /opt/venv/bin/python3 -I - "$t" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1] + "/ok.zip", "w") as z:
+    z.writestr("a/b.txt", "ok")
+with zipfile.ZipFile(sys.argv[1] + "/mal.zip", "w") as z:
+    z.writestr("../fora.txt", "mal")
+PY
+  extrair "$t/ok.zip" "$t/ok"
+  [[ -f $t/ok/a/b.txt ]]
+  if extrair "$t/mal.zip" "$t/mal"; then echo "o zip com ../ não foi recusado"; return 1; fi
+  [[ ! -e $t/fora.txt && ! -e $t/mal ]]
+  rm -rf "$t"
 }
 
 install_addons

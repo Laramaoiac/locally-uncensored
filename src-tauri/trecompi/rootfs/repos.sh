@@ -19,6 +19,11 @@ FULL_REPOS=(
   nuclearrt ruffle renpy love-android
   cargo-ndk xbuild SDL tauri capacitor cordova-android bubblewrap buildozer briefcase python-for-android
   uber-apk-signer locally-uncensored claude-skills
+  # WAP32 (Claw, Gruntz, Get Medieval): formatos, OpenClaw, vídeos Smacker,
+  # DirectDraw para o Wine
+  libwap32 OpenClaw WapMap libsmacker smk cnc-ddraw DDrawCompat winlator-app
+  # Descompactadores
+  unpackerr xt ouch patool 7zip zip4j commons-compress minizip-ng libarchive
 )
 # Privados: só com um token; sem ele ficam de fora sem falhar.
 FULL_PRIVATE=(pbdump.cpp zorbie-engine-kt android-compose-template antigravity-workbench-backup)
@@ -30,23 +35,41 @@ EXTRA_PRIVATE=(bancada-workbench-apk)
 SUBMODULE_REPOS=(N64Recomp UndertaleModTool love-android)
 # Branch que a bancada usa quando não é a padrão.
 declare -A REPO_BRANCH=([locally-uncensored]=trecompi-studio)
+# Os que não têm fork em $GITHUB_OWNER: clonados do projeto original.
+declare -A REPO_SOURCE=(
+  [smk]=roarc0/smk [patool]=wummel/patool [7zip]=ip7z/7zip [zip4j]=srikanth-lingala/zip4j
+  [commons-compress]=apache/commons-compress [minizip-ng]=zlib-ng/minizip-ng [libarchive]=libarchive/libarchive
+)
+# Apagados logo depois do clone. A chave privada de teste do minizip-ng faria a
+# conferência de segredos da bancada recusar o rootfs.
+declare -A REPO_DROP=([minizip-ng]="test/test.pem")
 
 clone_repo() { # nome destino
   local r=$1 dst=$2 b=${REPO_BRANCH[$1]:-} try
+  local url="https://github.com/${REPO_SOURCE[$1]:-$GITHUB_OWNER/$1}.git"
   local -a args=(-q --depth 1)
   [[ " ${SUBMODULE_REPOS[*]} " == *" $r "* ]] && args+=(--recurse-submodules --shallow-submodules --jobs 4)
   for try in 1 2 3; do
     rm -rf "$dst"
-    if [[ -n $b ]] && git clone "${args[@]}" --branch "$b" "https://github.com/$GITHUB_OWNER/$r.git" "$dst"; then
+    if [[ -n $b ]] && git clone "${args[@]}" --branch "$b" "$url" "$dst"; then
+      drop_files "$r" "$dst"
       return 0
     fi
     rm -rf "$dst"
-    git clone "${args[@]}" "https://github.com/$GITHUB_OWNER/$r.git" "$dst" && return 0
+    if git clone "${args[@]}" "$url" "$dst"; then
+      drop_files "$r" "$dst"
+      return 0
+    fi
     log "  tentativa $try de $r falhou"
     sleep $((try * 15))
   done
   rm -rf "$dst"
   return 1
+}
+
+drop_files() { # nome destino
+  local f
+  for f in ${REPO_DROP[$1]:-}; do rm -f "$2/$f"; done
 }
 
 # Clone de repositório privado com o WORKBENCH_TOKEN só no ambiente do git:
