@@ -38,9 +38,11 @@ PILLOW_PY2=6.2.2
 # O port para Linux está neste branch do fork (o master é só Windows).
 CTFAK2_BRANCH=${CTFAK2_BRANCH:-claude/optimistic-goldberg-1516l5}
 CTFAK2_URL=https://github.com/Laramaoiac/CTFAK2.0
+CTFAK1_BRANCH=${CTFAK1_BRANCH:-claude/optimistic-goldberg-1516l5}
+CTFAK1_URL=https://github.com/Laramaoiac/CTFAK
 CTFAK_REQUIREMENTS=https://github.com/CTFAK/.github/raw/main/ctfakrequirements.zip
 
-ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 nuclearrt sourceexplorer gdsdecomp ruffle fex
+ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
@@ -50,6 +52,7 @@ declare -A ADDON_REPOS=(
   [blutter]=blutter
   [ghidramcp]=GhidraMCP
   [ctfak2]=CTFAK2.0
+  [ctfak1]=CTFAK
   [nuclearrt]=nuclearrt
   [sourceexplorer]=SourceExplorer
   [gdsdecomp]=gdsdecomp
@@ -73,7 +76,6 @@ STILL_SOURCE=(
   "darling=só roda em host x86-64 (traduz chamadas do macOS no kernel x86-64)"
   "Dumper-7=DLL injetada no jogo, dentro de um processo do Windows"
   "Vajra=precisa dos arquivos do jogo de PS3 (o submódulo ps3recomp está vazio)"
-  "CTFAK=versão 1, de Windows Forms; o CTFAK2.0 dos complementos a substitui"
   "winlator=app Android à parte (APK próprio, não roda dentro do Linux)"
   "touchHLE=app Android à parte (APK próprio, não roda dentro do Linux)"
   "winlator-app=app Android à parte (APK próprio, não roda dentro do Linux)"
@@ -154,6 +156,7 @@ addon_apt() {
     libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-gfx-dev
     gcc-mingw-w64-i686 binutils-mingw-w64-i686 autoconf automake libtool
     liblzma-dev libzstd-dev liblz4-dev libssl-dev libxml2-dev libacl1-dev libattr1-dev libb2-dev maven
+    mono-devel mono-xbuild
   )
   local have=() p
   for p in "${want[@]}"; do
@@ -367,6 +370,39 @@ addon_ctfak2() {
   echo "$out" | tail -n 5
   grep -q 'File not found' <<<"$out"
   rm -rf "$src"
+}
+
+# CTFAK 1: a linha de comando roda no Mono. O branch do port troca a DLL do
+# Windows (Decrypter) por código gerenciado; o build-linux.sh do repositório
+# baixa os pacotes NuGet e compila com o compilador C# do .NET SDK.
+addon_ctfak1() {
+  local src=/tmp/src-ctfak1 dest=$BENCH/ctfak1 out
+  if ! command -v mono >/dev/null || ! command -v xbuild >/dev/null; then
+    echo "o trixie não instalou o mono e o xbuild (etapa apt)"
+    return 1
+  fi
+  rm -rf "$src"
+  git clone -q --depth 1 --branch "$CTFAK1_BRANCH" "$CTFAK1_URL" "$src"
+  git -C "$src" log -1 --format='CTFAK %h %s'
+  git -C /opt/workbench/CTFAK fetch -q --depth 1 origin "$CTFAK1_BRANCH:$CTFAK1_BRANCH" ||
+    echo "AVISO: o clone da bancada não recebeu o branch $CTFAK1_BRANCH"
+  "$src/build-linux.sh" "$dest"
+  # Só servem no Windows: a zlib e a DLL de decodificação de x86/x64.
+  rm -rf "$dest/x86" "$dest/x64"
+  wrapper ctfak1 "exec mono $dest/CTFAK.exe \"\$@\""
+  # O APK de exemplo do repositório: o jogo tem de ser lido e virar .mfa.
+  rm -rf /tmp/ctfak1-test
+  mkdir -p /tmp/ctfak1-test
+  out=$(cd /tmp/ctfak1-test && ctfak1 "$src/asodnioq.apk" 2>&1)
+  echo "$out" | tail -n 3
+  cp /tmp/ctfak1-test/Dumps/asodnioq/Unpacked/res/raw/application.ccn /tmp/ctfak1-test/jogo.ccn
+  (cd /tmp/ctfak1-test && ctfak1 jogo.ccn) | tail -n 3
+  if [[ ! -s /tmp/ctfak1-test/Dumps/jogo/out.mfa ]]; then
+    echo "o CTFAK 1 não gerou o out.mfa"
+    return 1
+  fi
+  ls -la /tmp/ctfak1-test/Dumps/jogo/out.mfa
+  rm -rf "$src" /tmp/ctfak1-test
 }
 
 # nuclearrt: o runtime em C++ (SDL2 do Debian) que compila o projeto que o
