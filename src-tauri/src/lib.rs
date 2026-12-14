@@ -31,6 +31,7 @@ mod colab_power;
 mod pbdump_native;
 mod profile_router;
 mod proot_bridge;
+mod ram_guard;
 mod commands;
 mod crash_report;
 mod disk;

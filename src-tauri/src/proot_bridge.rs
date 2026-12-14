@@ -8,6 +8,9 @@
 //!   começo do PATH.
 //! * [`ProotBridge::run`] executa um comando de shell (`bash -lc`) com cwd,
 //!   stdin, timeout e cancelamento por id.
+//! * Cada comando local roda com o teto de memória de ram_guard.rs: núcleos
+//!   pela RAM livre e um vigia que para o comando antes que o Android feche
+//!   o app.
 //! * Output Guard: quando stdout + stderr passam de [`GUARD_LIMIT`] caracteres,
 //!   a saída completa vai para `/workspace/.logs/<data>-<id>.log` dentro do
 //!   rootfs e o agente recebe começo + fim de cada fluxo com uma linha que
@@ -30,6 +33,8 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
+
+use crate::ram_guard::{self, Budget};
 
 /// Acima disto (stdout + stderr, em caracteres) a saída é cortada.
 pub const GUARD_LIMIT: usize = 3000;
@@ -175,6 +180,25 @@ impl RootfsExec {
             Err(e) => return Err(e),
         }
         std::fs::write(&path, DEFAULT_RESOLV_CONF)
+    }
+
+    /// [`Self::command_in`] com o teto de memória de agora (ram_guard.rs):
+    /// núcleos presos e limites de Java, Ghidra e Python. As variáveis do
+    /// chamador vencem as do teto. O teto volta para o vigia.
+    pub fn command_limited(&self, argv: &[&str], extra_env: &[(&str, &str)], cwd: &str) -> (Command, Option<Budget>) {
+        let budget = Budget::now();
+        let limits = budget.as_ref().map(Budget::env).unwrap_or_default();
+        let mut env: Vec<(&str, &str)> = limits
+            .iter()
+            .filter(|(k, _)| !extra_env.iter().any(|(ek, _)| ek == k))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        env.extend_from_slice(extra_env);
+        let mut cmd = self.command_in(argv, &env, cwd);
+        if let Some(b) = &budget {
+            ram_guard::pin(&mut cmd, &b.cpus);
+        }
+        (cmd, budget)
     }
 
     /// Igual a [`Self::command_in`] com cwd `/root`.
@@ -414,7 +438,9 @@ impl ProotBridge {
         let started = std::time::Instant::now();
         let _ = std::fs::create_dir_all(self.exec.host_path(GUEST_WORKSPACE));
         let env: Vec<(&str, &str)> = req.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let (argv, run_cwd, cwd): (Vec<String>, String, String) = match self.cloud_shell() {
+        let cloud = self.cloud_shell();
+        let local = cloud.is_none();
+        let (argv, run_cwd, cwd): (Vec<String>, String, String) = match cloud {
             None => {
                 let cwd = self.resolve_cwd(req.cwd.as_deref());
                 (vec!["/bin/bash".into(), "-lc".into(), req.command.clone()], cwd.clone(), cwd)
@@ -435,11 +461,17 @@ impl ProotBridge {
             }
         };
         let argv_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let mut cmd = self.exec.command_in(&argv_ref, &env, &run_cwd);
+        // Na Nuvem o trabalho roda na VM; aqui fica só o cliente ssh.
+        let (mut cmd, budget) = if local {
+            self.exec.command_limited(&argv_ref, &env, &run_cwd)
+        } else {
+            (self.exec.command_in(&argv_ref, &env, &run_cwd), None)
+        };
         if req.stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
         let mut child = cmd.spawn().map_err(|e| format!("não foi possível iniciar o PRoot: {e}"))?;
+        let watch = ram_guard::watch(budget, child.id());
 
         if let (Some(text), Some(mut sin)) = (req.stdin.clone(), child.stdin.take()) {
             tokio::spawn(async move {
@@ -475,10 +507,12 @@ impl ProotBridge {
 
         let mut timed_out = false;
         let mut cancelled = false;
+        let mut breach = None;
         let status = tokio::select! {
             s = child.wait() => s.ok(),
             _ = tokio::time::sleep(timeout) => { timed_out = true; None }
             _ = cancel_rx => { cancelled = true; None }
+            b = watch => { breach = Some(b); None }
         };
         if status.is_none() {
             // --kill-on-exit: matar o PRoot derruba a árvore inteira do convidado.
@@ -501,6 +535,9 @@ impl ProotBridge {
         }
         if cancelled {
             stderr.push_str("\n[trecompi] cancelado");
+        }
+        if let Some(b) = &breach {
+            stderr.push_str(&format!("\n[trecompi] {}. Feche outros apps e tente de novo, ou rode no Colab.", b.message()));
         }
         let g = guard_output(
             &stdout,

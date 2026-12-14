@@ -25,6 +25,7 @@ use tokio::sync::{broadcast, Mutex, Notify};
 
 use crate::colab_power::strip_ansi;
 use crate::proot_bridge::RootfsExec;
+use crate::ram_guard;
 
 pub const BENCH_LOCAL_SH: &str = include_str!("../trecompi/rootfs/bench-local.sh");
 pub const REPOS_SH: &str = include_str!("../trecompi/rootfs/repos.sh");
@@ -160,10 +161,15 @@ impl BenchLocal {
         self.write_scripts().map_err(|e| format!("não consegui gravar os scripts no Linux local: {e}"))?;
 
         let script = format!("{GUEST_SCRIPTS}/bench-local.sh");
-        let mut cmd = self.exec.command_in(&["/bin/bash", &script, mode.arg()], &[], "/root");
+        let (mut cmd, budget) = self.exec.command_limited(&["/bin/bash", &script, mode.arg()], &[], "/root");
         cmd.stdin(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("não consegui abrir o Linux local: {e}"))?;
         let _running = Running::set(&self.running);
+        if let Some(b) = &budget {
+            let _ = self.events.send(BenchEvent::Log { line: format!("[trecompi] {}", b.describe()) });
+        }
+        let watch = ram_guard::watch(budget, child.id());
+        tokio::pin!(watch);
 
         if let Some(mut stdin) = child.stdin.take() {
             let line = format!("{}\n", token.as_deref().map(str::trim).unwrap_or(""));
@@ -210,6 +216,10 @@ impl BenchLocal {
                 _ = tokio::time::sleep_until(deadline) => {
                     let _ = child.kill().await;
                     return Err("passou de 12 h sem terminar; toque de novo para continuar de onde parou".into());
+                }
+                breach = &mut watch => {
+                    let _ = child.kill().await;
+                    return Err(format!("{}. O que já terminou ficou instalado; feche outros apps e toque de novo para continuar", breach.message()));
                 }
             }
         }
