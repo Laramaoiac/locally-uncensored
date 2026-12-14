@@ -184,6 +184,9 @@ class LocalNotifyArgs {
 class RemoteWatchArgs {
   var on: Boolean = false
   var text: String? = null
+  var title: String? = null
+  var wake: Boolean = false
+  var key: String? = null
 }
 
 @InvokeArg
@@ -1353,7 +1356,8 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun remoteWatch(invoke: Invoke) {
     val args = invoke.parseArgs(RemoteWatchArgs::class.java)
-    val ok = if (args.on) RemoteWatchService.start(activity, args.text ?: "") else RemoteWatchService.stop(activity)
+    val key = args.key?.ifBlank { null } ?: "remote"
+    val ok = if (args.on) RemoteWatchService.start(activity, key, args.text ?: "", args.title, args.wake) else RemoteWatchService.stop(activity, key)
     val ret = JSObject()
     ret.put("ok", ok)
     invoke.resolve(ret)

@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -90,11 +91,11 @@ object RemoteNotes {
     }
   }
 
-  fun watchNotice(context: Context, text: String): Notification {
+  fun watchNotice(context: Context, text: String, title: String? = null): Notification {
     createChannels(context)
     return NotificationCompat.Builder(context, WATCH_CHANNEL)
       .setSmallIcon(R.drawable.lu_native_download)
-      .setContentTitle("Connected to your computer")
+      .setContentTitle(title?.ifBlank { null } ?: "Connected to your computer")
       .setContentText(text.ifBlank { "LU waits for your computer." })
       .setOngoing(true)
       .setOnlyAlertOnce(true)
@@ -111,12 +112,14 @@ object RemoteNotes {
 // while the app is on the screen (Android 12 and newer refuse a start from
 // the background), ended when nothing waits any more.
 class RemoteWatchService : Service() {
+  private var wakeLock: PowerManager.WakeLock? = null
+
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val text = intent?.getStringExtra(EXTRA_TEXT) ?: ""
+    val hold = current() ?: Hold(intent?.getStringExtra(EXTRA_TEXT) ?: "", null, false)
     try {
-      val n = RemoteNotes.watchNotice(this, text)
+      val n = RemoteNotes.watchNotice(this, hold.text, hold.title)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         startForeground(RemoteNotes.WATCH_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
       } else {
@@ -125,26 +128,94 @@ class RemoteWatchService : Service() {
     } catch (e: Exception) {
       Log.w(TAG, "waiting without foreground state: ${e.javaClass.simpleName}")
     }
+    instance = this
+    holdWake(hold.wake)
     // Not sticky: after the process died nobody waits for the answer any more.
     return START_NOT_STICKY
   }
 
+  override fun onDestroy() {
+    holdWake(false)
+    if (instance === this) instance = null
+    super.onDestroy()
+  }
+
+  /** Shows what the newest holder wants. No second start: Android refuses one from the background. */
+  private fun show(hold: Hold) {
+    try {
+      (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+        .notify(RemoteNotes.WATCH_ID, RemoteNotes.watchNotice(this, hold.text, hold.title))
+    } catch (e: Exception) {
+      Log.w(TAG, "notice not updated: ${e.javaClass.simpleName}")
+    }
+    holdWake(hold.wake)
+  }
+
+  private fun holdWake(on: Boolean) {
+    val held = wakeLock
+    if (on && held?.isHeld != true) {
+      wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lu:remote-watch")
+        .apply {
+          setReferenceCounted(false)
+          // Bounded: a page that never says "off" must not drain the battery.
+          acquire(WAKE_LIMIT_MS)
+        }
+    } else if (!on && held != null) {
+      if (held.isHeld) held.release()
+      wakeLock = null
+    }
+  }
+
+  /** What one caller (`key`) needs: the notice shows the newest, the wake lock is held if anyone asks. */
+  private data class Hold(val text: String, val title: String?, val wake: Boolean)
+
   companion object {
     private const val TAG = "LuNativeRemoteWatch"
     const val EXTRA_TEXT = "text"
+    private const val WAKE_LIMIT_MS = 60 * 60 * 1000L
 
-    fun start(context: Context, text: String): Boolean = try {
-      ContextCompat.startForegroundService(context, Intent(context, RemoteWatchService::class.java).putExtra(EXTRA_TEXT, text))
-      true
-    } catch (e: Exception) {
-      Log.w(TAG, "the watch could not be started: ${e.javaClass.simpleName}")
-      false
+    @Volatile private var instance: RemoteWatchService? = null
+    private val holders = LinkedHashMap<String, Hold>()
+
+    private fun current(): Hold? = synchronized(holders) {
+      val newest = holders.values.lastOrNull() ?: return null
+      newest.copy(wake = holders.values.any { it.wake })
     }
 
-    fun stop(context: Context): Boolean = try {
-      context.stopService(Intent(context, RemoteWatchService::class.java))
-    } catch (e: Exception) {
-      false
+    fun start(context: Context, key: String, text: String, title: String? = null, wake: Boolean = false): Boolean {
+      synchronized(holders) {
+        holders.remove(key)
+        holders[key] = Hold(text, title, wake)
+      }
+      instance?.let { svc ->
+        current()?.let { svc.show(it) }
+        return true
+      }
+      return try {
+        ContextCompat.startForegroundService(context, Intent(context, RemoteWatchService::class.java).putExtra(EXTRA_TEXT, text))
+        true
+      } catch (e: Exception) {
+        Log.w(TAG, "the watch could not be started: ${e.javaClass.simpleName}")
+        synchronized(holders) { holders.remove(key) }
+        false
+      }
+    }
+
+    fun stop(context: Context, key: String): Boolean {
+      val rest = synchronized(holders) {
+        holders.remove(key)
+        current()
+      }
+      if (rest != null) {
+        instance?.show(rest)
+        return true
+      }
+      return try {
+        context.stopService(Intent(context, RemoteWatchService::class.java))
+      } catch (e: Exception) {
+        false
+      }
     }
   }
 }

@@ -800,15 +800,28 @@ pub(crate) async fn local_notify<R: Runtime>(app: AppHandle<R>, id: String, titl
 
 /// Keep the app alive while the phone waits for the computer (A17): on
 /// Android a foreground service with a quiet notice, on iOS the time the
-/// system gives a background task. `on: false` ends it.
+/// system gives a background task. `on: false` ends it. `title` replaces the
+/// notice's title; `wake` also keeps the processor awake with the screen
+/// off (Android, at most an hour), for work that must not pause. `key`
+/// names the caller (default `remote`): the service ends when every caller
+/// that turned it on has turned it off.
 #[command]
-pub(crate) async fn remote_watch<R: Runtime>(app: AppHandle<R>, on: bool, text: Option<String>) -> Result<Value> {
+pub(crate) async fn remote_watch<R: Runtime>(
+    app: AppHandle<R>,
+    on: bool,
+    text: Option<String>,
+    title: Option<String>,
+    wake: Option<bool>,
+    key: Option<String>,
+) -> Result<Value> {
     let native = app.lu_native();
     if !native.available() {
         return Ok(json!({ "ok": false }));
     }
     let text: String = text.unwrap_or_default().chars().take(120).collect();
-    native.call("remoteWatch", json!({ "on": on, "text": text })).await
+    let title: Option<String> = title.map(|t| t.chars().take(60).collect());
+    let key: Option<String> = key.map(|k| k.chars().take(40).collect());
+    native.call("remoteWatch", json!({ "on": on, "text": text, "title": title, "wake": wake.unwrap_or(false), "key": key })).await
 }
 
 /// The question of the system for notices of the computer. Android: the same

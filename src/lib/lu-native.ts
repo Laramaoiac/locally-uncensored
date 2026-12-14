@@ -1212,11 +1212,26 @@ export async function localNotify(notice: { id: string; title: string; body?: st
 /**
  * Keep the app alive while the phone waits for the computer (Android: a
  * foreground service with a quiet notice; iOS: a background task).
- * Throws `LuNativeUnavailableError` outside the phone app.
+ * `title` replaces the notice's title; `wake` keeps the processor awake
+ * with the screen off too (Android, at most an hour). `key` names the
+ * caller (default `remote`): the app is let go when every caller that held
+ * it has turned it off. Calling it again while it is on only changes the
+ * notice. Throws `LuNativeUnavailableError`
+ * outside the phone app.
  */
-export async function remoteWatch(on: boolean, text?: string): Promise<boolean> {
+export async function remoteWatch(
+  on: boolean,
+  text?: string,
+  opts: { title?: string; wake?: boolean; key?: string } = {},
+): Promise<boolean> {
   if (!hasNative()) throw new LuNativeUnavailableError('Waiting for the computer')
-  const answer = await call<{ ok?: boolean }>('remote_watch', { on, text: text ?? null })
+  const answer = await call<{ ok?: boolean }>('remote_watch', {
+    on,
+    text: text ?? null,
+    title: opts.title ?? null,
+    wake: opts.wake ?? false,
+    key: opts.key ?? null,
+  })
   return answer?.ok === true
 }
 

@@ -23,6 +23,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri } from '../api/in-tauri'
 import { onTrecompiNotice, type FailReason } from '../lib/trecompi/router-transport'
 import { selectTrecompiModel } from '../lib/trecompi/provider-setup'
+import { remoteWatch } from '../lib/lu-native'
 import './TrecompiControlBar.css'
 
 type Mode = 'paid' | 'free'
@@ -33,6 +34,8 @@ const KEEPALIVE_MS = 45 * 60 * 1000
 const EXEC_KEY = 'trecompi.execTarget'
 const MIN_CU = 0.5
 const LOG_LINES = 40
+/** Dono do serviço que mantém o app vivo (o mesmo do computador pareado, com outra chave). */
+const GPU_WATCH_KEY = 'colab-gpu'
 
 /** O que cada código do bootstrap_qwen4.sh quer dizer. */
 const BOOTSTRAP_CODES: Record<string, string> = {
@@ -203,7 +206,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const gpu = gpuStateOf(phase)
-  const starting = powering || STARTING_PHASES.includes(phase.phase)
+  const starting = (powering && phase.phase !== 'ready') || STARTING_PHASES.includes(phase.phase)
   const shuttingDown = stopping || phase.phase === 'stopping'
   // O código só vale para o processo `colab` que gerou a URL: depois de uma
   // tentativa (certa ou errada) o backend volta para `off` e é preciso abrir
@@ -275,6 +278,26 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
       unlisten.forEach((u) => u())
     }
   }, [refreshActive, refreshUsage])
+
+  // O Android congela ou encerra um app fora da tela, e com ele o `colab ssh`
+  // que prepara a VM: ao voltar, o "Ligar GPU" começava do zero. Um serviço
+  // em primeiro plano (aviso fixo na barra do Android) segura o app enquanto
+  // a GPU liga, com a CPU acordada, e enquanto ela está ligada.
+  const watch = starting ? 'starting' : gpu === 'RUNNING' ? 'running' : 'off'
+  useEffect(() => {
+    if (!isTauri()) return
+    const run =
+      watch === 'off'
+        ? remoteWatch(false, undefined, { key: GPU_WATCH_KEY })
+        : remoteWatch(
+            true,
+            watch === 'starting'
+              ? 'Ligando a GPU do Colab. Pode sair do app: ela continua ligando.'
+              : 'GPU ligada, gastando Compute Units. Desligue no app quando terminar.',
+            { key: GPU_WATCH_KEY, title: 'Trecompi: GPU do Colab', wake: watch === 'starting' },
+          )
+    run.catch(() => undefined)
+  }, [watch])
 
   // Keep-alive do túnel a cada 45 min enquanto a GPU está ligada.
   useEffect(() => {
