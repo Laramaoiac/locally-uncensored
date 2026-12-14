@@ -133,12 +133,20 @@ export function reasonText(r: FailReason, profileId?: string): string {
 
 let labelCache: Map<string, string> | null = null
 
+/**
+ * O rótulo do perfil Colab nomeia o modo Pago e o modelo da GPU ("Pago: Colab
+ * Qwen 4"); num aviso sobre o provedor, e com a VM de CPU, ele engana.
+ */
+function providerName(profileId: string, label: string): string {
+  return profileId === 'colab' ? 'Colab' : label
+}
+
 async function labelOf(id: string): Promise<string> {
   if (!labelCache) {
     try {
       const { invoke } = await import('@tauri-apps/api/core')
       const file = await invoke<{ profiles: { id: string; label: string }[] }>('router_get_profiles')
-      labelCache = new Map(file.profiles.map((p) => [p.id, p.label]))
+      labelCache = new Map(file.profiles.map((p) => [p.id, providerName(p.id, p.label)]))
     } catch {
       labelCache = new Map()
     }
@@ -155,7 +163,7 @@ async function announceAttempts(attempts: RouterAttempt[], served: RouterTarget)
   for (const a of attempts) {
     if (a.outcome.kind !== 'failed') continue
     const from = await labelOf(a.profileId)
-    notice(`${from}: ${reasonText(a.outcome.reason, a.profileId)}. Seguindo por ${served.label}.`)
+    notice(`${from}: ${reasonText(a.outcome.reason, a.profileId)}. Seguindo por ${providerName(served.profileId, served.label)}.`)
   }
 }
 
@@ -341,17 +349,17 @@ function chatStream(messages: unknown[], params: Record<string, unknown>, signal
         let next = 'o próximo perfil'
         try {
           const answer = await invoke<FailoverAnswer>('trigger_failover', { failedProfileId: target.profileId, reason: 'unreachable' })
-          next = answer.target.label
+          next = providerName(answer.target.profileId, answer.target.label)
         } catch {
           next = 'nenhum outro perfil disponível'
         }
         if (!delivered && round < MAX_RESENDS && !signal?.aborted) {
-          notice(`${target.label}: ${target.profileId === 'colab' ? 'túnel 127.0.0.1:11434 caiu' : 'conexão caiu'}. Reenviando por ${next}.`)
+          notice(`${providerName(target.profileId, target.label)}: ${target.profileId === 'colab' ? 'túnel 127.0.0.1:11434 caiu' : 'conexão caiu'}. Reenviando por ${next}.`)
           void attempt(round + 1)
           return
         }
-        notice(`${target.label} caiu no meio da resposta. A próxima mensagem vai por ${next}.`, 'error')
-        finish(new Error(`Trecompi: a conexão com ${target.label} caiu no meio da resposta (${message}).`))
+        notice(`${providerName(target.profileId, target.label)} caiu no meio da resposta. A próxima mensagem vai por ${next}.`, 'error')
+        finish(new Error(`Trecompi: a conexão com ${providerName(target.profileId, target.label)} caiu no meio da resposta (${message}).`))
       }
 
       const attempt = async (round: number): Promise<void> => {

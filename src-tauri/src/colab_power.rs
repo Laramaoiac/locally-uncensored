@@ -834,13 +834,35 @@ impl ColabPower {
     /// Como [`power_on`](Self::power_on); `cpu` pede a VM sem GPU, com um
     /// modelo pequeno ([`CPU_MODELS`]).
     pub async fn power_on_hw(&self, cpu: bool) -> Result<String, ColabError> {
+        self.power_on_with(cpu, true).await
+    }
+
+    /// Volta a ligar o túnel na VM que já existe, sem nunca pedir uma nova:
+    /// o caminho do "Ligar" sobre a mesma sessão (o bootstrap reaproveitado
+    /// usa `--force` e acha o Ollama e o modelo prontos). Se a sessão sumiu,
+    /// falha em vez de gastar Compute Units com uma VM que ninguém pediu.
+    pub async fn reconnect(&self) -> Result<String, ColabError> {
+        let cpu = self.inner.lock().await.want_cpu;
+        self.power_on_with(cpu, false).await
+    }
+
+    /// [`reconnect`](Self::reconnect) com o tipo apagado: o supervisor do
+    /// túnel chama isto, e religar sobe outro supervisor. Sem a caixa o tipo
+    /// do future conteria a si mesmo.
+    fn reconnect_in_background(self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let _ = self.reconnect().await;
+        })
+    }
+
+    async fn power_on_with(&self, cpu: bool, allow_new: bool) -> Result<String, ColabError> {
         let cancelled = self.cancel.notified();
         let _op = self.op_lock.try_lock().map_err(|_| ColabError::Busy)?;
         self.inner.lock().await.want_cpu = cpu;
         // Largar o future mata os processos filhos (kill_on_drop); a VM que
         // já tiver sido pedida é parada pelo power_off que cancelou.
         let result = tokio::select! {
-            r = self.power_on_inner(cpu) => r,
+            r = self.power_on_inner(cpu, allow_new) => r,
             _ = cancelled => Err(ColabError::Cancelled),
         };
         match result {
@@ -856,7 +878,7 @@ impl ColabPower {
         }
     }
 
-    async fn power_on_inner(&self, cpu: bool) -> Result<String, ColabError> {
+    async fn power_on_inner(&self, cpu: bool, allow_new: bool) -> Result<String, ColabError> {
         let cfg = self.cfg.lock().await.clone();
 
         self.set_phase(ColabPhase::Checking).await;
@@ -874,7 +896,7 @@ impl ColabPower {
                 self.log(format!("reaproveitando sessão {} ({})", existing.name, existing.hardware));
                 (ColabGpu::from_status(&existing.hardware), true)
             }
-            Some(existing) => {
+            Some(existing) if allow_new => {
                 // Pediu CPU com uma GPU ligada (ou o contrário): a sessão tem
                 // um nome só, então a VM velha sai para a nova entrar.
                 let want = if cpu { "CPU" } else { "GPU" };
@@ -886,7 +908,12 @@ impl ColabPower {
                 }
                 (self.allocate(&cfg, cpu).await?, false)
             }
-            None => (self.allocate(&cfg, cpu).await?, false),
+            None if allow_new => (self.allocate(&cfg, cpu).await?, false),
+            _ => {
+                return Err(ColabError::Tunnel {
+                    detail: format!("o túnel caiu e a sessão {} não está mais ligada no Colab; toque em Ligar de novo", cfg.session),
+                })
+            }
         };
 
         // Um profiles.json de antes da VM de CPU não tem o modelo dela.
@@ -1066,8 +1093,12 @@ impl ColabPower {
         argv
     }
 
-    fn tunnel_argv(cfg: &ColabConfig) -> Vec<String> {
-        let proxy = format!("{} ssh --proxy-mode -s {} -i {}", cfg.colab_bin, cfg.session, cfg.ssh_key);
+    /// `force`: o `colab ssh` derruba antes as sessões SSH presas na VM. A do
+    /// túnel que acabou de cair ainda conta no limite do plano, e sem isso o
+    /// túnel novo leva HTTP 429 ("Already-active SSH session").
+    fn tunnel_argv(cfg: &ColabConfig, force: bool) -> Vec<String> {
+        let force = if force { " --force" } else { "" };
+        let proxy = format!("{} ssh --proxy-mode{force} -s {} -i {}", cfg.colab_bin, cfg.session, cfg.ssh_key);
         vec![
             "/usr/bin/ssh".into(),
             "-N".into(),
@@ -1098,8 +1129,8 @@ impl ColabPower {
         ]
     }
 
-    fn spawn_tunnel(exec: &RootfsExec, cfg: &ColabConfig) -> std::io::Result<Child> {
-        let argv = Self::tunnel_argv(cfg);
+    fn spawn_tunnel(exec: &RootfsExec, cfg: &ColabConfig, force: bool) -> std::io::Result<Child> {
+        let argv = Self::tunnel_argv(cfg, force);
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         let mut cmd = exec.command(&refs, &[]);
         cmd.stdout(Stdio::null());
@@ -1129,14 +1160,45 @@ impl ColabPower {
         Err("o túnel não respondeu em 45 s".into())
     }
 
+    /// Abre o túnel e espera ele responder, em até `tries` tentativas: a
+    /// primeira sem `--force`, as outras com.
+    async fn connect_tunnel(&self, cfg: &ColabConfig, tries: u64) -> Result<Child, String> {
+        // `colab ssh --proxy-mode -s <nome>` cria uma VM nova quando a sessão
+        // sumiu da lista local do CLI, e ela fica ligada gastando Compute
+        // Units. O túnel nunca pede VM: confere antes.
+        match self.status().await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(format!("a sessão {} não está mais ligada no Colab", cfg.session)),
+            Err(e) => return Err(format!("não deu para conferir a sessão {}: {e}", cfg.session)),
+        }
+        let mut last = String::new();
+        for attempt in 0..tries {
+            if attempt > 0 {
+                self.log(format!("o túnel não subiu ({last}); tentando de novo com --force"));
+                tokio::time::sleep(Duration::from_secs(3 * attempt)).await;
+            }
+            let mut c = match Self::spawn_tunnel(&self.exec, cfg, attempt > 0) {
+                Ok(c) => c,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            match Self::wait_healthy(&self.http, &mut c, cfg.local_port, Duration::from_secs(45)).await {
+                Ok(()) => return Ok(c),
+                Err(e) => {
+                    let _ = c.kill().await;
+                    last = e;
+                }
+            }
+        }
+        Err(last)
+    }
+
     /// Sobe o túnel, espera ficar saudável e entrega a supervisão a uma task.
     async fn start_tunnel(&self, cfg: &ColabConfig) -> Result<String, ColabError> {
         self.stop_tunnel().await;
-        let mut child = Self::spawn_tunnel(&self.exec, cfg).map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
-        if let Err(detail) = Self::wait_healthy(&self.http, &mut child, cfg.local_port, Duration::from_secs(45)).await {
-            let _ = child.kill().await;
-            return Err(ColabError::Tunnel { detail });
-        }
+        let child = self.connect_tunnel(cfg, 2).await.map_err(|detail| ColabError::Tunnel { detail })?;
         self.inner.lock().await.last_traffic = Instant::now();
         let supervisor = tokio::spawn(self.clone().supervise(child, cfg.clone()));
         self.inner.lock().await.tunnel = Some(Tunnel { supervisor });
@@ -1161,8 +1223,11 @@ impl ColabPower {
             } else if matches!(child.try_wait(), Ok(Some(_))) {
                 Some("o ssh caiu")
             } else if !Self::healthy(&self.http, cfg.local_port).await {
+                // Um ssh morto já sai sozinho (ServerAlive 15 s x 3). A sonda
+                // só pega o resto, e numa VM de CPU ocupada gerando texto ela
+                // pode atrasar: 1 min de falhas seguidas antes de derrubar.
                 failures += 1;
-                (failures >= 3).then_some("três sondas de saúde falharam")
+                (failures >= 6).then_some("seis sondas de saúde seguidas falharam")
             } else {
                 failures = 0;
                 None
@@ -1171,24 +1236,16 @@ impl ColabPower {
             if let Some(reason) = reason {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                let mut restarted = false;
-                for attempt in 0..3u64 {
-                    if attempt > 0 {
-                        tokio::time::sleep(Duration::from_secs(3 * attempt)).await;
+                match self.connect_tunnel(&cfg, 3).await {
+                    Ok(c) => child = c,
+                    Err(detail) => {
+                        // A VM quase sempre continua ligada: em vez de deixar o
+                        // chat sem resposta até alguém tocar em "Ligar", religa.
+                        self.inner.lock().await.tunnel = None;
+                        self.log(format!("{reason}; o túnel não voltou ({detail}); reconectando à VM"));
+                        tokio::spawn(self.clone().reconnect_in_background());
+                        return;
                     }
-                    let Ok(mut c) = Self::spawn_tunnel(&self.exec, &cfg) else { continue };
-                    if Self::wait_healthy(&self.http, &mut c, cfg.local_port, Duration::from_secs(45)).await.is_ok() {
-                        child = c;
-                        restarted = true;
-                        break;
-                    }
-                    let _ = c.kill().await;
-                }
-                if !restarted {
-                    let error = ColabError::Tunnel { detail: format!("{reason}; não foi possível recriar o túnel") };
-                    self.inner.lock().await.tunnel = None;
-                    self.set_phase(ColabPhase::Failed { error }).await;
-                    return;
                 }
                 born = Instant::now();
                 failures = 0;
@@ -1357,8 +1414,11 @@ mod tests {
 
     #[test]
     fn tunnel_forwards_loopback_only() {
-        let argv = ColabPower::tunnel_argv(&ColabConfig::default());
+        let argv = ColabPower::tunnel_argv(&ColabConfig::default(), false);
         assert!(argv.iter().any(|a| a == "127.0.0.1:11434:127.0.0.1:11434"));
         assert!(argv.iter().any(|a| a.starts_with("ProxyCommand=/root/.local/bin/colab ssh --proxy-mode -s trecompi")));
+        // Recriado depois de uma queda: derruba a sessão SSH velha antes.
+        let forced = ColabPower::tunnel_argv(&ColabConfig::default(), true);
+        assert!(forced.iter().any(|a| a.starts_with("ProxyCommand=/root/.local/bin/colab ssh --proxy-mode --force -s trecompi")));
     }
 }
