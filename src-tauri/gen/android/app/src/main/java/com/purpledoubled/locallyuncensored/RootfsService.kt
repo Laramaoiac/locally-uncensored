@@ -108,19 +108,25 @@ class RootfsService : Service() {
      */
     fun hasEnv(root: File): Boolean = RootfsImport.hasEnv(root)
 
-    /**
-     * Com nada rodando, um `rootfs.progress` de importação ainda no meio é de
-     * um app que morreu: vira "done" se aquela versão ficou instalada (a troca
-     * é retomada na partida), ou erro, para a tela não esperar para sempre.
-     */
-    fun closeStaleImport(ctx: Context) {
+    /** O `rootfs.progress` é de uma importação que não chegou ao fim. */
+    private fun importInProgress(ctx: Context): JSONObject? {
       val json = try {
         JSONObject(progressFile(ctx).readText())
       } catch (_: Exception) {
-        return
+        return null
       }
       val state = json.optString("state")
-      if (json.optString("kind") != "import" || state == "done" || state == "error") return
+      return json.takeIf { it.optString("kind") == "import" && state != "done" && state != "error" }
+    }
+
+    /**
+     * Só no processo do serviço e com nada rodando nele: aí um
+     * `rootfs.progress` de importação ainda no meio é de um serviço que
+     * morreu. Vira "done" se aquela versão ficou instalada (a troca é retomada
+     * na partida), ou erro, para a tela não esperar para sempre.
+     */
+    private fun closeStaleImport(ctx: Context) {
+      val json = importInProgress(ctx) ?: return
       val l = layout(ctx)
       val installed = l.isFull() && RootfsImport.readTrim(l.version) == json.optString("version")
       json.put("state", if (installed) "done" else "error")
@@ -144,17 +150,18 @@ class RootfsService : Service() {
       }
 
     /**
-     * Chamado pela MainActivity: só sobe o serviço se houver o que extrair ou
-     * uma troca de rootfs que o app não terminou.
+     * Chamado pela MainActivity: só sobe o serviço se houver o que extrair, uma
+     * troca de rootfs que não terminou ou uma importação a conferir. O serviço
+     * roda no processo `:rootfs`, então daqui não se sabe se ele está ocupado:
+     * se estiver, o pedido chega a ele e é ignorado.
      */
     fun startIfNeeded(ctx: Context) {
       if (running.get()) return
-      if (!layout(ctx).hasLeftovers()) closeStaleImport(ctx)
       // Uma falha que se repete (rootfs malformado, sem espaço) não pode
       // custar minutos de CPU e bateria a cada abertura do app.
       val extract = !isCurrent(ctx) && chunkNames(ctx).isNotEmpty() &&
         failedAttempts(ctx, bundledVersion(ctx)) < MAX_ATTEMPTS
-      if (!extract && !layout(ctx).hasLeftovers()) return
+      if (!extract && !layout(ctx).hasLeftovers() && importInProgress(ctx) == null) return
       val intent = Intent(ctx, RootfsService::class.java)
       if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
     }
@@ -183,7 +190,13 @@ class RootfsService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val import = intent?.action == ACTION_IMPORT_FULL
-    val notification = build(if (import) "Importando a bancada completa…" else "Preparando o Linux embarcado…", 0, true)
+    // Ocupado, o aviso segue com o texto do trabalho em andamento.
+    val text = when {
+      running.get() -> progressLabel
+      import -> "Importando a bancada completa…"
+      else -> "Preparando o Linux embarcado…"
+    }
+    val notification = build(text, maxOf(lastPercent, 0), true)
     if (Build.VERSION.SDK_INT >= 29) {
       startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     } else {
