@@ -48,6 +48,7 @@ const BOOTSTRAP_CODES: Record<string, string> = {
   ERRO_LOAD: 'o modelo não carregou (pode não caber na memória)',
   TIMEOUT: 'passou de 40 min sem terminar',
   EXIT_255: 'a conexão SSH com a VM caiu ou foi recusada',
+  VM_SEM_SSH: 'a VM do Colab não aceita mais SSH (foi encerrada ou trocada); toque em Ligar para pedir outra',
 }
 
 type ColabError =

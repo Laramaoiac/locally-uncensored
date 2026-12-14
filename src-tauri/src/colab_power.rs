@@ -95,6 +95,9 @@ impl ColabGpu {
 
 /// Modelos para a VM de CPU, em ordem de preferência: o bootstrap tenta o
 /// próximo se o anterior não baixar. 4B cabe nos 12 GB da VM padrão.
+/// Código de erro do bootstrap quando a VM da sessão não aceita mais SSH.
+const VM_SEM_SSH: &str = "VM_SEM_SSH";
+
 pub const CPU_MODELS: &str = "huihui_ai/qwen3-abliterated:4b|qwen3:4b";
 
 /// Tag do Ollama escolhida para o Trecompi (ollama.com/huihui_ai/qwen4-abliterated).
@@ -376,6 +379,13 @@ fn looks_like_gpu_refusal(text: &str) -> bool {
 }
 
 /// `ERRO_<CODIGO>` impresso pelo bootstrap_qwen4.sh.
+/// O `colab ssh` não achou o SSH da VM: ela foi encerrada ou trocada, mas
+/// ainda aparece no `colab status` (404), ou o token dela não vale mais (401).
+/// Nos dois casos o próprio CLI manda pedir outra com `colab new`.
+fn vm_lost_ssh(text: &str) -> bool {
+    text.contains("does not expose the /colab/ssh endpoint") || text.contains("runtime-proxy token is invalid")
+}
+
 fn bootstrap_error_code(text: &str) -> Option<String> {
     text.lines().find_map(|l| {
         let i = l.find("ERRO_")?;
@@ -891,7 +901,7 @@ impl ColabPower {
         self.ensure_ssh_key(&cfg).await?;
 
         self.log(format!("procurando a sessão {}", cfg.session));
-        let (gpu, reused) = match self.status().await? {
+        let (mut gpu, mut reused) = match self.status().await? {
             Some(existing) if ColabGpu::from_status(&existing.hardware).is_cpu() == cpu => {
                 self.log(format!("reaproveitando sessão {} ({})", existing.name, existing.hardware));
                 (ColabGpu::from_status(&existing.hardware), true)
@@ -916,25 +926,44 @@ impl ColabPower {
             }
         };
 
-        // Um profiles.json de antes da VM de CPU não tem o modelo dela.
-        let model = cfg
-            .models
-            .get(&gpu)
-            .cloned()
-            .or_else(|| gpu.is_cpu().then(|| CPU_MODELS.to_string()))
-            .ok_or_else(|| ColabError::Bootstrap { code: "SEM_MODELO".into(), detail: format!("nenhum modelo configurado para {}", gpu.as_flag()) })?;
-        let context = if gpu.is_cpu() { cfg.cpu_context } else { cfg.context };
-
-        self.set_phase(ColabPhase::Bootstrapping { gpu: gpu.as_flag().into(), model: first_model(&model).into() }).await;
-        // Um túnel velho ocupa uma das conexões SSH que o plano permite na VM.
-        self.stop_tunnel().await;
-        let model = self.bootstrap(&cfg, &model, context, gpu.is_cpu(), reused).await?;
+        let model = loop {
+            let (models, context) = Self::models_for(&cfg, gpu)?;
+            self.set_phase(ColabPhase::Bootstrapping { gpu: gpu.as_flag().into(), model: first_model(&models).into() }).await;
+            // Um túnel velho ocupa uma das conexões SSH que o plano permite na VM.
+            self.stop_tunnel().await;
+            match self.bootstrap(&cfg, &models, context, gpu.is_cpu(), reused).await {
+                // A sessão reaproveitada não tem mais VM por trás: só uma vez,
+                // e nunca numa reconexão automática, sai uma VM nova no lugar.
+                Err(ColabError::Bootstrap { code, .. }) if code == VM_SEM_SSH && reused && allow_new => {
+                    self.log(format!("a sessão {} não aceita mais SSH (a VM foi encerrada ou trocada); pedindo outra", cfg.session));
+                    let (code, out, err) = self.colab(&["stop", "-s", &cfg.session], Duration::from_secs(90)).await?;
+                    if code != Some(0) {
+                        self.log(format!("colab stop falhou: {}", tail(&format!("{err}\n{out}"), 2)));
+                    }
+                    gpu = self.allocate(&cfg, cpu).await?;
+                    reused = false;
+                }
+                other => break other?,
+            }
+        };
 
         self.set_phase(ColabPhase::Tunneling).await;
         let base_url = self.start_tunnel(&cfg).await?;
 
         self.set_phase(ColabPhase::Ready { gpu: gpu.as_flag().into(), model, base_url: base_url.clone() }).await;
         Ok(base_url)
+    }
+
+    /// Modelos e contexto do `ollama serve` para o hardware da VM. Um
+    /// profiles.json de antes da VM de CPU não tem o modelo dela.
+    fn models_for(cfg: &ColabConfig, gpu: ColabGpu) -> Result<(String, u32), ColabError> {
+        let models = cfg
+            .models
+            .get(&gpu)
+            .cloned()
+            .or_else(|| gpu.is_cpu().then(|| CPU_MODELS.to_string()))
+            .ok_or_else(|| ColabError::Bootstrap { code: "SEM_MODELO".into(), detail: format!("nenhum modelo configurado para {}", gpu.as_flag()) })?;
+        Ok((models, if gpu.is_cpu() { cfg.cpu_context } else { cfg.context }))
     }
 
     /// `colab new -s <sessão> --gpu <G>`, caindo para a GPU reserva se negada.
@@ -1018,7 +1047,7 @@ impl ColabPower {
         let stderr = child.stderr.take().expect("stderr piped");
 
         let err_buf = Arc::new(Mutex::new(String::new()));
-        {
+        let err_done = {
             let err_buf = err_buf.clone();
             let events = self.events.clone();
             tokio::spawn(async move {
@@ -1034,8 +1063,8 @@ impl ColabPower {
                     b.push_str(&l);
                     b.push('\n');
                 }
-            });
-        }
+            })
+        };
 
         let mut out_text = String::new();
         let mut ready: Option<String> = None;
@@ -1067,13 +1096,18 @@ impl ColabPower {
         if let (Some(model), true) = (&ready, status.success()) {
             return Ok(model.clone());
         }
+        // O motivo da falha costuma estar no stderr ([colab] ...): espera ele
+        // acabar de ser lido, sem travar se um filho do ssh o deixou aberto.
+        let _ = tokio::time::timeout(Duration::from_secs(5), err_done).await;
         let err_text = err_buf.lock().await.clone();
         let all = format!("{out_text}\n{err_text}");
         if looks_like_login_prompt(&all) {
             return Err(ColabError::NeedsLogin);
         }
         Err(ColabError::Bootstrap {
-            code: bootstrap_error_code(&all).unwrap_or_else(|| format!("EXIT_{}", status.code().unwrap_or(-1))),
+            code: bootstrap_error_code(&all)
+                .or_else(|| vm_lost_ssh(&all).then(|| VM_SEM_SSH.to_string()))
+                .unwrap_or_else(|| format!("EXIT_{}", status.code().unwrap_or(-1))),
             detail: tail(&all, 8),
         })
     }
@@ -1340,6 +1374,14 @@ mod tests {
         assert_eq!(u.rate_per_hour, 1.71);
         assert_eq!(u.active_assignments, 1);
         assert!((u.hours_left().unwrap() - 51.08).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_vm_without_ssh_is_recognised() {
+        // Linha real do colab 0.8.1 no S23 (14.12.2026, 08:49).
+        assert!(vm_lost_ssh("[colab] Endpoint not found (HTTP 404): this runtime does not expose the /colab/ssh endpoint. SSH is enabled at runtime creation"));
+        assert!(vm_lost_ssh("Authentication failed (HTTP 401): the runtime-proxy token is invalid. The session may have expired - try `colab new`."));
+        assert!(!vm_lost_ssh("Already-active SSH session (HTTP 429): another `colab ssh` is connected"));
     }
 
     #[test]
