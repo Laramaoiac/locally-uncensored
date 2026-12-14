@@ -56,6 +56,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * do CI ([RootfsDownload]), com o token do GitHub que o plugin tira do cofre.
  * Ficam em `filesDir/rootfs-download/<versão>/` até a instalação terminar:
  * uma queda de rede ou um [ACTION_CANCEL] não perde o que já veio.
+ *
+ * Com [ACTION_DOWNLOAD_ADDONS] vêm os complementos: o que o CI compilou por
+ * cima da bancada completa (os repositórios que ela trazia só como código).
+ * Eles só valem para a bancada de que foram feitos (`base_version`); o
+ * serviço apaga o que o pacote lista em `removed` e extrai o resto por cima
+ * do rootfs em uso, sem troca. `rootfs.addons` guarda a versão aplicada.
  */
 class RootfsService : Service() {
 
@@ -75,6 +81,8 @@ class RootfsService : Service() {
     const val ACTION_IMPORT_FULL = "trecompi.rootfs.IMPORT_FULL"
     /** Do plugin (rootfsDownloadFull), com o token em [EXTRA_TOKEN]. */
     const val ACTION_DOWNLOAD_FULL = "trecompi.rootfs.DOWNLOAD_FULL"
+    /** Do plugin (rootfsDownloadAddons): os complementos por cima da bancada instalada. */
+    const val ACTION_DOWNLOAD_ADDONS = "trecompi.rootfs.DOWNLOAD_ADDONS"
     /** Do plugin (rootfsCancel): para o download ou a extração da bancada completa. */
     const val ACTION_CANCEL = "trecompi.rootfs.CANCEL"
     const val EXTRA_TOKEN = "token"
@@ -89,6 +97,8 @@ class RootfsService : Service() {
     fun failedFile(ctx: Context) = File(ctx.filesDir, "rootfs.failed")
     /** As partes baixadas do GitHub, numa pasta por versão. */
     fun downloadDir(ctx: Context) = File(ctx.filesDir, "rootfs-download")
+    /** As partes dos complementos, numa pasta por versão. */
+    fun addonsDownloadDir(ctx: Context) = File(ctx.filesDir, "rootfs-addons-download")
 
     /** Os blocos do APK, em ordem numérica de sufixo (.00, .01 … .99, .100). */
     fun chunkNames(ctx: Context): List<String> =
@@ -143,15 +153,20 @@ class RootfsService : Service() {
     private fun closeStaleImport(ctx: Context) {
       val json = importInProgress(ctx) ?: return
       val l = layout(ctx)
-      val installed = l.isFull() && RootfsImport.readTrim(l.version) == json.optString("version")
+      val via = json.optString("via")
+      val installed = if (via == "addons") {
+        RootfsImport.readTrim(l.addons) == json.optString("version") && !l.addonsPending.exists()
+      } else {
+        l.isFull() && RootfsImport.readTrim(l.version) == json.optString("version")
+      }
       json.put("state", if (installed) "done" else "error")
       if (!installed) {
         json.put(
           "error",
-          if (json.optString("via") == "download") {
-            "o download foi interrompido (o app foi fechado no meio): toque em baixar de novo para continuar de onde parou"
-          } else {
-            "a importação foi interrompida (o app foi fechado no meio): escolha as partes de novo"
+          when (via) {
+            "download" -> "o download foi interrompido (o app foi fechado no meio): toque em baixar de novo para continuar de onde parou"
+            "addons" -> "os complementos foram interrompidos (o app foi fechado no meio): toque em Baixar complementos de novo para terminar"
+            else -> "a importação foi interrompida (o app foi fechado no meio): escolha as partes de novo"
           },
         )
       }
@@ -223,10 +238,12 @@ class RootfsService : Service() {
     }
     val import = intent?.action == ACTION_IMPORT_FULL
     val download = intent?.action == ACTION_DOWNLOAD_FULL
+    val addons = intent?.action == ACTION_DOWNLOAD_ADDONS
     // Ocupado, o aviso segue com o texto do trabalho em andamento.
     val text = when {
       running.get() -> progressLabel
       download -> "Baixando a bancada completa…"
+      addons -> "Baixando os complementos da bancada…"
       import -> "Importando a bancada completa…"
       else -> "Preparando o Linux embarcado…"
     }
@@ -239,19 +256,20 @@ class RootfsService : Service() {
     if (running.compareAndSet(false, true)) {
       cancelRequested.set(false)
       val uris = if (import) clipUris(intent) else emptyList()
-      val token = if (download) intent?.getStringExtra(EXTRA_TOKEN).orEmpty() else ""
+      val token = if (download || addons) intent?.getStringExtra(EXTRA_TOKEN).orEmpty() else ""
       val repo = intent?.getStringExtra(EXTRA_REPO)?.takeIf { it.isNotBlank() } ?: RootfsDownload.DEFAULT_REPO
       Thread({
         // Um download de gigabytes numa rede lenta passa fácil das 3 h.
-        withWakeLock(if (download) 12L else 3L) {
+        withWakeLock(if (download || addons) 12L else 3L) {
           when {
             download -> runDownload(token, repo)
+            addons -> runAddons(token, repo)
             import -> runImport(uris)
             else -> runExtraction()
           }
         }
       }, "trecompi-rootfs").start()
-    } else if (import || download) {
+    } else if (import || download || addons) {
       if (import) clipUris(intent).forEach(::releaseUri)
       if (progressKind == "import") {
         // A tela já acompanha a importação que está rodando: nada a responder.
@@ -345,7 +363,11 @@ class RootfsService : Service() {
 
     // Resto de uma extração anterior (ou de outra versão): apaga tudo antes.
     versionFile(this).delete()
-    layout(this).full.delete()
+    layout(this).run {
+      full.delete()
+      addons.delete()
+      addonsPending.delete()
+    }
     if (root.exists()) RootfsImport.deleteTree(root)
     check(root.mkdirs()) { "não foi possível criar ${root.path}" }
 
@@ -365,6 +387,26 @@ class RootfsService : Service() {
    * `root` tem `usr/bin/env`, `/tmp` 0777 e o ponto de montagem de /workspace.
    */
   private fun unpack(counted: InputStream, root: File) {
+    unpackEntries(counted, root)
+    unwrapSingleTopDir(root)
+    if (!hasEnv(root)) {
+      throw IOException("o arquivo do rootfs não tem usr/bin/env: não é um Debian (ou está dentro de mais de uma pasta)")
+    }
+
+    File(root, "tmp").apply { mkdirs(); chmod(this, 0x1FF) } // 0777
+    // /workspace é montado de filesDir/workspace (fora do rootfs): sobrevive
+    // a uma nova extração. Dentro do rootfs fica só o ponto de montagem.
+    File(root, "workspace").mkdirs()
+    File(filesDir, "workspace/.logs").mkdirs()
+  }
+
+  /**
+   * As entradas de `tar | zstd` em `root`, que pode já ter conteúdo (os
+   * complementos): o que está no caminho de uma entrada sai antes. Um arquivo
+   * nunca é reescrito no lugar, porque pode ser um link (o conteúdo iria para
+   * o destino dele), um hardlink de outro ou somente leitura.
+   */
+  private fun unpackEntries(counted: InputStream, root: File) {
     val dirModes = ArrayList<Pair<File, Int>>()
     ZstdInputStream(BufferedInputStream(counted, 1 shl 20)).use { zstd ->
       TarArchiveInputStream(zstd).use { tar ->
@@ -374,22 +416,25 @@ class RootfsService : Service() {
           val target = safeTarget(root, entry.name) ?: continue
           when {
             entry.isDirectory -> {
+              if (!RootfsImport.isRealDir(target)) clear(target)
               target.mkdirs()
               dirModes.add(target to (entry.mode and 0x0FFF))
             }
             entry.isSymbolicLink -> {
               target.parentFile?.mkdirs()
-              target.delete()
+              clear(target)
               Os.symlink(entry.linkName, target.path)
             }
             entry.isLink -> {
               target.parentFile?.mkdirs()
               val source = safeTarget(root, entry.linkName)
                 ?: throw IOException("hardlink para fora do rootfs: ${entry.linkName}")
+              clear(target)
               hardLinkOrCopy(source, target)
             }
             entry.isFile -> {
               target.parentFile?.mkdirs()
+              clear(target)
               FileOutputStream(target).use { out ->
                 while (true) {
                   val n = tar.read(buffer)
@@ -408,17 +453,11 @@ class RootfsService : Service() {
     // Modos de diretório só no fim: um diretório sem escrita (0555) aplicado
     // antes impediria criar os arquivos dentro dele.
     for ((dir, mode) in dirModes.asReversed()) chmod(dir, mode or 0x1C0) // garante rwx do dono
+  }
 
-    unwrapSingleTopDir(root)
-    if (!hasEnv(root)) {
-      throw IOException("o arquivo do rootfs não tem usr/bin/env: não é um Debian (ou está dentro de mais de uma pasta)")
-    }
-
-    File(root, "tmp").apply { mkdirs(); chmod(this, 0x1FF) } // 0777
-    // /workspace é montado de filesDir/workspace (fora do rootfs): sobrevive
-    // a uma nova extração. Dentro do rootfs fica só o ponto de montagem.
-    File(root, "workspace").mkdirs()
-    File(filesDir, "workspace/.logs").mkdirs()
+  /** Tira do caminho o que houver lá (arquivo, link ou pasta), sem seguir links. */
+  private fun clear(target: File) {
+    if (RootfsImport.exists(target)) RootfsImport.deleteTree(target)
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -507,7 +546,7 @@ class RootfsService : Service() {
     val cancelled = generateSequence(t) { it.cause }.any { it is RootfsDownload.Cancelled }
     if (!cancelled) Log.e(TAG, title, t)
     val message = when {
-      cancelled -> if (progressVia == "download") {
+      cancelled -> if (progressVia == "download" || progressVia == "addons") {
         "cancelado. O que já foi baixado fica guardado: tocar em baixar de novo continua de onde parou."
       } else {
         "cancelado"
@@ -622,6 +661,104 @@ class RootfsService : Service() {
     val version = install(l, manifest) { i -> BufferedInputStream(FileInputStream(files[i]), 1 shl 20) }
     RootfsImport.deleteTree(root)
     return version
+  }
+
+  // ── Complementos da bancada ────────────────────────────────────────────
+
+  private fun runAddons(token: String, repo: String) {
+    val l = layout(this)
+    progressKind = "import"
+    progressVia = "addons"
+    progressVersion = null
+    progressLabel = "Procurando os complementos no GitHub…"
+    progressState = "finding"
+    writeProgress("finding", 0, 0, null)
+    try {
+      if (token.isBlank()) throw RootfsImport.ImportError("falta o token do GitHub: guarde um em Token do GitHub")
+      settleLeftovers()
+      val version = addons(l, token, repo)
+      writeProgress("done", 1, 1, null)
+      notifications.notify(NOTIFICATION_ID + 1, build("Complementos $version instalados na bancada.", 100, false))
+    } catch (t: Throwable) {
+      failImport(l, t, "Falha ao instalar os complementos")
+    } finally {
+      cancelRequested.set(false)
+      running.set(false)
+      stopForegroundCompat()
+      stopSelf()
+    }
+  }
+
+  /**
+   * Acha a release dos complementos, confere que é da bancada instalada,
+   * baixa, apaga o que eles mandam apagar e extrai por cima. Devolve a versão.
+   */
+  private fun addons(l: RootfsImport.Layout, token: String, repo: String): String {
+    val installed = RootfsImport.readTrim(l.full)
+    if (!l.isFull() || installed == null) {
+      throw RootfsImport.ImportError("os complementos vão por cima da bancada completa: instale antes a bancada completa")
+    }
+    val gh = RootfsDownload(token, repo, cancelled = { cancelRequested.get() })
+    val release = gh.find(RootfsDownload.ADDONS_SUFFIX)
+    val addons = gh.addons(release)
+    val manifest = addons.manifest
+    progressVersion = manifest.version
+    if (addons.baseVersion != installed) {
+      throw RootfsImport.ImportError(
+        "os complementos mais novos (${release.tag}) são da bancada ${addons.baseVersion} e a instalada é a $installed: " +
+          "toque em Atualizar bancada completa antes, ou rode o workflow dos complementos para esta bancada"
+      )
+    }
+    val root = addonsDownloadDir(this)
+    if (RootfsImport.readTrim(l.addons) == manifest.version && !l.addonsPending.exists()) {
+      RootfsImport.deleteTree(root)
+      return manifest.version
+    }
+    val dir = File(root, manifest.version)
+    root.listFiles()?.filter { it.name != dir.name }?.forEach { RootfsImport.deleteTree(it) }
+    check(dir.isDirectory || dir.mkdirs()) { "não foi possível criar ${dir.path}" }
+    val files = manifest.parts.indices.map { File(dir, "part-%03d".format(it)) }
+
+    val have = manifest.parts.indices.sumOf { minOf(files[it].length(), manifest.parts[it].bytes) }
+    val free = StatFs(filesDir.path).availableBytes
+    val need = (manifest.bytes - have) + RootfsImport.spaceNeeded(manifest)
+    if (free < need) {
+      throw RootfsImport.ImportError(
+        "falta espaço: baixar (${RootfsImport.mib(manifest.bytes)}) e instalar os complementos precisa de " +
+          "${RootfsImport.mib(need)} livres e há ${RootfsImport.mib(free)}"
+      )
+    }
+
+    progressLabel = "Baixando os complementos…"
+    progressState = "downloading"
+    lastPercent = -1
+    var base = 0L
+    for ((i, part) in manifest.parts.withIndex()) {
+      gh.part(release.assets.getValue(part.name), part, files[i]) { got -> reportProgress(base + got, manifest.bytes) }
+      base += part.bytes
+    }
+
+    // Daqui em diante o rootfs em uso muda: sem o fim, rootfs.addons.pending
+    // fica e a tela pede para aplicar de novo (apagar e extrair se repetem).
+    progressLabel = "Instalando os complementos…"
+    progressState = "applying"
+    lastPercent = -1
+    writeProgress("applying", 0, manifest.bytes, null)
+    l.addonsPending.writeText(manifest.version)
+    l.addons.delete()
+    val removed = RootfsImport.applyRemoved(l.root, addons.removed)
+    Log.i(TAG, "complementos ${manifest.version}: $removed caminhos apagados")
+    var next = 0
+    val sequence = SequenceInputStream(object : java.util.Enumeration<InputStream> {
+      override fun hasMoreElements() = next < files.size
+      override fun nextElement(): InputStream = BufferedInputStream(FileInputStream(files[next++]), 1 shl 20)
+    })
+    unpackEntries(CountingStream(sequence) { read -> reportProgress(read, manifest.bytes) }, l.root)
+    File(l.root, "tmp").apply { mkdirs(); chmod(this, 0x1FF) }
+    l.addons.writeText(manifest.version)
+    l.addonsPending.delete()
+    RootfsImport.deleteTree(root)
+    return manifest.version
   }
 
   /** O manifesto da bancada completa, ou `null` se o arquivo não é um. */
@@ -785,7 +922,8 @@ class RootfsService : Service() {
 
   /** Também é onde a bancada completa para quando a pessoa cancela. */
   private fun reportProgress(read: Long, total: Long) {
-    if (progressKind == "import" && cancelRequested.get()) throw RootfsDownload.Cancelled()
+    // Os complementos, depois de começar a aplicar, vão até o fim.
+    if (progressKind == "import" && progressState != "applying" && cancelRequested.get()) throw RootfsDownload.Cancelled()
     val percent = if (total > 0) ((read * 100) / total).toInt().coerceIn(0, 100) else 0
     val now = System.currentTimeMillis()
     if (percent != lastPercent) {

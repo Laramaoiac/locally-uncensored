@@ -238,6 +238,61 @@ class RootfsImportTest {
     assertTrue(File(outside, "fica").exists())
   }
 
+  @Test
+  fun anAddonsManifestNeedsSafePaths() {
+    fun json(removed: String) = """{"format":1,"kind":"trecompi-rootfs-addons","version":"fedcba9876543210",
+      "base_version":"0123456789abcdef","bytes":300,"uncompressed_bytes":1000,"removed":[$removed],
+      "parts":[{"name":"x.part-00","bytes":300,"sha256":"$shaA"}]}""".toByteArray()
+    val a = RootfsImport.parseAddons(json("\"opt/a\", \"usr/lib/b c\""))!!
+    assertEquals(listOf("opt/a", "usr/lib/b c"), a.removed)
+    assertEquals("0123456789abcdef", a.baseVersion)
+    for (bad in listOf("\"/etc/passwd\"", "\"opt/../../x\"", "\"\"", "\"opt//x\"", "\"./opt\"")) {
+      assertThrows(bad, RootfsImport.ImportError::class.java) { RootfsImport.parseAddons(json(bad)) }
+    }
+    // Um manifesto da bancada não é dos complementos, e vice-versa.
+    assertNull(RootfsImport.parseManifest(json("")))
+    assertNull(RootfsImport.parseAddons("""{"format":1,"kind":"trecompi-rootfs-full","parts":[]}""".toByteArray()))
+  }
+
+  @Test
+  fun removedPathsGoWithoutFollowingLinks() {
+    val root = tmp.newFolder("rootfs")
+    val outside = tmp.newFolder("fora")
+    write(outside, "run/x", "fica")
+    write(root, "opt/velho/a", "a")
+    write(root, "opt/arquivo", "b")
+    write(root, "usr/bin/fica", "c")
+    Files.createSymbolicLink(File(root, "var").toPath(), outside.toPath())
+    Files.createSymbolicLink(File(root, "opt/link").toPath(), outside.toPath())
+
+    val n = RootfsImport.applyRemoved(root, listOf("opt/velho", "opt/arquivo", "var/run/x", "opt/link", "nao/existe"))
+
+    assertEquals(3, n)
+    assertFalse(File(root, "opt/velho").exists())
+    assertFalse(File(root, "opt/arquivo").exists())
+    assertFalse(Files.exists(File(root, "opt/link").toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+    assertTrue(File(outside, "run/x").exists())
+    assertTrue(File(root, "usr/bin/fica").exists())
+    assertThrows(RootfsImport.ImportError::class.java) { RootfsImport.applyRemoved(root, listOf("../fora")) }
+  }
+
+  @Test
+  fun aNewFullBenchDropsTheAddonsOfTheOldOne() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    debian(l.root)
+    l.version.writeText("9ae7c7f7ed3de732")
+    l.full.writeText("9ae7c7f7ed3de732")
+    l.addons.writeText("fedcba9876543210")
+    debian(l.fresh)
+    l.pending.writeText("0123456789abcdef")
+
+    RootfsImport.settle(l)
+
+    assertTrue(l.isFull())
+    assertEquals("0123456789abcdef", RootfsImport.readTrim(l.full))
+    assertFalse(l.addons.exists())
+  }
+
   private fun debian(root: File) = write(root, "usr/bin/env", "#!")
 
   private fun write(dir: File, rel: String, text: String) {

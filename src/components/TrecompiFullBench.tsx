@@ -13,12 +13,18 @@
  * /opt/workbench. /workspace fica fora do rootfs e não muda. "Já baixei as
  * partes" faz o mesmo com arquivos que ela baixou por conta própria.
  *
+ * Com a bancada completa instalada aparece "Baixar complementos": os
+ * repositórios que ela trazia só como código (Anaconda, blutter, GhidraMCP,
+ * CTFAK 2.0, nuclearrt, Source Explorer, gdsdecomp, Ruffle, FEX), compilados
+ * para ARM64 no CI. Vêm de uma release `rootfs-addons-arm64`, só com o que
+ * muda, e são aplicados por cima da bancada, sem trocar o rootfs.
+ *
  * O andamento vem de `rootfs_status`, lido a cada 2 s enquanto roda. Continua
  * com o app fechado (serviço em primeiro plano).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri } from '../api/in-tauri'
-import { rootfsCancel, rootfsDownloadFull, rootfsImportFull } from '../lib/lu-native'
+import { rootfsCancel, rootfsDownloadAddons, rootfsDownloadFull, rootfsImportFull } from '../lib/lu-native'
 import { useGithubToken } from '../lib/trecompi/github-token'
 import {
   importCancellable,
@@ -47,6 +53,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
   const canDownload = typeof rootfsDownloadFull === 'function'
   const canPick = typeof rootfsImportFull === 'function'
+  const canAddons = typeof rootfsDownloadAddons === 'function'
   const available = canDownload || canPick
   const [status, setStatus] = useState<RootfsStatus | null>(null)
   const [watching, setWatching] = useState(false)
@@ -99,6 +106,23 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
     if (!changed.current && Date.now() - since.current < UNCHANGED_MS) return
     setWatching(false)
     const downloaded = progress.via === 'download'
+    if (progress.via === 'addons') {
+      const version = progress.version ? ` ${progress.version}` : ''
+      if (progress.state === 'done') {
+        noticeRef.current(
+          `Complementos${version} instalados na bancada. O que cada um compilou está em /opt/workbench/COMPLEMENTOS.txt.`,
+        )
+      } else if (progress.state === 'cancelled') {
+        noticeRef.current(
+          'Download dos complementos parado. O que já veio fica guardado: "Baixar complementos" continua de onde parou.',
+        )
+      } else {
+        const text = `Complementos: ${progress.error || 'a instalação falhou'}`
+        setFailure(text)
+        noticeRef.current(text, 'error')
+      }
+      return
+    }
     if (progress.state === 'done') {
       const version = progress.version ? ` ${progress.version}` : ''
       noticeRef.current(
@@ -148,6 +172,28 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
     }
   }
 
+  const downloadAddons = async () => {
+    if (!rootfsDownloadAddons) return
+    setFailure('')
+    if (!hasToken) {
+      setTokenOpen(true)
+      onNotice('Os complementos ficam numa release privada: guarde antes um token do GitHub com leitura do bancada-workbench-apk.')
+      return
+    }
+    setStarting(true)
+    try {
+      await rootfsDownloadAddons()
+      follow()
+      onNotice(
+        'Baixando os complementos da bancada. Pode sair do app: o download continua com o aviso na barra do Android; só a instalação, no fim, precisa terminar sem o app ser fechado.',
+      )
+    } catch (e) {
+      setFailure(`Complementos: ${String(e)}`)
+    } finally {
+      setStarting(false)
+    }
+  }
+
   const pick = async () => {
     if (!rootfsImportFull) return
     setStarting(true)
@@ -178,6 +224,7 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
   const notReady = status !== null && !status.ready
   const busy = watching || starting
   const downloading = progress?.via === 'download'
+  const addonsRunning = watching && progress?.via === 'addons'
   return (
     <>
       <div className="m-tcb-row">
@@ -199,7 +246,7 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
             }
             data-testid="m-trecompi-full-download"
           >
-            {watching
+            {watching && !addonsRunning
               ? downloading
                 ? 'Baixando bancada…'
                 : 'Importando bancada…'
@@ -224,9 +271,27 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
             {canDownload ? 'Já baixei as partes' : status?.full ? 'Atualizar bancada completa' : 'Bancada completa'}
           </button>
         ) : null}
+        {canAddons && (status?.full || addonsRunning) ? (
+          <button
+            type="button"
+            className="m-tcb-bench"
+            onClick={() => void downloadAddons()}
+            disabled={busy || notReady}
+            title="Baixa da release mais nova do bancada-workbench-apk os repositórios que a bancada só trazia como código, já compilados para ARM64, e instala por cima da bancada"
+            data-testid="m-trecompi-addons-download"
+          >
+            {addonsRunning
+              ? progress?.state === 'applying'
+                ? 'Instalando complementos…'
+                : 'Baixando complementos…'
+              : status?.addons
+                ? 'Atualizar complementos'
+                : 'Baixar complementos'}
+          </button>
+        ) : null}
         {watching && importCancellable(progress) && rootfsCancel ? (
           <button type="button" onClick={() => void cancel()} data-testid="m-trecompi-full-cancel">
-            {downloading ? 'Parar download' : 'Cancelar'}
+            {downloading || addonsRunning ? 'Parar download' : 'Cancelar'}
           </button>
         ) : null}
         {canDownload && !hasToken && !watching ? (

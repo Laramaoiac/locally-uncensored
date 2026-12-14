@@ -1414,6 +1414,22 @@ export const rootfsDownloadFull: (() => Promise<void>) | undefined = onAndroid()
   : undefined
 
 /**
+ * Trecompi Studio: the add-ons of the full bench (the repositories it only
+ * carried as source, built for ARM64 by CI) from the newest
+ * `rootfs-addons-arm64` release. The RootfsService checks they were built on
+ * the installed bench, downloads them with the token from the vault and
+ * applies them over it. `rootfs_status` follows it
+ * (`progress.via === 'addons'`). Rejects without a token.
+ *
+ * Exists on Android only and is `undefined` everywhere else.
+ */
+export const rootfsDownloadAddons: (() => Promise<void>) | undefined = onAndroid()
+  ? async () => {
+      await call('rootfs_download_addons')
+    }
+  : undefined
+
+/**
  * Trecompi Studio: stops the download or the extraction of the full bench.
  * What was downloaded stays for the next try. Android only.
  */

@@ -17,6 +17,7 @@ vi.mock('../../lib/lu-native', () => ({
   remoteWatch: async () => true,
   rootfsImportFull: undefined,
   rootfsDownloadFull: undefined,
+  rootfsDownloadAddons: undefined,
   rootfsCancel: undefined,
 }))
 vi.mock('@tauri-apps/api/event', () => ({

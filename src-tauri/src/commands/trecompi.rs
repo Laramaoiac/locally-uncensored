@@ -481,9 +481,11 @@ pub async fn rootfs_status(state: State<'_, Trecompi>) -> Result<Value, String> 
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let version = exec.extracted_version();
+    let full = is_full(&state.files_dir, version.as_deref());
     Ok(json!({
         "ready": exec.ready(),
-        "full": is_full(&state.files_dir, version.as_deref()),
+        "full": full,
+        "addons": if full { addons_version(&state.files_dir) } else { None },
         "version": version,
         "prootPresent": exec.proot.is_file(),
         "progress": progress,
@@ -495,6 +497,17 @@ pub async fn rootfs_status(state: State<'_, Trecompi>) -> Result<Value, String> 
 fn is_full(files_dir: &std::path::Path, version: Option<&str>) -> bool {
     let full = std::fs::read_to_string(files_dir.join("rootfs.full")).unwrap_or_default();
     matches!(version, Some(v) if !v.is_empty() && full.trim() == v)
+}
+
+/// Versão dos complementos aplicados (`rootfs.addons`), se a aplicação
+/// terminou (sem `rootfs.addons.pending`).
+fn addons_version(files_dir: &std::path::Path) -> Option<String> {
+    if files_dir.join("rootfs.addons.pending").exists() {
+        return None;
+    }
+    let v = std::fs::read_to_string(files_dir.join("rootfs.addons")).ok()?;
+    let v = v.trim();
+    (!v.is_empty()).then(|| v.to_string())
 }
 
 #[tauri::command]
@@ -627,6 +640,18 @@ mod tests {
         assert!(!is_full(&dir, None));
         std::fs::write(dir.join("rootfs.full"), "").unwrap();
         assert!(!is_full(&dir, Some("")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn addons_only_once_applied() {
+        let dir = std::env::temp_dir().join(format!("trecompi-addons-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(addons_version(&dir), None);
+        std::fs::write(dir.join("rootfs.addons"), "fedcba9876543210\n").unwrap();
+        assert_eq!(addons_version(&dir).as_deref(), Some("fedcba9876543210"));
+        std::fs::write(dir.join("rootfs.addons.pending"), "fedcba9876543210\n").unwrap();
+        assert_eq!(addons_version(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

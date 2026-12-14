@@ -23,6 +23,8 @@ import java.security.MessageDigest
  */
 object RootfsImport {
   const val KIND = "trecompi-rootfs-full"
+  /** Os complementos: o que o CI compilou por cima de uma bancada completa. */
+  const val KIND_ADDONS = "trecompi-rootfs-addons"
   /** Um manifesto tem poucos KB; acima disto o arquivo nem é lido como JSON. */
   const val MANIFEST_MAX = 1L shl 20
 
@@ -33,6 +35,19 @@ object RootfsImport {
     val bytes: Long,
     val uncompressedBytes: Long,
     val parts: List<Part>,
+  )
+
+  /**
+   * Os complementos (`build-rootfs-addons-arm64.sh`): um tar só com o que
+   * mudou em relação à bancada `baseVersion`, extraído por cima dela depois
+   * de apagar `removed` (caminhos relativos ao rootfs).
+   */
+  class Addons(
+    val manifest: Manifest,
+    val baseVersion: String,
+    val removed: List<String>,
+    val compiled: List<String>,
+    val failed: List<String>,
   )
 
   /** Um arquivo escolhido: `handle` é o que o chamador usa para abri-lo (a Uri). */
@@ -85,6 +100,28 @@ object RootfsImport {
       return null
     }
     if (json.optString("kind") != KIND) return null
+    return manifestOf(json)
+  }
+
+  /** Os complementos em `bytes`, ou `null` se aquilo não é o manifesto deles. */
+  fun parseAddons(bytes: ByteArray): Addons? {
+    if (bytes.size > MANIFEST_MAX) return null
+    val json = try {
+      JSONObject(String(bytes, Charsets.UTF_8))
+    } catch (_: JSONException) {
+      return null
+    }
+    if (json.optString("kind") != KIND_ADDONS) return null
+    fun strings(key: String): List<String> {
+      val a = json.optJSONArray(key) ?: return emptyList()
+      return (0 until a.length()).map { a.optString(it) }
+    }
+    val removed = strings("removed")
+    for (r in removed) if (relativeParts(r) == null) throw ImportError("manifesto dos complementos com um caminho inválido: $r")
+    return Addons(manifestOf(json), json.optString("base_version"), removed, strings("compiled"), strings("failed"))
+  }
+
+  private fun manifestOf(json: JSONObject): Manifest {
     val format = json.optInt("format", 0)
     if (format != 1) throw ImportError("manifesto de formato $format, que esta versão do app não conhece: atualize o app")
     val parts = json.optJSONArray("parts") ?: throw ImportError("manifesto sem a lista de partes")
@@ -97,6 +134,45 @@ object RootfsImport {
         Part(o.optString("name"), o.optLong("bytes", -1), o.optString("sha256"))
       },
     )
+  }
+
+  /**
+   * Os componentes de um caminho relativo ao rootfs, ou `null` se ele é
+   * absoluto, vazio ou tem `..`/`.`.
+   */
+  fun relativeParts(rel: String): List<String>? {
+    if (rel.isEmpty() || rel.startsWith("/") || rel.contains('\u0000')) return null
+    val parts = rel.split('/')
+    if (parts.any { it.isEmpty() || it == "." || it == ".." }) return null
+    return parts
+  }
+
+  /**
+   * Apaga de `root` os caminhos de `removed`. Não segue links em nenhum
+   * componente: um caminho que passa por um link (o Debian tem links
+   * absolutos, como /var/run -> /run) fica de fora, porque no Android ele
+   * apontaria para fora do rootfs. Devolve quantos foram apagados.
+   */
+  fun applyRemoved(root: File, removed: List<String>): Int {
+    var count = 0
+    for (rel in removed) {
+      val parts = relativeParts(rel) ?: throw ImportError("caminho inválido na lista do que apagar: $rel")
+      var dir = root
+      var throughLink = false
+      for (name in parts.dropLast(1)) {
+        dir = File(dir, name)
+        if (!isRealDir(dir)) {
+          throughLink = true
+          break
+        }
+      }
+      if (throughLink) continue
+      val target = File(dir, parts.last())
+      if (!exists(target)) continue
+      deleteTree(target)
+      count++
+    }
+    return count
   }
 
   /** Recusa um manifesto que não dá para conferir parte por parte. */
@@ -162,6 +238,10 @@ object RootfsImport {
     val full = File(dir, "rootfs.full")
     /** Versão de um `rootfs.new` já extraído inteiro: a troca está em andamento. */
     val pending = File(dir, "rootfs.import")
+    /** Versão dos complementos aplicados por cima da bancada completa instalada. */
+    val addons = File(dir, "rootfs.addons")
+    /** Versão dos complementos sendo aplicados: sem o fim, eles ficaram pela metade. */
+    val addonsPending = File(dir, "rootfs.addons.pending")
 
     fun olds(): List<File> = dir.listFiles()?.filter { it.name.startsWith("rootfs.old-") }?.sortedBy { it.name } ?: emptyList()
 
@@ -190,6 +270,9 @@ object RootfsImport {
       rename(l.fresh, l.root)
     }
     if (pending != null && !exists(l.fresh) && hasEnv(l.root)) {
+      // Bancada nova: os complementos eram da anterior.
+      l.addons.delete()
+      l.addonsPending.delete()
       l.full.writeText(pending)
       l.version.writeText(pending)
     }
@@ -233,7 +316,7 @@ object RootfsImport {
       null
     }
 
-  private fun exists(f: File): Boolean = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+  fun exists(f: File): Boolean = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
 
   private fun rename(from: File, to: File) {
     if (!from.renameTo(to)) throw IOException("não foi possível mover ${from.path} para ${to.path}")

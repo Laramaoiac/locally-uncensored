@@ -215,6 +215,56 @@ class RootfsDownloadTest {
     assertTrue(e.message!!, e.message!!.contains("não tem a parte x-full.tar.zst.part-01"))
   }
 
+  @Test
+  fun theAddonsReleaseIsFoundBesideTheFullOneAndReadWithItsBase() {
+    publish()
+    val full = (0 until releases.length()).map { releases.getJSONObject(it) }
+    val addons = JSONObject()
+      .put("format", 1)
+      .put("kind", RootfsImport.KIND_ADDONS)
+      .put("version", "fedcba9876543210")
+      .put("base_version", "0123456789abcdef")
+      .put("bytes", part1.size)
+      .put("uncompressed_bytes", 5_000_000)
+      .put("removed", JSONArray().put("opt/workbench/velho.txt"))
+      .put("compiled", JSONArray().put("ruffle").put("FEX"))
+      .put("failed", JSONArray().put("gdsdecomp"))
+      .put("parts", JSONArray().put(JSONObject().put("name", "x-addons.tar.zst.part-00").put("bytes", part1.size).put("sha256", sha(part1))))
+      .toString()
+      .toByteArray()
+    files[201] = addons
+    files[202] = part1
+    releases = JSONArray(full)
+      .put(
+        release(
+          "rootfs-addons-arm64-1",
+          "2026-12-14T09:00:00Z",
+          asset(201, "x-addons.manifest.json", addons.size.toLong()),
+          asset(202, "x-addons.tar.zst.part-00", part1.size.toLong()),
+        ),
+      )
+    val gh = download()
+    // A bancada completa continua achando a release dela, mesmo sendo mais velha.
+    assertEquals("rootfs-full-arm64-7", gh.find().tag)
+    val r = gh.find(RootfsDownload.ADDONS_SUFFIX)
+    assertEquals("rootfs-addons-arm64-1", r.tag)
+    val a = gh.addons(r)
+    assertEquals("0123456789abcdef", a.baseVersion)
+    assertEquals(listOf("opt/workbench/velho.txt"), a.removed)
+    assertEquals(listOf("ruffle", "FEX"), a.compiled)
+    assertEquals(listOf("gdsdecomp"), a.failed)
+    // O manifesto da bancada não passa por manifesto dos complementos, nem o contrário.
+    assertThrows(RootfsImport.ImportError::class.java) { gh.addons(gh.find()) }
+    assertThrows(RootfsImport.ImportError::class.java) { gh.manifest(r) }
+  }
+
+  @Test
+  fun withoutAnAddonsReleaseTheMessageNamesItsWorkflow() {
+    publish()
+    val e = assertThrows(RootfsImport.ImportError::class.java) { download().find(RootfsDownload.ADDONS_SUFFIX) }
+    assertTrue(e.message!!, e.message!!.contains("build-rootfs-addons-arm64"))
+  }
+
   // ── servidores ──────────────────────────────────────────────────────────
 
   private fun download() = RootfsDownload(token, repo, api, sleep = {})

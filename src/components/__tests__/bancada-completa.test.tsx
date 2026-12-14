@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { RootfsProgress, RootfsStatus } from '../../lib/trecompi/rootfs-full'
 
 const picker = vi.hoisted(() => ({ answer: null as { files: number } | null, calls: 0 }))
-const gh = vi.hoisted(() => ({ downloads: 0, cancels: 0, fail: '' }))
+const gh = vi.hoisted(() => ({ downloads: 0, addons: 0, cancels: 0, fail: '' }))
 
 vi.mock('../../api/in-tauri', () => ({ isTauri: () => true }))
 vi.mock('../../lib/lu-native', () => ({
@@ -21,6 +21,10 @@ vi.mock('../../lib/lu-native', () => ({
   rootfsDownloadFull: async () => {
     if (gh.fail) throw new Error(gh.fail)
     gh.downloads += 1
+  },
+  rootfsDownloadAddons: async () => {
+    if (gh.fail) throw new Error(gh.fail)
+    gh.addons += 1
   },
   rootfsCancel: async () => {
     gh.cancels += 1
@@ -78,6 +82,7 @@ beforeEach(() => {
   picker.answer = { files: 6 }
   picker.calls = 0
   gh.downloads = 0
+  gh.addons = 0
   gh.cancels = 0
   gh.fail = ''
   hasToken = true
@@ -301,5 +306,85 @@ describe('"Tipo uma zip para instalar": a bancada pronta direto do GitHub', () =
     await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-download')))
     expect(screen.getByTestId('m-trecompi-full-failure').textContent).toContain('O download não começou')
     expect(screen.queryByTestId('m-trecompi-full-line')).toBeNull()
+  })
+})
+
+describe('Complementos: os repositórios que a bancada só trazia como código', () => {
+  it('só aparecem com a bancada completa instalada', async () => {
+    await mount()
+    expect(screen.queryByTestId('m-trecompi-addons-download')).toBeNull()
+    cleanup()
+    status = { ...status, full: true }
+    await mount()
+    expect(screen.getByTestId('m-trecompi-addons-download').textContent).toBe('Baixar complementos')
+  })
+
+  it('baixa, instala por cima da bancada e passa a oferecer a atualização', async () => {
+    status = { ...status, full: true }
+    const notices = await mount()
+    const button = screen.getByTestId('m-trecompi-addons-download') as HTMLButtonElement
+    await act(async () => fireEvent.click(button))
+    expect(gh.addons).toBe(1)
+    expect(gh.downloads).toBe(0)
+    expect(notices[0][0]).toContain('Baixando os complementos')
+
+    status.progress = progress({ via: 'addons', state: 'downloading', done: 1 * GIB, total: 4 * GIB })
+    await tick()
+    expect(button.textContent).toBe('Baixando complementos…')
+    expect(button.disabled).toBe(true)
+    expect((screen.getByTestId('m-trecompi-full-download') as HTMLButtonElement).textContent).toBe('Atualizar bancada completa')
+    expect(screen.getByTestId('m-trecompi-full-line').textContent).toBe('Baixando os complementos… 25% (1,0 GB de 4,0 GB)')
+    expect(screen.getByTestId('m-trecompi-full-cancel').textContent).toBe('Parar download')
+
+    // Aplicar por cima da bancada não para no meio.
+    status.progress = progress({ via: 'addons', state: 'applying', done: 1, total: 2 })
+    await tick()
+    expect(button.textContent).toBe('Instalando complementos…')
+    expect(screen.getByTestId('m-trecompi-full-line').textContent).toContain('Instalando os complementos na bancada… 50%')
+    expect(screen.queryByTestId('m-trecompi-full-cancel')).toBeNull()
+
+    status = { ...status, addons: 'fedcba9876543210', progress: progress({ via: 'addons', state: 'done', version: 'fedcba9876543210' }) }
+    await tick()
+    expect(notices.at(-1)?.[0]).toContain('Complementos fedcba9876543210 instalados na bancada.')
+    expect(button.textContent).toBe('Atualizar complementos')
+    expect(button.disabled).toBe(false)
+    expect(screen.queryByTestId('m-trecompi-full-line')).toBeNull()
+  })
+
+  it('sem token, pede um antes de baixar', async () => {
+    status = { ...status, full: true }
+    hasToken = false
+    const notices = await mount()
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-addons-download')))
+    expect(gh.addons).toBe(0)
+    expect(notices.at(-1)?.[0]).toContain('release privada')
+    expect(screen.getByTestId('m-trecompi-full-token')).toBeTruthy()
+  })
+
+  it('parado ou com erro, a bancada segue como estava', async () => {
+    status = { ...status, full: true }
+    const notices = await mount()
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-addons-download')))
+    status.progress = progress({ via: 'addons', state: 'downloading', done: 1, total: 10 })
+    await tick()
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-full-cancel')))
+    expect(gh.cancels).toBe(1)
+    status.progress = progress({ via: 'addons', state: 'cancelled', error: 'cancelado' })
+    await tick()
+    expect(notices.at(-1)?.[0]).toContain('Download dos complementos parado')
+    expect(screen.queryByTestId('m-trecompi-full-failure')).toBeNull()
+
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-addons-download')))
+    status.progress = progress({ via: 'addons', state: 'finding' })
+    await tick()
+    status.progress = progress({
+      via: 'addons',
+      state: 'error',
+      error: 'os complementos são para a bancada 1111111111111111; a instalada é 0123456789abcdef',
+    })
+    await tick()
+    expect(screen.getByTestId('m-trecompi-full-failure').textContent).toContain('Complementos: os complementos são para a bancada')
+    expect(notices.at(-1)?.[1]).toBe('error')
+    expect(screen.getByTestId('m-trecompi-addons-download').textContent).toBe('Baixar complementos')
   })
 })

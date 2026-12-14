@@ -599,6 +599,24 @@ pub(crate) async fn rootfs_download_full<R: Runtime>(app: AppHandle<R>) -> Resul
     }
 }
 
+/// Trecompi Studio (Android): os complementos da bancada completa (os
+/// repositórios que ela trazia só como código, compilados no CI). O
+/// RootfsService acha a release com o `…-addons.manifest.json`, confere que é
+/// da bancada instalada, baixa, apaga o que o pacote manda e extrai por cima.
+/// Responde `{ started: true }`; o andamento sai em `rootfs_status`.
+#[command]
+pub(crate) async fn rootfs_download_addons<R: Runtime>(app: AppHandle<R>) -> Result<Value> {
+    #[cfg(target_os = "android")]
+    {
+        app.lu_native().call("rootfsDownloadAddons", json!({})).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err(Error::new("Os complementos da bancada só se baixam no app Android."))
+    }
+}
+
 /// Trecompi Studio (Android): para o download ou a extração da bancada
 /// completa. O que já foi baixado fica para a próxima vez.
 #[command]

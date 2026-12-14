@@ -7,8 +7,11 @@
 export interface RootfsProgress {
   /** `extract`: o rootfs do APK no primeiro boot; `import`: a bancada completa. */
   kind?: 'extract' | 'import'
-  /** Na importação: `pick` (partes escolhidas pela pessoa) ou `download` (direto do GitHub). */
-  via?: 'pick' | 'download'
+  /**
+   * Na importação: `pick` (partes escolhidas pela pessoa), `download` (direto
+   * do GitHub) ou `addons` (os complementos, por cima da bancada instalada).
+   */
+  via?: 'pick' | 'download' | 'addons'
   state: string
   done: number
   total: number
@@ -20,13 +23,15 @@ export interface RootfsStatus {
   ready: boolean
   /** O rootfs extraído é a bancada completa. */
   full: boolean
+  /** Versão dos complementos aplicados por cima dela (só com `full`). */
+  addons?: string | null
   version: string | null
   prootPresent: boolean
   progress: RootfsProgress | null
 }
 
-const RUNNING: ReadonlyArray<string> = ['finding', 'downloading', 'verifying', 'extracting', 'merging', 'cleaning']
-/** Até a extração terminar dá para parar; a troca de rootfs, não. */
+const RUNNING: ReadonlyArray<string> = ['finding', 'downloading', 'verifying', 'extracting', 'applying', 'merging', 'cleaning']
+/** Até a extração terminar dá para parar; a troca de rootfs e a aplicação dos complementos, não. */
 const CANCELLABLE: ReadonlyArray<string> = ['finding', 'downloading', 'verifying', 'extracting']
 
 /** Uma importação em andamento, pelo arquivo de progresso. */
@@ -56,6 +61,7 @@ function percent(p: RootfsProgress): string {
 
 /** A linha da barra durante a importação. */
 export function importText(p: RootfsProgress): string {
+  if (p.via === 'addons') return addonsText(p)
   switch (p.state) {
     case 'finding':
       return 'Procurando a bancada completa nas releases do GitHub…'
@@ -75,5 +81,21 @@ export function importText(p: RootfsProgress): string {
       return 'Apagando o Linux anterior…'
     default:
       return 'Importando a bancada completa…'
+  }
+}
+
+/** A linha da barra com os complementos. */
+function addonsText(p: RootfsProgress): string {
+  switch (p.state) {
+    case 'finding':
+      return 'Procurando os complementos nas releases do GitHub…'
+    case 'downloading':
+      return p.total > 0
+        ? `Baixando os complementos…${percent(p)} (${gb(p.done)} de ${gb(p.total)})`
+        : 'Baixando os complementos…'
+    case 'applying':
+      return `Instalando os complementos na bancada…${percent(p)} (não feche o app até o fim)`
+    default:
+      return 'Instalando os complementos…'
   }
 }

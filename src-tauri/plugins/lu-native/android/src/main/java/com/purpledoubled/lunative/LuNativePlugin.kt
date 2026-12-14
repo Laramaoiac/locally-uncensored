@@ -1270,7 +1270,13 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
    * que não é exportado: nem a WebView nem outro app o veem.
    */
   @Command
-  fun rootfsDownloadFull(invoke: Invoke) {
+  fun rootfsDownloadFull(invoke: Invoke) = startRootfsDownload(invoke, ROOTFS_DOWNLOAD_ACTION)
+
+  /** Os complementos da bancada (release `rootfs-addons-arm64`), por cima da bancada instalada. */
+  @Command
+  fun rootfsDownloadAddons(invoke: Invoke) = startRootfsDownload(invoke, ROOTFS_ADDONS_ACTION)
+
+  private fun startRootfsDownload(invoke: Invoke, action: String) {
     worker.execute {
       try {
         val token = secrets.get(GITHUB_TOKEN_ACCOUNT)?.trim()
@@ -1279,7 +1285,7 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
           return@execute
         }
         val component = rootfsService() ?: throw IllegalStateException("este app não tem o serviço do Linux embarcado")
-        val service = Intent(ROOTFS_DOWNLOAD_ACTION).setComponent(component).putExtra("token", token)
+        val service = Intent(action).setComponent(component).putExtra("token", token)
         if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(service) else activity.startService(service)
         val ret = JSObject()
         ret.put("started", true)
@@ -1502,6 +1508,7 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
     private const val ROOTFS_SERVICE_SUFFIX = ".RootfsService"
     private const val ROOTFS_IMPORT_ACTION = "trecompi.rootfs.IMPORT_FULL"
     private const val ROOTFS_DOWNLOAD_ACTION = "trecompi.rootfs.DOWNLOAD_FULL"
+    private const val ROOTFS_ADDONS_ACTION = "trecompi.rootfs.DOWNLOAD_ADDONS"
     private const val ROOTFS_CANCEL_ACTION = "trecompi.rootfs.CANCEL"
     /** A chave do token do GitHub do Trecompi no cofre (a mesma de trecompi_set_api_key). */
     private const val GITHUB_TOKEN_ACCOUNT = "trecompi.github"

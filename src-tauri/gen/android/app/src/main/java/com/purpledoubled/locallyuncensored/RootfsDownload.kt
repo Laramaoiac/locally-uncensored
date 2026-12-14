@@ -38,6 +38,8 @@ class RootfsDownload(
   companion object {
     const val DEFAULT_REPO = "Laramaoiac/bancada-workbench-apk"
     const val MANIFEST_SUFFIX = "-full.manifest.json"
+    /** O manifesto dos complementos (release `rootfs-addons-arm64-N`). */
+    const val ADDONS_SUFFIX = "-addons.manifest.json"
     /** Tentativas seguidas sem receber nada antes de desistir. */
     const val TRIES = 10
     private const val LIST_MAX = 16L shl 20
@@ -46,8 +48,11 @@ class RootfsDownload(
 
   private val apiUrl = URL(api)
 
-  /** A release mais nova com o manifesto da bancada completa e todos os arquivos já enviados. */
-  fun find(): Release {
+  /**
+   * A release mais nova com o manifesto (`suffix`: o da bancada completa ou o
+   * dos complementos) e todos os arquivos já enviados.
+   */
+  fun find(suffix: String = MANIFEST_SUFFIX): Release {
     val text = String(fetchSmall("$api/repos/$repo/releases?per_page=50", "application/vnd.github+json", LIST_MAX, "a lista de releases"), Charsets.UTF_8)
     val list = try {
       JSONArray(text)
@@ -61,20 +66,37 @@ class RootfsDownload(
       val all = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
         .filter { it.optString("state", "uploaded") == "uploaded" }
         .map { Asset(it.optLong("id"), it.optString("name"), it.optLong("size", -1)) }
-      val manifest = all.firstOrNull { it.name.endsWith(MANIFEST_SUFFIX) } ?: continue
+      val manifest = all.firstOrNull { it.name.endsWith(suffix) } ?: continue
       return Release(r.optString("tag_name"), manifest, all.associateBy { it.name })
     }
+    val (what, workflow) = if (suffix == ADDONS_SUFFIX) "os complementos prontos" to "build-rootfs-addons-arm64" else "a bancada completa pronta" to "build-rootfs-full-arm64"
     throw RootfsImport.ImportError(
-      "nenhuma release do $repo tem a bancada completa pronta (o …$MANIFEST_SUFFIX). " +
-        "Rode o workflow build-rootfs-full-arm64 e espere ele terminar com sucesso."
+      "nenhuma release do $repo tem $what (o …$suffix). Rode o workflow $workflow e espere ele terminar com sucesso."
     )
   }
 
   /** O manifesto da release, conferido, com cada parte presente nela e do tamanho certo. */
   fun manifest(r: Release): RootfsImport.Manifest {
-    val bytes = fetchSmall(assetUrl(r.manifest), "application/octet-stream", RootfsImport.MANIFEST_MAX, r.manifest.name)
-    val m = RootfsImport.parseManifest(bytes)
+    val m = RootfsImport.parseManifest(manifestBytes(r))
       ?: throw RootfsImport.ImportError("o ${r.manifest.name} da release ${r.tag} não é um manifesto da bancada completa")
+    return checked(r, m)
+  }
+
+  /** O manifesto dos complementos da release, conferido como o da bancada. */
+  fun addons(r: Release): RootfsImport.Addons {
+    val a = RootfsImport.parseAddons(manifestBytes(r))
+      ?: throw RootfsImport.ImportError("o ${r.manifest.name} da release ${r.tag} não é um manifesto dos complementos")
+    if (!Regex("[0-9a-f]{16}").matches(a.baseVersion)) {
+      throw RootfsImport.ImportError("o manifesto dos complementos da release ${r.tag} não diz de que bancada eles são")
+    }
+    checked(r, a.manifest)
+    return a
+  }
+
+  private fun manifestBytes(r: Release): ByteArray =
+    fetchSmall(assetUrl(r.manifest), "application/octet-stream", RootfsImport.MANIFEST_MAX, r.manifest.name)
+
+  private fun checked(r: Release, m: RootfsImport.Manifest): RootfsImport.Manifest {
     RootfsImport.validate(m)
     for (p in m.parts) {
       val a = r.assets[p.name] ?: throw RootfsImport.ImportError("a release ${r.tag} não tem a parte ${p.name}")

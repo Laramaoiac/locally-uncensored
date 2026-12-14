@@ -79,6 +79,8 @@ const COMMANDS: &[&str] = &[
     "rootfs_import_full",
     // … e direto da release do CI, com o token do GitHub do cofre
     "rootfs_download_full",
+    // … e os complementos (repositórios compilados) por cima dela
+    "rootfs_download_addons",
     "rootfs_cancel",
 ];
 
