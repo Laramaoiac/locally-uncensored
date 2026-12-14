@@ -57,31 +57,15 @@ APKTOOL_VERSION=${APKTOOL_VERSION:-2.9.3}
 UBER_VERSION=${UBER_VERSION:-1.3.0}
 
 # Repositórios públicos da bancada; os privados entram com --repo-dir.
-GITHUB_OWNER=Laramaoiac
 PUBLIC_REPOS=(PortBridge claude-skills GhidraMCP IPA-Decrypt ipadecrypt fairplay-decrypt FairPlayed
   unfair carutil ipa-metadata AnacondaDecompiler blutter hermes-dec)
 
-# Bancada completa: a lista do regen-repo-archives (antigravity-workbench-backup)
-# mais o claude-skills. bancada-workbench-apk e antigravity-workbench-backup
-# entram com --repo-dir (ou, no celular, vêm do Linux que já está lá).
-FULL_REPOS=(
-  Anaconda AnacondaDecompiler CTFAK CTFAK2.0 NebulaFD SourceExplorer
-  Cpp2IL Il2CppDumper AssetRipper gdsdecomp UndertaleModTool Dumper-7 ILSpy hermes-dec blutter
-  jadx Apktool AntiSplit-M asar
-  IPA-Decrypt ipadecrypt fairplay-decrypt FairPlayed unfair carutil ipa-metadata ipsw
-  ghidra GhidraMCP radare2 rea LIEF frida craft-anything
-  N64Recomp Vajra PortBridge
-  box64 FEX winlator darling touchHLE
-  nuclearrt ruffle renpy love-android
-  cargo-ndk xbuild SDL tauri capacitor cordova-android bubblewrap buildozer briefcase python-for-android
-  uber-apk-signer locally-uncensored claude-skills
-)
-# Privados: só com WORKBENCH_TOKEN; sem ele ficam de fora sem falhar.
-FULL_PRIVATE=(pbdump.cpp zorbie-engine-kt android-compose-template antigravity-workbench-backup)
-# Clonados com submódulos (o build do N64Recomp precisa; o love-android é modelo).
-SUBMODULE_REPOS=(N64Recomp love-android)
-# Branch que a bancada usa quando não é a padrão.
-declare -A REPO_BRANCH=([locally-uncensored]=trecompi-studio)
+# Bancada completa: FULL_REPOS, FULL_PRIVATE, clone_repo e private_clone vêm
+# do rootfs/repos.sh, que o app também usa no celular. bancada-workbench-apk e
+# antigravity-workbench-backup entram com --repo-dir (ou, no celular, vêm do
+# Linux que já está lá).
+# shellcheck source=rootfs/repos.sh
+. "$HERE/rootfs/repos.sh"
 
 # Symlinks quebrados conhecidos nos repositórios: caminho=novo-alvo ou caminho=remove.
 #   claude-skills renomeou research/dsh-deepread para research/deepread, que
@@ -379,7 +363,7 @@ host() {
   local work=$WORK cname=$CNAME
   mkdir -p "$work/repos" "$work/rootfs"
   cp "$0" "$work/build-rootfs-arm64.sh"
-  cp "$HERE/rootfs/env.sh" "$HERE/rootfs/doctor.sh" "$HERE/rootfs/full.sh" "$HERE/rootfs/doctor-full.sh" "$work/rootfs/"
+  cp "$HERE/rootfs/env.sh" "$HERE/rootfs/doctor.sh" "$HERE/rootfs/full.sh" "$HERE/rootfs/doctor-full.sh" "$HERE/rootfs/repos.sh" "$work/rootfs/"
   : >"$work/repos.txt"
   : >"$work/public-trees.txt"
   export GIT_TERMINAL_PROMPT=0
@@ -464,34 +448,6 @@ host() {
     echo "uncompressed bytes=$(zstd -dcq --long=26 "$tarzst" | wc -c)"
   } >>"$out/$NAME.manifest.txt"
   log "pronto: $tarzst ($(du -h "$tarzst" | cut -f1), janela $((window >> 20)) MiB, versão ${sha:0:16})"
-}
-
-clone_repo() { # nome destino
-  local r=$1 dst=$2 b=${REPO_BRANCH[$1]:-} try
-  local -a args=(-q --depth 1)
-  [[ " ${SUBMODULE_REPOS[*]} " == *" $r "* ]] && args+=(--recurse-submodules --shallow-submodules --jobs 4)
-  for try in 1 2 3; do
-    rm -rf "$dst"
-    if [[ -n $b ]] && git clone "${args[@]}" --branch "$b" "https://github.com/$GITHUB_OWNER/$r.git" "$dst"; then
-      return 0
-    fi
-    rm -rf "$dst"
-    git clone "${args[@]}" "https://github.com/$GITHUB_OWNER/$r.git" "$dst" && return 0
-    log "  tentativa $try de $r falhou"
-    sleep $((try * 15))
-  done
-  return 1
-}
-
-# Clone de repositório privado com o WORKBENCH_TOKEN só no ambiente do git:
-# nada vai para o .git/config do clone (que o finalize_rootfs.py também confere).
-private_clone() { # nome destino
-  local auth
-  auth=$(printf 'x-access-token:%s' "$WORKBENCH_TOKEN" | base64 -w0)
-  rm -rf "$2"
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-    GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-    git clone -q --depth 1 "https://github.com/$GITHUB_OWNER/$1.git" "$2" 2>/dev/null
 }
 
 # Bancada completa: o mesmo tar.zst, fatiado em partes que cabem como asset

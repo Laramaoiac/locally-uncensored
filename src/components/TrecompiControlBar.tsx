@@ -14,7 +14,8 @@
  *   `colab_finish_login`).
  * - Destino das ferramentas do agente: Linux Local (PRoot) ⇄ Nuvem (Colab)
  *   (`tools_set_target`). Com o Linux local, a bancada completa
- *   ([TrecompiFullBench]) se importa das partes baixadas.
+ *   ([TrecompiFullBench]) se importa das partes baixadas, e o que faltar
+ *   nela se baixa e instala no próprio celular ([TrecompiBenchLocal]).
  * - Keep-alive: `colab_keepalive_tunnel` a cada 45 min enquanto a GPU está
  *   ligada. O Rust já renova o túnel aos 50 min; isto cobre o caso de o app
  *   ter ficado em segundo plano e o supervisor ter sido parado pelo sistema.
@@ -27,6 +28,7 @@ import { isTauri } from '../api/in-tauri'
 import { onTrecompiNotice, type FailReason } from '../lib/trecompi/router-transport'
 import { selectTrecompiModel } from '../lib/trecompi/provider-setup'
 import { remoteWatch } from '../lib/lu-native'
+import { TrecompiBenchLocal } from './TrecompiBenchLocal'
 import { TrecompiFullBench } from './TrecompiFullBench'
 import './TrecompiControlBar.css'
 
@@ -586,6 +588,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
       </div>
 
       <TrecompiFullBench onNotice={onNotice} show={execTarget === 'local_proot'} />
+      <TrecompiBenchLocal onNotice={onNotice} show={execTarget === 'local_proot'} />
 
       {starting || shuttingDown ? <div className="m-tcb-line">{lastLog || phaseText(phase)}</div> : null}
       {bench === 'installing' && !starting && !shuttingDown ? (

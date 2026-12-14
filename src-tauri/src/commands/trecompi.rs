@@ -7,6 +7,8 @@
 //! Eventos para a página:
 //!   `trecompi://colab`  — `ColabEvent` (fase da GPU, progresso, saldo, túnel)
 //!   `trecompi://router` — `RouterEvent` (troca de provedor, quarentena, modo)
+//!   `trecompi://bench-local` — `BenchEvent` (repositórios e ferramentas
+//!   baixados no Linux local)
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +18,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::broadcast;
 
+use crate::bench_local::{BenchLocal, BenchMode, BenchStatus, BenchSummary};
 use crate::colab_power::{ColabConfig, ColabError, ColabPhase, ColabPower, ColabUsage};
 use crate::pbdump_native::{Pbdump, PbdumpResult};
 use crate::profile_router::{FailReason, KeySource, Mode, ProfileRouter, ProfileStatus, ProfilesFile, RouteError, RoutedReply};
@@ -24,6 +27,7 @@ use crate::proot_bridge::{CloudShell, ProotBridge, RootfsExec, ShellRequest, She
 pub struct Trecompi {
     pub router: Arc<ProfileRouter>,
     pub bridge: Arc<ProotBridge>,
+    pub bench: Arc<BenchLocal>,
     pub pbdump: Pbdump,
     pub files_dir: PathBuf,
     /// Fora do Android não há Keystore: as chaves ficam só na memória.
@@ -147,6 +151,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     let bridge = Arc::new(ProotBridge::new(exec.clone()));
     ProotBridge::install_global(bridge.clone());
     let pbdump = Pbdump::new(&lib_dir, Some(exec.clone()), cache.clone());
+    let bench = Arc::new(BenchLocal::new(exec.clone()));
     let colab = ColabPower::new(exec, ColabConfig::default());
 
     #[cfg(mobile)]
@@ -160,10 +165,12 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
 
     forward(app.clone(), router.colab().subscribe(), "trecompi://colab");
     forward(app.clone(), router.subscribe(), "trecompi://router");
+    forward(app.clone(), bench.subscribe(), "trecompi://bench-local");
 
     app.manage(Trecompi {
         router,
         bridge,
+        bench,
         pbdump,
         files_dir: files,
         #[cfg(not(mobile))]
@@ -508,6 +515,49 @@ pub async fn proot_exec(
 #[tauri::command]
 pub async fn proot_cancel(state: State<'_, Trecompi>, call_id: String) -> Result<bool, String> {
     Ok(state.bridge.cancel(&call_id).await)
+}
+
+/// Onde o token do GitHub para os repositórios privados da bancada fica no
+/// cofre. A página grava com `trecompi_set_api_key`; o valor só sai daqui
+/// para o stdin do bench-local.sh.
+const GITHUB_KEY_REF: &str = "trecompi.github";
+
+/// Repositórios e ferramentas que faltam no Linux local.
+#[tauri::command]
+pub async fn bench_local_status(state: State<'_, Trecompi>) -> Result<BenchStatus, String> {
+    let bench = state.bench.clone();
+    tauri::async_runtime::spawn_blocking(move || bench.status()).await.map_err(|e| e.to_string())
+}
+
+/// Baixa os repositórios que faltam e instala as ferramentas que faltam
+/// (`mode`: `repos`, `tools` ou `all`). O progresso chega pelo evento
+/// `trecompi://bench-local`; volta quando termina.
+#[tauri::command]
+pub async fn bench_local_install(app: AppHandle, state: State<'_, Trecompi>, mode: Option<BenchMode>) -> Result<BenchSummary, String> {
+    let token = read_key(&app, &state, GITHUB_KEY_REF).await;
+    state.bench.install(mode.unwrap_or(BenchMode::All), token).await
+}
+
+#[tauri::command]
+pub async fn bench_local_cancel(state: State<'_, Trecompi>) -> Result<bool, String> {
+    Ok(state.bench.cancel())
+}
+
+async fn read_key(app: &AppHandle, state: &State<'_, Trecompi>, key_ref: &'static str) -> Option<String> {
+    #[cfg(mobile)]
+    {
+        let _ = state;
+        crate::commands::mobile_native::vault(app.clone(), move |n| n.secret_get(key_ref))
+            .await
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = app;
+        state.keys.0.read().ok()?.get(key_ref).cloned().filter(|v| !v.trim().is_empty())
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

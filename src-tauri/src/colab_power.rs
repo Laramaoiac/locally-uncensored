@@ -430,7 +430,7 @@ fn ready_model_of(line: &str) -> Option<&str> {
 
 /// Tira as sequências de controle de terminal (cor, cursor, barra de
 /// progresso) que o `ollama pull` e o ssh escrevem mesmo sem TTY.
-fn strip_ansi(text: &str) -> String {
+pub(crate) fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {

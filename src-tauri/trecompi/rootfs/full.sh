@@ -108,13 +108,24 @@ run_step() {
 }
 
 install_full() {
-  mkdir -p "$BENCH/bin" "$FULL_LOGS" /opt/bin
+  mkdir -p "$FULL_LOGS"
   : >"$FULL_STATUS"
   record "# Bancada completa: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   record "# Logs de cada etapa: $FULL_LOGS/<etapa>.log"
+  full_env
 
-  # Ambiente das etapas: o mesmo que o env.sh dá depois, mais caches que
-  # não podem ficar em /root (o rootfs não leva caches nem segredos lá).
+  local s
+  for s in ${FULL_STEPS:-$FULL_ALL_STEPS}; do
+    declare -F "full_${s//-/_}" >/dev/null || die "etapa desconhecida em FULL_STEPS: $s"
+    run_step "$s"
+  done
+  full_finish
+}
+
+# Ambiente das etapas: o mesmo que o env.sh dá depois, mais caches que
+# não podem ficar em /root (o rootfs não leva caches nem segredos lá).
+full_env() {
+  mkdir -p "$BENCH/bin" "$FULL_LOGS" /opt/bin
   export GRADLE_USER_HOME=/tmp/gradle-home
   export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo CARGO_TARGET_DIR=/tmp/cargo-target
   export GOPATH=/opt/go-path GOCACHE=/tmp/go-build GOTOOLCHAIN=auto
@@ -123,21 +134,22 @@ install_full() {
   export npm_config_cache=/tmp/npm-cache npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false
   export ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
   export PATH=/opt/bin:/opt/node/bin:/opt/rust/cargo/bin:/opt/go/bin:/opt/go-path/bin:/opt/dotnet:$BENCH/dotnet-tools:$PATH
+}
 
-  local s
-  for s in ${FULL_STEPS:-$FULL_ALL_STEPS}; do
-    declare -F "full_${s//-/_}" >/dev/null || die "etapa desconhecida em FULL_STEPS: $s"
-    run_step "$s"
-  done
-
-  rm -rf "$CARGO_HOME/registry/src" /tmp/cargo-target /tmp/gradle-home /tmp/go-build /tmp/npm-cache /tmp/src-*
+# Caches das etapas fora, e a lista dos repositórios que ficam só como código
+# (refeita a cada vez: no celular o STATUS.txt é atualizado, não recriado).
+full_finish() {
+  rm -rf "${CARGO_HOME:-/opt/rust/cargo}/registry/src" /tmp/cargo-target /tmp/gradle-home /tmp/go-build /tmp/npm-cache /tmp/src-*
+  sed -i '/^codigo  /d; /^# Só código/d; /^$/d' "$FULL_STATUS"
   record ""
   record "# Só código (em /opt/workbench, sem binário ARM64):"
   local e
   for e in "${SOURCE_ONLY[@]}"; do
     [[ -d /opt/workbench/${e%%=*} ]] && record "codigo  ${e%%=*}: ${e#*=}"
   done
-  grep -q '^FALHOU' "$FULL_STATUS" && log "etapas com falha: $(grep -c '^FALHOU' "$FULL_STATUS")" || true
+  if grep -q '^FALHOU' "$FULL_STATUS"; then
+    log "etapas com falha: $(grep -c '^FALHOU' "$FULL_STATUS")"
+  fi
 }
 
 # ─── Sistema ────────────────────────────────────────────────────────────────
@@ -460,17 +472,20 @@ full_ilspycmd() {
 }
 
 # Publica um projeto .NET de um repositório da bancada em $BENCH/<destino>.
+# DOTNET_PREPARE (opcional): função que ajusta a cópia antes do publish.
 dotnet_publish() { # repositório caminho/do.csproj destino [args do publish...]
   local repo=$1 proj=$2 dest=$BENCH/$3 src
   shift 3
   src=$(scratch_copy "$repo")
+  [[ -z ${DOTNET_PREPARE:-} ]] || "$DOTNET_PREPARE" "$src"
   rm -rf "$dest"
   dotnet publish "$src/$proj" -c Release --self-contained false -o "$dest" "$@"
   rm -rf "$src"
 }
 
 full_cpp2il() {
-  dotnet_publish Cpp2IL Cpp2IL/Cpp2IL.csproj cpp2il -f net10.0 -p:PublishSingleFile=false
+  # O csproj liga PublishTrimmed, que só existe com --self-contained.
+  dotnet_publish Cpp2IL Cpp2IL/Cpp2IL.csproj cpp2il -f net10.0 -p:PublishSingleFile=false -p:PublishTrimmed=false
   wrapper cpp2il "exec dotnet $BENCH/cpp2il/Cpp2IL.dll \"\$@\""
   cpp2il --help >/dev/null || true
   [[ -f $BENCH/cpp2il/Cpp2IL.dll ]]
@@ -488,8 +503,14 @@ full_assetripper() {
   [[ -x $BENCH/assetripper/AssetRipper.GUI.Free ]]
 }
 
+# O PreBuild do Nebula.CLI copia uma DLL do Windows com `copy`, que não
+# existe aqui (e a DLL não serve no Linux).
+nebula_prepare() {
+  sed -i '/<Target Name="PreBuild"/,/<\/Target>/d' "$1/Nebula.CLI/Nebula.CLI.csproj"
+}
+
 full_nebula() {
-  dotnet_publish NebulaFD Nebula.CLI/Nebula.CLI.csproj nebula
+  DOTNET_PREPARE=nebula_prepare dotnet_publish NebulaFD Nebula.CLI/Nebula.CLI.csproj nebula
   [[ -f $BENCH/nebula/Nebula.dll ]]
   wrapper nebula "export DOTNET_ROLL_FORWARD=Major; exec dotnet $BENCH/nebula/Nebula.dll \"\$@\""
 }
