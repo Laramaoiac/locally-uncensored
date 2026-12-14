@@ -386,8 +386,8 @@ class RootfsService : Service() {
    * `tar | zstd` de `input` em `root`, que precisa existir vazia. No fim
    * `root` tem `usr/bin/env`, `/tmp` 0777 e o ponto de montagem de /workspace.
    */
-  private fun unpack(counted: InputStream, root: File) {
-    unpackEntries(counted, root)
+  private fun unpack(counted: InputStream, root: File, maxBytes: Long = Long.MAX_VALUE) {
+    unpackEntries(counted, root, maxBytes)
     unwrapSingleTopDir(root)
     if (!hasEnv(root)) {
       throw IOException("o arquivo do rootfs não tem usr/bin/env: não é um Debian (ou está dentro de mais de uma pasta)")
@@ -404,37 +404,43 @@ class RootfsService : Service() {
    * As entradas de `tar | zstd` em `root`, que pode já ter conteúdo (os
    * complementos): o que está no caminho de uma entrada sai antes. Um arquivo
    * nunca é reescrito no lugar, porque pode ser um link (o conteúdo iria para
-   * o destino dele), um hardlink de outro ou somente leitura.
+   * o destino dele), um hardlink de outro ou somente leitura. Cada caminho
+   * passa pelo [RootfsImport.Targets] (nada grava fora de `root`, nem por um
+   * link), e o tar não passa de `maxBytes` (o tamanho que o manifesto declara).
    */
-  private fun unpackEntries(counted: InputStream, root: File) {
+  private fun unpackEntries(counted: InputStream, root: File, maxBytes: Long = Long.MAX_VALUE) {
     val dirModes = ArrayList<Pair<File, Int>>()
+    val targets = RootfsImport.Targets(root)
     ZstdInputStream(BufferedInputStream(counted, 1 shl 20)).use { zstd ->
-      TarArchiveInputStream(zstd).use { tar ->
+      TarArchiveInputStream(RootfsImport.Limited(zstd, maxBytes)).use { tar ->
         val buffer = ByteArray(1 shl 18)
         while (true) {
           val entry: TarArchiveEntry = tar.nextEntry ?: break
-          val target = safeTarget(root, entry.name) ?: continue
+          val target = targets.of(entry.name) ?: continue
           when {
             entry.isDirectory -> {
-              if (!RootfsImport.isRealDir(target)) clear(target)
-              target.mkdirs()
+              if (!RootfsImport.isRealDir(target)) {
+                clear(target, targets)
+                target.mkdirs()
+              }
               dirModes.add(target to (entry.mode and 0x0FFF))
             }
             entry.isSymbolicLink -> {
               target.parentFile?.mkdirs()
-              clear(target)
+              clear(target, targets)
               Os.symlink(entry.linkName, target.path)
+              targets.changed()
             }
             entry.isLink -> {
               target.parentFile?.mkdirs()
-              val source = safeTarget(root, entry.linkName)
+              val source = targets.of(entry.linkName)
                 ?: throw IOException("hardlink para fora do rootfs: ${entry.linkName}")
-              clear(target)
+              clear(target, targets)
               hardLinkOrCopy(source, target)
             }
             entry.isFile -> {
               target.parentFile?.mkdirs()
-              clear(target)
+              clear(target, targets)
               FileOutputStream(target).use { out ->
                 while (true) {
                   val n = tar.read(buffer)
@@ -456,8 +462,11 @@ class RootfsService : Service() {
   }
 
   /** Tira do caminho o que houver lá (arquivo, link ou pasta), sem seguir links. */
-  private fun clear(target: File) {
-    if (RootfsImport.exists(target)) RootfsImport.deleteTree(target)
+  private fun clear(target: File, targets: RootfsImport.Targets? = null) {
+    if (!RootfsImport.exists(target)) return
+    val dirOrLink = RootfsImport.isLink(target) || RootfsImport.isRealDir(target)
+    RootfsImport.deleteTree(target)
+    if (dirOrLink) targets?.changed()
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -584,7 +593,7 @@ class RootfsService : Service() {
       override fun nextElement(): InputStream = open(next++)
     })
     val counted = CountingStream(sequence) { read -> reportProgress(read, manifest.bytes) }
-    unpack(counted, l.fresh)
+    unpack(counted, l.fresh, manifest.uncompressedBytes)
 
     // A partir daqui a troca é retomada mesmo que o app morra, e não para mais.
     progressLabel = "Instalando a bancada completa…"
@@ -753,7 +762,7 @@ class RootfsService : Service() {
       override fun hasMoreElements() = next < files.size
       override fun nextElement(): InputStream = BufferedInputStream(FileInputStream(files[next++]), 1 shl 20)
     })
-    unpackEntries(CountingStream(sequence) { read -> reportProgress(read, manifest.bytes) }, l.root)
+    unpackEntries(CountingStream(sequence) { read -> reportProgress(read, manifest.bytes) }, l.root, manifest.uncompressedBytes)
     File(l.root, "tmp").apply { mkdirs(); chmod(this, 0x1FF) }
     l.addons.writeText(manifest.version)
     l.addonsPending.delete()
@@ -883,19 +892,6 @@ class RootfsService : Service() {
       cause = cause.cause
     }
     return false
-  }
-
-  /**
-   * Destino dentro do rootfs; `null` para entradas vazias. A checagem é só do
-   * texto do caminho (nenhum componente `..`), sem `canonicalPath`: o Debian
-   * tem links absolutos como `/var/run -> /run`, que resolvidos no Android
-   * apontariam para fora do rootfs e abortariam a extração.
-   */
-  private fun safeTarget(root: File, name: String): File? {
-    val parts = name.split('/').filter { it.isNotEmpty() && it != "." }
-    if (parts.isEmpty()) return null
-    if (parts.any { it == ".." }) throw IOException("entrada fora do rootfs: $name")
-    return File(root, parts.joinToString("/"))
   }
 
   /** Hardlink quando o SELinux deixa; cópia quando não (apps sem root costumam não poder). */

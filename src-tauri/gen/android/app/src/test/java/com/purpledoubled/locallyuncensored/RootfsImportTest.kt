@@ -295,6 +295,56 @@ class RootfsImportTest {
 
   private fun debian(root: File) = write(root, "usr/bin/env", "#!")
 
+  @Test
+  fun targetsNeverLeaveTheRoot() {
+    val root = tmp.newFolder("root")
+    val t = RootfsImport.Targets(root)
+    assertEquals(File(root, "usr/bin/env"), t.of("./usr/bin/env"))
+    assertNull(t.of("./"))
+    assertThrows(java.io.IOException::class.java) { t.of("usr/../../fora") }
+    // Link absoluto do Debian: seguido dentro do rootfs, não no host.
+    File(root, "run").mkdirs()
+    File(root, "var").mkdirs()
+    Files.createSymbolicLink(File(root, "var/run").toPath(), File("/run").toPath())
+    t.changed()
+    assertEquals(File(root, "run/lock"), t.of("var/run/lock"))
+    // Link relativo que sobe além da raiz para na raiz (como num chroot).
+    Files.createSymbolicLink(File(root, "sobe").toPath(), File("../../..").toPath())
+    t.changed()
+    assertEquals(File(root, "etc/passwd"), t.of("sobe/etc/passwd"))
+    // Um link criado pelo próprio pacote, apontando para fora.
+    Files.createSymbolicLink(File(root, "x").toPath(), tmp.root.toPath())
+    t.changed()
+    assertEquals(File(root, tmp.root.path.trimStart('/') + "/mal"), t.of("x/mal"))
+    // Ciclo de links.
+    Files.createSymbolicLink(File(root, "a").toPath(), File("b").toPath())
+    Files.createSymbolicLink(File(root, "b").toPath(), File("a").toPath())
+    t.changed()
+    assertThrows(java.io.IOException::class.java) { t.of("a/f") }
+  }
+
+  @Test
+  fun targetsForgetResolvedDirsWhenAskedTo() {
+    val root = tmp.newFolder("root")
+    val t = RootfsImport.Targets(root)
+    assertEquals(File(root, "lib/x"), t.of("lib/x"))
+    File(root, "usr/lib").mkdirs()
+    Files.createSymbolicLink(File(root, "lib").toPath(), File("usr/lib").toPath())
+    assertEquals(File(root, "lib/x"), t.of("lib/x")) // ainda a resposta guardada
+    t.changed()
+    assertEquals(File(root, "usr/lib/x"), t.of("lib/x"))
+  }
+
+  @Test
+  fun limitedStopsPastTheDeclaredSize() {
+    val data = ByteArray(1000) { 1 }
+    RootfsImport.Limited(data.inputStream(), 1000).use { it.readBytes() }
+    val e = assertThrows(java.io.IOException::class.java) {
+      RootfsImport.Limited(data.inputStream(), 999).use { it.readBytes() }
+    }
+    assertTrue(e.message!!.contains("declarados no manifesto"))
+  }
+
   private fun write(dir: File, rel: String, text: String) {
     val f = File(dir, rel)
     f.parentFile.mkdirs()

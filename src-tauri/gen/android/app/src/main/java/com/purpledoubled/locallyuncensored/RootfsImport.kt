@@ -3,6 +3,7 @@ package com.purpledoubled.locallyuncensored
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -323,6 +324,92 @@ object RootfsImport {
   }
 
   fun isLink(f: File): Boolean = Files.isSymbolicLink(f.toPath())
+
+  /**
+   * Onde cada entrada de um tar cai em `root` (proteção contra Zip Slip). Um
+   * `..` no nome é recusado, e as pastas do caminho são resolvidas como num
+   * chroot: um link no meio, absoluto (`/var/run -> /run`) ou relativo, é
+   * seguido dentro de `root`, nunca no Android. Assim nenhuma entrada grava
+   * fora do rootfs, nem através de um link que o próprio pacote criou antes.
+   *
+   * As pastas já resolvidas ficam guardadas; quem cria ou apaga um link ou
+   * uma pasta chama [changed].
+   */
+  class Targets(private val root: File) {
+    private val dirs = HashMap<String, File>()
+
+    /** O destino de `name`, ou `null` para uma entrada sem nome (`./`). */
+    fun of(name: String): File? {
+      val parts = name.split('/').filter { it.isNotEmpty() && it != "." }
+      if (parts.isEmpty()) return null
+      if (parts.any { it == ".." }) throw IOException("entrada fora do rootfs: $name")
+      if (parts.size == 1) return File(root, parts[0])
+      val key = parts.subList(0, parts.size - 1).joinToString("/")
+      val dir = dirs.getOrPut(key) { resolve(parts.subList(0, parts.size - 1), name) }
+      return File(dir, parts.last())
+    }
+
+    fun changed() = dirs.clear()
+
+    private fun resolve(path: List<String>, name: String): File {
+      val done = ArrayList<String>()
+      val pending = ArrayDeque(path)
+      var hops = 0
+      while (pending.isNotEmpty()) {
+        val part = pending.removeFirst()
+        if (part.isEmpty() || part == ".") continue
+        if (part == "..") {
+          if (done.isNotEmpty()) done.removeAt(done.size - 1)
+          continue
+        }
+        val here = File(root, (done + part).joinToString("/"))
+        if (isLink(here)) {
+          if (++hops > MAX_LINKS) throw IOException("links demais no caminho de $name")
+          val link = Files.readSymbolicLink(here.toPath()).toString()
+          if (link.startsWith("/")) done.clear()
+          link.split('/').asReversed().forEach { pending.addFirst(it) }
+        } else {
+          done.add(part)
+        }
+      }
+      return if (done.isEmpty()) root else File(root, done.joinToString("/"))
+    }
+  }
+
+  /** Como o Linux (ELOOP): mais que isso num caminho é um ciclo. */
+  private const val MAX_LINKS = 40
+
+  /**
+   * O tar descomprimido, que não pode passar de `max` bytes: o manifesto diz
+   * o tamanho exato (`uncompressed_bytes`), e um pacote que extrai mais que
+   * isso (uma bomba de descompressão) para aqui, antes de encher o aparelho.
+   */
+  class Limited(input: InputStream, private val max: Long) : FilterInputStream(input) {
+    private var count = 0L
+
+    override fun read(): Int {
+      val b = super.read()
+      if (b >= 0) add(1)
+      return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+      val n = super.read(b, off, len)
+      if (n > 0) add(n.toLong())
+      return n
+    }
+
+    override fun skip(n: Long): Long {
+      val k = super.skip(n)
+      if (k > 0) add(k)
+      return k
+    }
+
+    private fun add(n: Long) {
+      count += n
+      if (count > max) throw IOException("o pacote extrai mais que os ${mib(max)} declarados no manifesto")
+    }
+  }
 
   fun isRealDir(f: File): Boolean = Files.isDirectory(f.toPath(), LinkOption.NOFOLLOW_LINKS)
 
