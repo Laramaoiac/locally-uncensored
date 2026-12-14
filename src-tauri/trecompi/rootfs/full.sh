@@ -86,8 +86,8 @@ jdk21_home() {
 }
 
 run_step() {
-  local name=$1 fn=full_${1//-/_} log=$FULL_LOGS/$1.log t0=$SECONDS rc
-  log "[completo] $name"
+  local name=$1 fn=${STEP_PREFIX:-full_}${1//-/_} log=$FULL_LOGS/$1.log t0=$SECONDS rc
+  log "[${STEP_LABEL:-completo}] $name"
   set +e
   (
     set -euo pipefail
@@ -140,16 +140,32 @@ full_env() {
 # (refeita a cada vez: no celular o STATUS.txt é atualizado, não recriado).
 full_finish() {
   rm -rf "${CARGO_HOME:-/opt/rust/cargo}/registry/src" /tmp/cargo-target /tmp/gradle-home /tmp/go-build /tmp/npm-cache /tmp/src-*
-  sed -i '/^codigo  /d; /^# Só código/d; /^$/d' "$FULL_STATUS"
-  record ""
-  record "# Só código (em /opt/workbench, sem binário ARM64):"
-  local e
-  for e in "${SOURCE_ONLY[@]}"; do
-    [[ -d /opt/workbench/${e%%=*} ]] && record "codigo  ${e%%=*}: ${e#*=}"
-  done
+  full_source_only
   if grep -q '^FALHOU' "$FULL_STATUS"; then
     log "etapas com falha: $(grep -c '^FALHOU' "$FULL_STATUS")"
   fi
+}
+
+# A lista "Só código" no fim do STATUS.txt, sem os repositórios que os
+# complementos (addons.sh) já compilaram.
+full_source_only() {
+  local status=/opt/workbench/STATUS.txt done=/opt/workbench/COMPLEMENTOS.txt e repo n=0
+  [[ -f $status ]] || return 0
+  sed -i '/^codigo  /d; /^# Só código/d; /^# Complementos/d; /^$/d' "$status"
+  {
+    echo ""
+    echo "# Só código (em /opt/workbench, sem binário ARM64):"
+    for e in "${SOURCE_ONLY[@]}"; do
+      repo=${e%%=*}
+      [[ -d /opt/workbench/$repo ]] || continue
+      if grep -qx "compilado $repo" "$done" 2>/dev/null; then
+        n=$((n + 1))
+        continue
+      fi
+      echo "codigo  $repo: ${e#*=}"
+    done
+    ((n == 0)) || echo "# Complementos: $n destes repositórios compilados (veja COMPLEMENTOS.txt)"
+  } >>"$status"
 }
 
 # ─── Sistema ────────────────────────────────────────────────────────────────

@@ -59,6 +59,20 @@ check N64Recomp sh -c 'command -v N64Recomp'
 check renpy sh -c 'command -v renpy'
 check adb adb version
 
+# Complementos (Linux → Baixar complementos): só os que compilaram.
+done=/opt/workbench/COMPLEMENTOS.txt
+addon() { [ -f "$done" ] && grep -qx "compilado $1" "$done"; }
+addon AnacondaDecompiler && check anaconda sh -c 'command -v anaconda-decompile && /opt/bin/python2 --version'
+addon blutter && check blutter sh -c 'command -v blutter'
+addon GhidraMCP && check ghidra-mcp sh -c 'ghidra-mcp --help >/dev/null && ls -d /opt/ghidra/Ghidra/Extensions/GhidraMCP'
+addon CTFAK2.0 && check ctfak sh -c 'command -v ctfak'
+addon nuclearrt && check nuclearrt sh -c 'command -v nuclearrt-build'
+addon SourceExplorer && check source-explorer sh -c 'command -v source-explorer'
+addon gdsdecomp && check gdre-tools /opt/bench/gdre/godot --headless --version
+addon ruffle && check ruffle sh -c 'ruffle-scanner --help >/dev/null && command -v ruffle-web'
+addon FEX && check fex sh -c 'command -v FEXInterpreter'
+
 echo
 [ -f /opt/workbench/STATUS.txt ] && cat /opt/workbench/STATUS.txt
+[ -f "$done" ] && { echo; cat "$done"; }
 exit "$fails"
