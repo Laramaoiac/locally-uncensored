@@ -55,11 +55,15 @@ pub use crate::proot_bridge::RootfsExec;
 // Configuração
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// O hardware da VM. `Cpu` é a VM sem acelerador (`colab new` sem `--gpu`):
+/// gasta bem menos Compute Units, roda as ferramentas da Nuvem e um modelo
+/// pequeno para o chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum ColabGpu {
     L4,
     T4,
+    Cpu,
 }
 
 impl ColabGpu {
@@ -67,9 +71,31 @@ impl ColabGpu {
         match self {
             ColabGpu::L4 => "L4",
             ColabGpu::T4 => "T4",
+            ColabGpu::Cpu => "CPU",
+        }
+    }
+
+    pub fn is_cpu(self) -> bool {
+        self == ColabGpu::Cpu
+    }
+
+    /// O campo `Hardware:` do `colab status` (`CPU` para a VM sem acelerador).
+    /// Uma GPU que o app não pede (A100, H100, G4) usa o modelo da T4.
+    fn from_status(hardware: &str) -> Self {
+        let h = hardware.to_uppercase();
+        if h.contains("L4") {
+            ColabGpu::L4
+        } else if h.contains("CPU") || h.contains("NONE") || h.trim().is_empty() {
+            ColabGpu::Cpu
+        } else {
+            ColabGpu::T4
         }
     }
 }
+
+/// Modelos para a VM de CPU, em ordem de preferência: o bootstrap tenta o
+/// próximo se o anterior não baixar. 4B cabe nos 12 GB da VM padrão.
+pub const CPU_MODELS: &str = "huihui_ai/qwen3-abliterated:4b|qwen3:4b";
 
 /// Tag do Ollama escolhida para o Trecompi (ollama.com/huihui_ai/qwen4-abliterated).
 /// Atenção: a página de tags lista 38 GB para ela, mais que os 24 GB da L4;
@@ -90,6 +116,8 @@ pub struct ColabConfig {
     pub models: HashMap<ColabGpu, String>,
     /// Contexto do `ollama serve` (OLLAMA_CONTEXT_LENGTH).
     pub context: u32,
+    /// O mesmo na VM de CPU, menor: lá cada token do prompt custa caro.
+    pub cpu_context: u32,
     /// Porta do Ollama na VM.
     pub remote_port: u16,
     /// Porta em 127.0.0.1 no celular.
@@ -112,12 +140,14 @@ impl Default for ColabConfig {
         let mut models = HashMap::new();
         models.insert(ColabGpu::L4, QWEN4_ABLITERATED_IQ3_XXS.to_string());
         models.insert(ColabGpu::T4, QWEN4_ABLITERATED_IQ3_XXS.to_string());
+        models.insert(ColabGpu::Cpu, CPU_MODELS.to_string());
         Self {
             session: "trecompi".into(),
             gpu: ColabGpu::L4,
             fallback_gpu: Some(ColabGpu::T4),
             models,
             context: 32768,
+            cpu_context: 16384,
             remote_port: 11434,
             local_port: 11434,
             colab_bin: "/root/.local/bin/colab".into(),
@@ -363,6 +393,18 @@ async fn join_output(reader: JoinHandle<String>) -> String {
     }
 }
 
+/// O primeiro de uma lista de modelos com reservas (`a|b`).
+fn first_model(models: &str) -> &str {
+    models.split('|').next().unwrap_or(models).trim()
+}
+
+/// O modelo que o bootstrap carregou: `TRECOMPI_READY model=<m> port=<p>`.
+fn ready_model_of(line: &str) -> Option<&str> {
+    let rest = &line[line.find("model=")? + "model=".len()..];
+    let model = rest.split_whitespace().next()?;
+    (!model.is_empty()).then_some(model)
+}
+
 /// Tira as sequências de controle de terminal (cor, cursor, barra de
 /// progresso) que o `ollama pull` e o ssh escrevem mesmo sem TTY.
 fn strip_ansi(text: &str) -> String {
@@ -426,6 +468,8 @@ struct Inner {
     last_usage: Option<ColabUsage>,
     /// Atualizado pelo profile_router a cada requisição que passa pelo túnel.
     last_traffic: Instant,
+    /// O último pedido foi de CPU: o `ensure_ready` do keep-alive repete o mesmo.
+    want_cpu: bool,
 }
 
 /// Dono único do ciclo de vida da GPU. Barato de clonar.
@@ -459,6 +503,7 @@ impl ColabPower {
                 tunnel: None,
                 last_usage: None,
                 last_traffic: Instant::now(),
+                want_cpu: false,
             })),
             op_lock: Arc::new(Mutex::new(())),
             cancel: Arc::new(Notify::new()),
@@ -518,7 +563,8 @@ impl ColabPower {
                 return Ok(url);
             }
         }
-        self.power_on().await
+        let cpu = self.inner.lock().await.want_cpu;
+        self.power_on_hw(cpu).await
     }
 
     /// O roteador chama isto a cada requisição servida pelo Colab.
@@ -782,12 +828,19 @@ impl ColabPower {
     /// Liga a GPU de ponta a ponta: saldo, VM, Ollama, modelo, túnel.
     /// Devolve a base OpenAI-compatível (`http://127.0.0.1:<porta>/v1`).
     pub async fn power_on(&self) -> Result<String, ColabError> {
+        self.power_on_hw(false).await
+    }
+
+    /// Como [`power_on`](Self::power_on); `cpu` pede a VM sem GPU, com um
+    /// modelo pequeno ([`CPU_MODELS`]).
+    pub async fn power_on_hw(&self, cpu: bool) -> Result<String, ColabError> {
         let cancelled = self.cancel.notified();
         let _op = self.op_lock.try_lock().map_err(|_| ColabError::Busy)?;
+        self.inner.lock().await.want_cpu = cpu;
         // Largar o future mata os processos filhos (kill_on_drop); a VM que
         // já tiver sido pedida é parada pelo power_off que cancelou.
         let result = tokio::select! {
-            r = self.power_on_inner() => r,
+            r = self.power_on_inner(cpu) => r,
             _ = cancelled => Err(ColabError::Cancelled),
         };
         match result {
@@ -803,7 +856,7 @@ impl ColabPower {
         }
     }
 
-    async fn power_on_inner(&self) -> Result<String, ColabError> {
+    async fn power_on_inner(&self, cpu: bool) -> Result<String, ColabError> {
         let cfg = self.cfg.lock().await.clone();
 
         self.set_phase(ColabPhase::Checking).await;
@@ -817,23 +870,38 @@ impl ColabPower {
 
         self.log(format!("procurando a sessão {}", cfg.session));
         let (gpu, reused) = match self.status().await? {
-            Some(existing) => {
+            Some(existing) if ColabGpu::from_status(&existing.hardware).is_cpu() == cpu => {
                 self.log(format!("reaproveitando sessão {} ({})", existing.name, existing.hardware));
-                (if existing.hardware.to_uppercase().contains("L4") { ColabGpu::L4 } else { ColabGpu::T4 }, true)
+                (ColabGpu::from_status(&existing.hardware), true)
             }
-            None => (self.allocate(&cfg).await?, false),
+            Some(existing) => {
+                // Pediu CPU com uma GPU ligada (ou o contrário): a sessão tem
+                // um nome só, então a VM velha sai para a nova entrar.
+                let want = if cpu { "CPU" } else { "GPU" };
+                self.log(format!("a sessão {} é {}; trocando por {want}", existing.name, existing.hardware));
+                self.stop_tunnel().await;
+                let (code, out, err) = self.colab(&["stop", "-s", &cfg.session], Duration::from_secs(90)).await?;
+                if code != Some(0) {
+                    return Err(Self::cli_error("stop", code, &out, &err));
+                }
+                (self.allocate(&cfg, cpu).await?, false)
+            }
+            None => (self.allocate(&cfg, cpu).await?, false),
         };
 
+        // Um profiles.json de antes da VM de CPU não tem o modelo dela.
         let model = cfg
             .models
             .get(&gpu)
             .cloned()
+            .or_else(|| gpu.is_cpu().then(|| CPU_MODELS.to_string()))
             .ok_or_else(|| ColabError::Bootstrap { code: "SEM_MODELO".into(), detail: format!("nenhum modelo configurado para {}", gpu.as_flag()) })?;
+        let context = if gpu.is_cpu() { cfg.cpu_context } else { cfg.context };
 
-        self.set_phase(ColabPhase::Bootstrapping { gpu: gpu.as_flag().into(), model: model.clone() }).await;
+        self.set_phase(ColabPhase::Bootstrapping { gpu: gpu.as_flag().into(), model: first_model(&model).into() }).await;
         // Um túnel velho ocupa uma das conexões SSH que o plano permite na VM.
         self.stop_tunnel().await;
-        self.bootstrap(&cfg, &model, reused).await?;
+        let model = self.bootstrap(&cfg, &model, context, gpu.is_cpu(), reused).await?;
 
         self.set_phase(ColabPhase::Tunneling).await;
         let base_url = self.start_tunnel(&cfg).await?;
@@ -843,7 +911,25 @@ impl ColabPower {
     }
 
     /// `colab new -s <sessão> --gpu <G>`, caindo para a GPU reserva se negada.
-    async fn allocate(&self, cfg: &ColabConfig) -> Result<ColabGpu, ColabError> {
+    /// Com `cpu`: `colab new -s <sessão> --high-mem`, e sem `--high-mem` se o
+    /// plano não der a máquina de alta RAM.
+    async fn allocate(&self, cfg: &ColabConfig, cpu: bool) -> Result<ColabGpu, ColabError> {
+        if cpu {
+            self.set_phase(ColabPhase::Allocating { gpu: "CPU".into() }).await;
+            let mut last = None;
+            for (extra, label) in [(Some("--high-mem"), "CPU de alta RAM"), (None, "CPU")] {
+                let mut args = vec!["new", "-s", cfg.session.as_str()];
+                args.extend(extra);
+                let (code, out, err) = self.colab(&args, Duration::from_secs(300)).await?;
+                if code == Some(0) {
+                    self.log(format!("VM {label} alocada"));
+                    return Ok(ColabGpu::Cpu);
+                }
+                self.log(format!("{label} negada: {}", tail(&format!("{err}\n{out}"), 2)));
+                last = Some(Self::cli_error("new", code, &out, &err));
+            }
+            return Err(last.expect("duas tentativas"));
+        }
         let mut tries = vec![cfg.gpu];
         if let Some(fb) = cfg.fallback_gpu.filter(|g| *g != cfg.gpu) {
             tries.push(fb);
@@ -895,8 +981,10 @@ impl ColabPower {
     /// `reused`: a VM já existia, então pode haver uma conexão SSH de uma
     /// tentativa anterior presa nela; `--force` derruba essas conexões antes
     /// (senão o Colab responde HTTP 429, "Already-active SSH session").
-    async fn bootstrap(&self, cfg: &ColabConfig, model: &str, reused: bool) -> Result<(), ColabError> {
-        let argv = Self::bootstrap_argv(cfg, model, reused);
+    ///
+    /// `models` pode trazer reservas (`a|b`): devolve o que ficou carregado.
+    async fn bootstrap(&self, cfg: &ColabConfig, models: &str, context: u32, cpu: bool, reused: bool) -> Result<String, ColabError> {
+        let argv = Self::bootstrap_argv(cfg, models, context, cpu, reused);
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let mut child = self.exec.command(&argv, &[]).spawn().map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
         let stdout = child.stdout.take().expect("stdout piped");
@@ -923,7 +1011,7 @@ impl ColabPower {
         }
 
         let mut out_text = String::new();
-        let mut ready = false;
+        let mut ready: Option<String> = None;
         let mut reader = BufReader::new(stdout).lines();
         // Baixar ~20 GB de pesos na VM leva minutos; 40 min é o teto.
         let deadline = Instant::now() + Duration::from_secs(40 * 60);
@@ -933,7 +1021,7 @@ impl ColabPower {
                 Ok(Ok(Some(line))) => {
                     let line = strip_ansi(&line);
                     if line.contains(READY_MARKER) {
-                        ready = true;
+                        ready = Some(ready_model_of(&line).unwrap_or_else(|| first_model(models)).to_string());
                     }
                     if !line.trim().is_empty() {
                         self.log(line.clone());
@@ -949,8 +1037,8 @@ impl ColabPower {
             }
         }
         let status = child.wait().await.map_err(|e| ColabError::Spawn { detail: e.to_string() })?;
-        if ready && status.success() {
-            return Ok(());
+        if let (Some(model), true) = (&ready, status.success()) {
+            return Ok(model.clone());
         }
         let err_text = err_buf.lock().await.clone();
         let all = format!("{out_text}\n{err_text}");
@@ -965,13 +1053,14 @@ impl ColabPower {
 
     // ── túnel ───────────────────────────────────────────────────────────────
 
-    fn bootstrap_argv(cfg: &ColabConfig, model: &str, force: bool) -> Vec<String> {
+    fn bootstrap_argv(cfg: &ColabConfig, models: &str, context: u32, cpu: bool, force: bool) -> Vec<String> {
         let mut argv: Vec<String> = vec![cfg.colab_bin.clone(), "ssh".into(), "-s".into(), cfg.session.clone(), "-i".into(), cfg.ssh_key.clone()];
         if force {
             argv.push("--force".into());
         }
+        let hw = if cpu { "cpu" } else { "gpu" };
         argv.extend(
-            ["--", "bash", "-c", BOOTSTRAP_SCRIPT, "trecompi-bootstrap", model, cfg.context.to_string().as_str(), cfg.remote_port.to_string().as_str()]
+            ["--", "bash", "-c", BOOTSTRAP_SCRIPT, "trecompi-bootstrap", models, context.to_string().as_str(), cfg.remote_port.to_string().as_str(), hw]
                 .map(String::from),
         );
         argv
@@ -1194,6 +1283,19 @@ mod tests {
         assert_eq!(u.rate_per_hour, 1.71);
         assert_eq!(u.active_assignments, 1);
         assert!((u.hours_left().unwrap() - 51.08).abs() < 0.01);
+    }
+
+    #[test]
+    fn cpu_hardware_and_the_loaded_model_are_read_back() {
+        assert_eq!(ColabGpu::from_status("CPU"), ColabGpu::Cpu);
+        assert_eq!(ColabGpu::from_status("L4"), ColabGpu::L4);
+        assert_eq!(ColabGpu::from_status("A100"), ColabGpu::T4);
+        assert_eq!(first_model(CPU_MODELS), "huihui_ai/qwen3-abliterated:4b");
+        assert_eq!(ready_model_of("[trecompi] TRECOMPI_READY model=qwen3:4b port=11434"), Some("qwen3:4b"));
+        // Um profiles.json antigo, sem CPU no mapa, ainda abre.
+        let old: ColabConfig = serde_json::from_str(r#"{"models":{"L4":"a","T4":"b"},"context":32768}"#).unwrap();
+        assert_eq!(old.cpu_context, 16384);
+        assert!(!old.models.contains_key(&ColabGpu::Cpu));
     }
 
     #[test]

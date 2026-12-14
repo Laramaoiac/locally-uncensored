@@ -192,7 +192,7 @@ async function routeErrorResponse(err: unknown): Promise<Response> {
   return jsonResponse(500, { error: { message: `Trecompi: ${detail}` } })
 }
 
-/** A GPU do Colab está no meio do "Ligar GPU". */
+/** A VM do Colab está no meio do "Ligar GPU" ou "Ligar CPU". */
 async function colabPhase(): Promise<ColabState> {
   try {
     const { invoke } = await import('@tauri-apps/api/core')
@@ -210,13 +210,13 @@ type ColabState = 'starting' | 'failed' | 'other'
 export function exhaustedHint(attempts: RouterAttempt[], colab: ColabState = 'other'): string | null {
   const skipped = (kind: string) => attempts.some((a) => a.outcome.kind === 'skipped' && a.outcome.reason.kind === kind)
   if (skipped('colabOff') && colab === 'starting') {
-    return 'A GPU do Colab ainda está iniciando: espere aparecer RUNNING e mande a mensagem de novo.'
+    return 'A VM do Colab ainda está iniciando: espere aparecer RUNNING e mande a mensagem de novo.'
   }
   if (skipped('colabOff') && colab === 'failed') {
-    return 'A GPU do Colab não conseguiu iniciar: o motivo está em vermelho na barra (toque em "Registro" para ver os detalhes).'
+    return 'A VM do Colab não conseguiu iniciar: o motivo está em vermelho na barra (toque em "Registro" para ver os detalhes).'
   }
   if (skipped('colabOff')) {
-    return 'Toque em "Ligar GPU" e espere aparecer RUNNING (a primeira vez leva alguns minutos); depois mande a mensagem de novo.'
+    return 'Toque em "Ligar GPU" (ou em "Ligar CPU", mais barata e mais lenta) e espere aparecer RUNNING (a primeira vez leva alguns minutos); depois mande a mensagem de novo.'
   }
   const unconfigured = attempts.every(
     (a) => a.outcome.kind === 'skipped' && (a.outcome.reason.kind === 'missingKey' || a.outcome.reason.kind === 'disabled'),
@@ -230,7 +230,7 @@ export function exhaustedHint(attempts: RouterAttempt[], colab: ColabState = 'ot
 function skipText(kind: string): string {
   switch (kind) {
     case 'colabOff':
-      return 'GPU desligada ou ainda iniciando'
+      return 'VM do Colab desligada ou ainda iniciando'
     case 'missingKey':
       return 'sem chave de API'
     case 'disabled':

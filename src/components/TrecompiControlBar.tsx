@@ -5,7 +5,9 @@
  *   Pago = `set_active_profile('colab')` (Colab no topo da fallback_chain);
  *   Grátis = `router_set_mode('free')` (só perfis gratuitos são tentados).
  *   O perfil que de fato atende vem de `get_active_profile`.
- * - Botão de energia da GPU: `colab_start_gpu` / `colab_stop_gpu`, com o estado
+ * - Botões de energia: "Ligar GPU" e "Ligar CPU" (`colab_start_gpu` com
+ *   `cpu`; a VM sem GPU gasta menos Compute Units, roda as ferramentas da Nuvem
+ *   e um modelo pequeno no chat) e "Desligar" (`colab_stop_gpu`), com o estado
  *   STOPPED / STARTING / RUNNING vindo do evento `trecompi://colab` e o saldo
  *   de Compute Units de `colab_check_usage`. Se o Colab pedir login, a barra
  *   abre a página do Google e pede o código (`colab_begin_login` /
@@ -43,7 +45,7 @@ const BOOTSTRAP_CODES: Record<string, string> = {
   ERRO_INSTALL: 'o Ollama não instalou na VM',
   ERRO_SERVE: 'o Ollama não subiu na VM',
   ERRO_PULL: 'o Ollama não conseguiu baixar o modelo (confira o nome do modelo)',
-  ERRO_LOAD: 'o modelo não carregou na GPU (pode não caber na memória)',
+  ERRO_LOAD: 'o modelo não carregou (pode não caber na memória)',
   TIMEOUT: 'passou de 40 min sem terminar',
   EXIT_255: 'a conexão SSH com a VM caiu ou foi recusada',
 }
@@ -125,7 +127,7 @@ function phaseText(p: ColabPhase): string {
     case 'allocating':
       return `Alocando ${p.gpu}…`
     case 'bootstrapping':
-      return `Carregando ${p.model.split(':').pop() ?? p.model} na ${p.gpu}…`
+      return `Carregando ${modelName(p.model)} na ${p.gpu}…`
     case 'tunneling':
       return 'Abrindo túnel 127.0.0.1:11434…'
     case 'awaitingLogin':
@@ -137,6 +139,17 @@ function phaseText(p: ColabPhase): string {
     default:
       return ''
   }
+}
+
+/** `huihui_ai/qwen3-abliterated:4b` → `qwen3-abliterated:4b`. */
+function modelName(model: string): string {
+  return model.split('/').pop() || model
+}
+
+/** A VM em jogo é de CPU: pelo que o backend diz da fase, ou pelo que foi pedido. */
+function isCpuPhase(p: ColabPhase, requestedCpu: boolean): boolean {
+  if (p.phase === 'allocating' || p.phase === 'bootstrapping' || p.phase === 'ready') return p.gpu === 'CPU'
+  return requestedCpu
 }
 
 function colabErrorText(e: unknown): string {
@@ -162,7 +175,7 @@ function colabErrorText(e: unknown): string {
     case 'busy':
       return 'Já há uma operação da GPU em andamento.'
     case 'cancelled':
-      return 'O início da GPU foi cancelado.'
+      return 'O início da VM do Colab foi cancelado.'
     default:
       return String(e)
   }
@@ -201,6 +214,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   // Ligar e desligar têm estado próprio: "Desligar GPU" precisa funcionar
   // enquanto o "Ligar GPU" ainda está no meio.
   const [powering, setPowering] = useState(false)
+  const [requestedCpu, setRequestedCpu] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [loggingIn, setLoggingIn] = useState(false)
   const noticeRef = useRef(onNotice)
@@ -208,6 +222,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   const gpu = gpuStateOf(phase)
   const starting = (powering && phase.phase !== 'ready') || STARTING_PHASES.includes(phase.phase)
   const shuttingDown = stopping || phase.phase === 'stopping'
+  const hw = isCpuPhase(phase, requestedCpu) ? 'CPU' : 'GPU'
   // O código só vale para o processo `colab` que gerou a URL: depois de uma
   // tentativa (certa ou errada) o backend volta para `off` e é preciso abrir
   // o login de novo.
@@ -282,7 +297,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
   // O Android congela ou encerra um app fora da tela, e com ele o `colab ssh`
   // que prepara a VM: ao voltar, o "Ligar GPU" começava do zero. Um serviço
   // em primeiro plano (aviso fixo na barra do Android) segura o app enquanto
-  // a GPU liga, com a CPU acordada, e enquanto ela está ligada.
+  // a VM liga, com o processador do celular acordado, e enquanto ela está ligada.
   const watch = starting ? 'starting' : gpu === 'RUNNING' ? 'running' : 'off'
   useEffect(() => {
     if (!isTauri()) return
@@ -292,12 +307,12 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
         : remoteWatch(
             true,
             watch === 'starting'
-              ? 'Ligando a GPU do Colab. Pode sair do app: ela continua ligando.'
-              : 'GPU ligada, gastando Compute Units. Desligue no app quando terminar.',
-            { key: GPU_WATCH_KEY, title: 'Trecompi: GPU do Colab', wake: watch === 'starting' },
+              ? `Ligando a ${hw} do Colab. Pode sair do app: ela continua ligando.`
+              : `${hw} ligada, gastando Compute Units. Desligue no app quando terminar.`,
+            { key: GPU_WATCH_KEY, title: `Trecompi: ${hw} do Colab`, wake: watch === 'starting' },
           )
     run.catch(() => undefined)
-  }, [watch])
+  }, [watch, hw])
 
   // Keep-alive do túnel a cada 45 min enquanto a GPU está ligada.
   useEffect(() => {
@@ -366,18 +381,19 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
     }
   }
 
-  const powerOn = async () => {
+  const powerOn = async (cpu: boolean) => {
     setPowering(true)
+    setRequestedCpu(cpu)
     setShowLog(false)
     setLogLines([])
     try {
-      // Ligar a GPU é escolher o Colab: o chat passa a esperar por ela em vez
+      // Ligar a VM é escolher o Colab: o chat passa a esperar por ela em vez
       // de tentar os perfis grátis enquanto ela sobe.
       if (mode !== 'paid') {
         await call('set_active_profile', { profileId: 'colab' })
         setMode('paid')
       }
-      await call<string>('colab_start_gpu')
+      await call<string>('colab_start_gpu', { cpu })
       selectTrecompiModel(true)
       void refreshUsage()
     } catch (e) {
@@ -408,7 +424,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
     setStopping(true)
     try {
       await call('colab_stop_gpu')
-      onNotice('GPU desligada. O consumo de Compute Units parou.')
+      onNotice(`${hw} desligada. O consumo de Compute Units parou.`)
       void refreshUsage()
       await refreshActive()
     } catch (e) {
@@ -428,7 +444,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
       } catch {
         /* armazenamento indisponível: vale só nesta sessão */
       }
-      if (next === 'cloud_colab' && gpu !== 'RUNNING') onNotice('Ferramentas na Nuvem precisam da GPU ligada.')
+      if (next === 'cloud_colab' && gpu !== 'RUNNING') onNotice('Ferramentas na Nuvem precisam da VM do Colab ligada (GPU ou CPU).')
     } catch (e) {
       onNotice(`Destino das ferramentas: ${String(e)}`, 'error')
     }
@@ -447,7 +463,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
           disabled={busy || starting || shuttingDown}
           data-testid="m-trecompi-mode"
         >
-          {mode === 'paid' ? 'Pago: Colab Qwen 4' : 'Grátis: Auto-Free'}
+          {mode === 'free' ? 'Grátis: Auto-Free' : hw === 'CPU' && (starting || gpu === 'RUNNING') ? 'Pago: Colab CPU' : 'Pago: Colab Qwen 4'}
         </button>
 
         <div className="m-tcb-gpu">
@@ -461,11 +477,23 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
             <button
               type="button"
               className="m-tcb-power"
-              onClick={() => void powerOn()}
+              onClick={() => void powerOn(false)}
               disabled={busy || starting || shuttingDown || phase.phase === 'awaitingLogin'}
               data-testid="m-trecompi-power"
             >
               {starting ? 'Iniciando…' : 'Ligar GPU'}
+            </button>
+          ) : null}
+          {gpu !== 'RUNNING' && !starting ? (
+            <button
+              type="button"
+              className="m-tcb-power is-cpu"
+              onClick={() => void powerOn(true)}
+              disabled={busy || shuttingDown || phase.phase === 'awaitingLogin'}
+              title="VM sem GPU: menos Compute Units, ferramentas da Nuvem e um modelo pequeno no chat"
+              data-testid="m-trecompi-power-cpu"
+            >
+              Ligar CPU
             </button>
           ) : null}
           {gpu === 'RUNNING' || starting || shuttingDown || (usage?.activeAssignments ?? 0) > 0 ? (
@@ -476,7 +504,7 @@ export function TrecompiControlBar({ onNotice, openUrl }: TrecompiControlBarProp
               disabled={shuttingDown}
               data-testid="m-trecompi-power-off"
             >
-              {shuttingDown ? 'Desligando…' : 'Desligar GPU'}
+              {shuttingDown ? 'Desligando…' : `Desligar ${hw}`}
             </button>
           ) : null}
         </div>

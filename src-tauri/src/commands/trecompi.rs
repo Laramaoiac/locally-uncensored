@@ -408,10 +408,11 @@ pub async fn colab_check_usage(state: State<'_, Trecompi>) -> Result<ColabUsage,
 }
 
 /// Liga a GPU (VM + Ollama + modelo + túnel). Pode levar vários minutos na
-/// primeira vez; o progresso chega pelo evento `trecompi://colab`.
+/// primeira vez; o progresso chega pelo evento `trecompi://colab`. `cpu`
+/// liga a VM sem GPU, com um modelo pequeno.
 #[tauri::command]
-pub async fn colab_start_gpu(state: State<'_, Trecompi>) -> Result<String, ColabError> {
-    state.router.colab().power_on().await
+pub async fn colab_start_gpu(state: State<'_, Trecompi>, cpu: Option<bool>) -> Result<String, ColabError> {
+    state.router.colab().power_on_hw(cpu.unwrap_or(false)).await
 }
 
 #[tauri::command]

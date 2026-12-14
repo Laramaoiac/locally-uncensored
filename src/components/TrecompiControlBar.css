@@ -167,3 +167,9 @@
   color: inherit;
   font-family: var(--m-font-mono, monospace);
 }
+
+.m-tcb-power.is-cpu {
+  background: var(--m-fill-2, rgba(255, 255, 255, 0.1)) !important;
+  border-color: var(--m-accent-edge, #a094f8) !important;
+  color: var(--m-accent-text, #b1a6ff) !important;
+}
