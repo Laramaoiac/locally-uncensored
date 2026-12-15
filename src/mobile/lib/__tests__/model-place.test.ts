@@ -23,6 +23,13 @@ describe('where a model answers from', () => {
     expect(leavesPhone(null)).toBe(false)
   })
 
+  it('an extra OpenAI-compatible entry is not the engine of this phone', () => {
+    // The Trecompi router: Agent mode was locked with it, as if "auto" were a file on the phone without the Tools mark.
+    expect(modelPlace('openai:trecompi-1a2b::auto')).toBe('own')
+    expect(isDeviceModel('openai:trecompi-1a2b::auto')).toBe(false)
+    expect(leavesPhone('openai:trecompi-1a2b::auto')).toBe(true)
+  })
+
   it('reads a provider id the same way', () => {
     expect(placeOfProvider('openai-custom')).toBe('own')
     expect(placeOfProvider('openai')).toBe('device')

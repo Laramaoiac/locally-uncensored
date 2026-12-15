@@ -12,7 +12,7 @@
  * its content leaves the phone, and the engine has nothing to load for it.
  */
 import { isCompatProviderId } from '../../api/providers/compat-id'
-import { getProviderIdFromModel } from '../../api/providers/model-name'
+import { getProviderIdFromModel, openaiEntryOfModel } from '../../api/providers/model-name'
 
 export type ModelPlace = 'device' | 'own' | 'cloud'
 
@@ -24,6 +24,11 @@ export function placeOfProvider(provider: string | null | undefined): ModelPlace
 
 export function modelPlace(name: string | null | undefined): ModelPlace | null {
   if (!name) return null
+  // An extra OpenAI-compatible entry (`openai:<entry>::model`, such as the
+  // Trecompi router) answers 'openai' as its provider, like the engine of
+  // this phone, but it is a server of its own: the engine is only the
+  // original `openai` slot.
+  if (openaiEntryOfModel(name)) return 'own'
   return placeOfProvider(getProviderIdFromModel(name))
 }
 

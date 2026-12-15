@@ -63,6 +63,9 @@ describe('the catalogue of the phone decides for its own models', () => {
   it('LU Cloud and no model keep the answer of the logic layer', () => {
     expect(deviceToolVerdict('lu-cloud::SmolLM2-360M-Instruct-Q4_K_M')).toBeNull()
     expect(deviceToolVerdict(null)).toBeNull()
+    // The Trecompi router, an extra OpenAI-compatible entry: "auto" is no file of this phone.
+    expect(deviceToolVerdict('openai:trecompi-1a2b::auto')).toBeNull()
+    expect(agentMustTurnOff(true, 'openai:trecompi-1a2b::auto')).toBe(false)
   })
 
   it('another packing of a catalogue model is the same model (acceptance Android, re-run, N1 and N4)', () => {
