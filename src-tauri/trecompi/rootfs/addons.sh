@@ -376,8 +376,10 @@ addon_ctfak2() {
 # Windows (Decrypter) por código gerenciado; o build-linux.sh do repositório
 # baixa os pacotes NuGet e compila com o compilador C# do .NET SDK.
 addon_ctfak1() {
-  local src=/tmp/src-ctfak1 dest=$BENCH/ctfak1 out
-  if ! command -v mono >/dev/null || ! command -v xbuild >/dev/null; then
+  local src=/tmp/src-ctfak1 dest=$BENCH/ctfak1 out monobin
+  # O /usr/bin/xbuild é o do Mono; a bancada tem outro xbuild (o do Python,
+  # para pacotes de iOS e Android) antes dele no PATH.
+  if ! command -v mono >/dev/null || [[ ! -x /usr/bin/xbuild ]]; then
     echo "o trixie não instalou o mono e o xbuild (etapa apt)"
     return 1
   fi
@@ -386,7 +388,10 @@ addon_ctfak1() {
   git -C "$src" log -1 --format='CTFAK %h %s'
   git -C /opt/workbench/CTFAK fetch -q --depth 1 origin "$CTFAK1_BRANCH:$CTFAK1_BRANCH" ||
     echo "AVISO: o clone da bancada não recebeu o branch $CTFAK1_BRANCH"
-  "$src/build-linux.sh" "$dest"
+  monobin=$(mktemp -d)
+  ln -s /usr/bin/xbuild "$monobin/xbuild"
+  PATH=$monobin:$PATH "$src/build-linux.sh" "$dest"
+  rm -rf "$monobin"
   # Só servem no Windows: a zlib e a DLL de decodificação de x86/x64.
   rm -rf "$dest/x86" "$dest/x64"
   wrapper ctfak1 "exec mono $dest/CTFAK.exe \"\$@\""
