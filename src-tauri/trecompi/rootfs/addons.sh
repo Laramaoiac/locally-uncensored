@@ -879,7 +879,8 @@ addon_7zip() {
   install -m 755 "$(find "$src/CPP/7zip/Bundles/Alone2" -type f -name 7zz | head -1)" "$dest/bin/7zz"
   ln -sfn "$dest/bin/7zz" /opt/bin/7zz
   rm -rf "$src"
-  7zz i | head -4
+  # sed lê a lista inteira: com head, o 7zz morre de SIGPIPE e o pipefail derruba o passo.
+  7zz i | sed -n 1,4p
 }
 
 # libarchive: bsdtar, bsdcpio, bsdcat e bsdunzip.
