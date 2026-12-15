@@ -296,6 +296,128 @@ class RootfsImportTest {
   private fun debian(root: File) = write(root, "usr/bin/env", "#!")
 
   @Test
+  fun anAddonsManifestInPiecesIsReadPieceByPiece() {
+    val a = RootfsImport.parseAddons(piecesJson(listOf(piece("apt", shaA, removed = "\"etc/delme\""), piece("estado", shaB))))!!
+    RootfsImport.validate(a)
+    assertEquals(2, a.format)
+    assertEquals(listOf("apt", "estado"), a.pieces.map { it.name })
+    assertEquals(listOf("etc/delme"), a.pieces[0].removed)
+    assertEquals(200L, a.manifest.bytes)
+    assertEquals(listOf("x.apt.part-00", "x.estado.part-00"), a.manifest.parts.map { it.name })
+
+    val bad = listOf(
+      piecesJson(listOf(piece("apt", shaA), piece("apt", shaB))),
+      piecesJson(listOf(piece("../x", shaA))),
+      piecesJson(listOf(piece("apt", "123"))),
+      piecesJson(listOf(piece("apt", shaA)), bytes = 999),
+    )
+    for (b in bad) assertThrows(RootfsImport.ImportError::class.java) { RootfsImport.validate(RootfsImport.parseAddons(b)!!) }
+    assertThrows(RootfsImport.ImportError::class.java) {
+      RootfsImport.parseAddons(piecesJson(listOf(piece("apt", shaA, removed = "\"/etc\""))))
+    }
+    val future = String(piecesJson(listOf(piece("apt", shaA)))).replace("\"format\":2", "\"format\":3")
+    val e = assertThrows(RootfsImport.ImportError::class.java) { RootfsImport.parseAddons(future.toByteArray()) }
+    assertTrue(e.message!!.contains("atualize o app"))
+  }
+
+  @Test
+  fun onlyTheChangedPiecesAreAppliedAndWhatOnlyTheOldOnesHadLeaves() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    write(l.root, "etc/delme", "da bancada")
+    write(l.root, "etc/fica", "da bancada")
+    val state = l.addonsState
+    val contents = mapOf(
+      "apt1" to mapOf("opt/a/1" to "apt1", "opt/shared" to "apt1"),
+      "apt2" to mapOf("opt/a/2" to "apt2", "opt/shared" to "apt2"),
+      "two" to mapOf("opt/b/x" to "two", "opt/shared" to "two"),
+      "estado" to mapOf("opt/workbench/STATUS.txt" to "estado"),
+    )
+    val v1 = addons(
+      RootfsImport.Piece("apt", "1".repeat(64), 1, 1, listOf("etc/delme"), listOf(RootfsImport.Part("p1", 1, shaA))),
+      RootfsImport.Piece("two", "2".repeat(64), 1, 1, emptyList(), listOf(RootfsImport.Part("p2", 1, shaA))),
+      RootfsImport.Piece("estado", "3".repeat(64), 1, 1, emptyList(), listOf(RootfsImport.Part("p3", 1, shaA))),
+    )
+    val applied = ArrayList<String>()
+    fun extract(versions: Map<String, String>) = { p: RootfsImport.Piece, skip: (String) -> Boolean ->
+      val files = contents.getValue(versions[p.name] ?: p.name)
+      applied.add(p.name)
+      for ((rel, text) in files) if (!skip(rel)) write(l.root, rel, text)
+      files.keys.toList()
+    }
+
+    assertEquals(3, RootfsImport.piecesNeeded(state, v1).size)
+    RootfsImport.applyPieces(l.root, state, v1, setOf("apt", "two", "estado"), extract(mapOf("apt" to "apt1")))
+    assertFalse(File(l.root, "etc/delme").exists())
+    assertEquals("two", File(l.root, "opt/shared").readText())
+    assertTrue(RootfsImport.piecesNeeded(state, v1).isEmpty())
+
+    // Só o apt mudou: o que o "two" (depois dele) trouxe continua dele, e o
+    // que só o apt antigo trazia sai.
+    val v2 = addons(v1.pieces[0].copy(sha = "4".repeat(64)), v1.pieces[1], v1.pieces[2])
+    assertEquals(listOf("apt"), RootfsImport.piecesNeeded(state, v2).map { it.name })
+    applied.clear()
+    RootfsImport.applyPieces(l.root, state, v2, setOf("apt"), extract(mapOf("apt" to "apt2")))
+    assertEquals(listOf("apt"), applied)
+    assertEquals("two", File(l.root, "opt/shared").readText())
+    assertEquals("apt2", File(l.root, "opt/a/2").readText())
+    assertFalse(File(l.root, "opt/a/1").exists())
+    assertEquals("da bancada", File(l.root, "etc/fica").readText())
+
+    // O "two" saiu do manifesto: o que só ele trazia sai; o que o apt também traz fica.
+    val v3 = addons(v2.pieces[0], v2.pieces[2])
+    RootfsImport.applyPieces(l.root, state, v3, emptySet(), extract(emptyMap()))
+    assertFalse(File(l.root, "opt/b/x").exists())
+    assertTrue(File(l.root, "opt/shared").exists())
+    assertEquals(setOf("apt", "estado"), state.names())
+  }
+
+  @Test
+  fun aPieceInterruptedMidwayIsAppliedAgainAndItsOldFilesStillLeave() {
+    val l = RootfsImport.Layout(tmp.newFolder("files"))
+    val state = l.addonsState
+    val p1 = RootfsImport.Piece("apt", "1".repeat(64), 1, 1, emptyList(), listOf(RootfsImport.Part("p1", 1, shaA)))
+    RootfsImport.applyPieces(l.root, state, addons(p1), setOf("apt")) { _, _ -> write(l.root, "opt/velho", "v1"); listOf("opt/velho") }
+    val p2 = p1.copy(sha = "2".repeat(64))
+    assertThrows(java.io.IOException::class.java) {
+      RootfsImport.applyPieces(l.root, state, addons(p2), setOf("apt")) { _, _ -> throw java.io.IOException("o app morreu") }
+    }
+    assertEquals(listOf("apt"), RootfsImport.piecesNeeded(state, addons(p2)).map { it.name })
+    RootfsImport.applyPieces(l.root, state, addons(p2), setOf("apt")) { _, _ -> write(l.root, "opt/novo", "v2"); listOf("opt/novo") }
+    assertFalse(File(l.root, "opt/velho").exists())
+    assertTrue(File(l.root, "opt/novo").exists())
+    assertEquals(listOf("opt/novo"), state.files("apt"))
+  }
+
+  @Test
+  fun removingADirectoryKeepsWhatALaterPieceOwnsInIt() {
+    val root = tmp.newFolder("rootfs")
+    write(root, "opt/b/x", "do two")
+    write(root, "opt/b/y", "velho")
+    write(root, "opt/b/sub/z", "velho")
+    RootfsImport.applyRemoved(root, listOf("opt/b"), keep = setOf("opt/b/x"))
+    assertTrue(File(root, "opt/b/x").exists())
+    assertFalse(File(root, "opt/b/y").exists())
+    assertFalse(File(root, "opt/b/sub").exists())
+    assertTrue(RootfsImport.covered("opt/b/sub/z", setOf("opt/b")))
+    assertFalse(RootfsImport.covered("opt/bb", setOf("opt/b")))
+  }
+
+  private fun RootfsImport.Piece.copy(sha: String) = RootfsImport.Piece(name, sha, bytes, uncompressedBytes, removed, parts)
+
+  private fun addons(vararg pieces: RootfsImport.Piece) = RootfsImport.Addons(
+    RootfsImport.Manifest("fedcba9876543210", pieces.sumOf { it.bytes }, 1, pieces.flatMap { it.parts }),
+    "0123456789abcdef", emptyList(), emptyList(), emptyList(), pieces.toList(), 2,
+  )
+
+  private fun piece(name: String, sha: String, removed: String = "") =
+    """{"name":"$name","sha256":"$sha","bytes":100,"uncompressed_bytes":500,"removed":[$removed],
+      "parts":[{"name":"x.$name.part-00","bytes":100,"sha256":"$sha"}]}"""
+
+  private fun piecesJson(pieces: List<String>, bytes: Int = 100 * pieces.size) =
+    """{"format":2,"kind":"trecompi-rootfs-addons","version":"fedcba9876543210","base_version":"0123456789abcdef",
+      "bytes":$bytes,"uncompressed_bytes":1000,"pieces":[${pieces.joinToString(",")}]}""".toByteArray()
+
+  @Test
   fun targetsNeverLeaveTheRoot() {
     val root = tmp.newFolder("root")
     val t = RootfsImport.Targets(root)

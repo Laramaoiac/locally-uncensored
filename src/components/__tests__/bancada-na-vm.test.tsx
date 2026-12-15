@@ -18,6 +18,7 @@ vi.mock('../../lib/lu-native', () => ({
   rootfsImportFull: undefined,
   rootfsDownloadFull: undefined,
   rootfsDownloadAddons: undefined,
+  rootfsCheckAddons: undefined,
   rootfsCancel: undefined,
 }))
 vi.mock('@tauri-apps/api/event', () => ({

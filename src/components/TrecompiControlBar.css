@@ -121,6 +121,29 @@
   white-space: nowrap;
 }
 
+.m-tcb-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--m-t2, #d1d5db);
+  font-size: var(--m-text-label, 0.75rem);
+}
+
+.m-tcb-wait {
+  color: var(--m-t3, #9ca3af);
+  font-size: var(--m-text-label, 0.75rem);
+  overflow-wrap: anywhere;
+}
+
+.m-tcb-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--m-t3, #9ca3af);
+  font-size: var(--m-text-label, 0.75rem);
+}
+
 .m-tcb-fail {
   display: flex;
   align-items: flex-start;

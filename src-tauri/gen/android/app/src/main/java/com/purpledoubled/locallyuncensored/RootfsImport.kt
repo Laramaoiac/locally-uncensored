@@ -39,9 +39,11 @@ object RootfsImport {
   )
 
   /**
-   * Os complementos (`build-rootfs-addons-arm64.sh`): um tar só com o que
-   * mudou em relação à bancada `baseVersion`, extraído por cima dela depois
-   * de apagar `removed` (caminhos relativos ao rootfs).
+   * Os complementos (`build-rootfs-addons-arm64.sh`): o que mudou em relação
+   * à bancada `baseVersion`. No formato 1, um tar só, extraído por cima dela
+   * depois de apagar `removed` (caminhos relativos ao rootfs). No formato 2,
+   * [pieces]: uma peça por etapa do addons.sh, aplicadas em ordem, e
+   * [manifest] tem as partes de todas elas.
    */
   class Addons(
     val manifest: Manifest,
@@ -49,6 +51,22 @@ object RootfsImport {
     val removed: List<String>,
     val compiled: List<String>,
     val failed: List<String>,
+    val pieces: List<Piece> = emptyList(),
+    val format: Int = 1,
+  )
+
+  /**
+   * Uma peça dos complementos (formato 2): o que uma etapa do addons.sh
+   * mudou por cima da bancada e das peças antes dela. `sha256` é o da peça
+   * inteira: com ele o app sabe se a peça instalada é a mesma.
+   */
+  class Piece(
+    val name: String,
+    val sha256: String,
+    val bytes: Long,
+    val uncompressedBytes: Long,
+    val removed: List<String>,
+    val parts: List<Part>,
   )
 
   /** Um arquivo escolhido: `handle` é o que o chamador usa para abri-lo (a Uri). */
@@ -113,28 +131,73 @@ object RootfsImport {
       return null
     }
     if (json.optString("kind") != KIND_ADDONS) return null
-    fun strings(key: String): List<String> {
-      val a = json.optJSONArray(key) ?: return emptyList()
-      return (0 until a.length()).map { a.optString(it) }
+    val compiled = strings(json, "compiled")
+    val failed = strings(json, "failed")
+    if (json.optInt("format", 0) == 2) {
+      val list = json.optJSONArray("pieces") ?: throw ImportError("manifesto dos complementos sem a lista de peças")
+      val pieces = (0 until list.length()).map { i ->
+        val o = list.optJSONObject(i) ?: throw ImportError("manifesto dos complementos com a peça ${i + 1} inválida")
+        val removed = strings(o, "removed")
+        for (r in removed) if (relativeParts(r) == null) throw ImportError("manifesto dos complementos com um caminho inválido: $r")
+        Piece(o.optString("name"), o.optString("sha256").lowercase(), o.optLong("bytes", -1), o.optLong("uncompressed_bytes", -1), removed, partsOf(o))
+      }
+      val manifest = Manifest(json.optString("version"), json.optLong("bytes", -1), json.optLong("uncompressed_bytes", -1), pieces.flatMap { it.parts })
+      return Addons(manifest, json.optString("base_version"), emptyList(), compiled, failed, pieces, 2)
     }
-    val removed = strings("removed")
+    val removed = strings(json, "removed")
     for (r in removed) if (relativeParts(r) == null) throw ImportError("manifesto dos complementos com um caminho inválido: $r")
-    return Addons(manifestOf(json), json.optString("base_version"), removed, strings("compiled"), strings("failed"))
+    return Addons(manifestOf(json), json.optString("base_version"), removed, compiled, failed)
+  }
+
+  private fun strings(json: JSONObject, key: String): List<String> {
+    val a = json.optJSONArray(key) ?: return emptyList()
+    return (0 until a.length()).map { a.optString(it) }
   }
 
   private fun manifestOf(json: JSONObject): Manifest {
     val format = json.optInt("format", 0)
     if (format != 1) throw ImportError("manifesto de formato $format, que esta versão do app não conhece: atualize o app")
-    val parts = json.optJSONArray("parts") ?: throw ImportError("manifesto sem a lista de partes")
     return Manifest(
       version = json.optString("version"),
       bytes = json.optLong("bytes", -1),
       uncompressedBytes = json.optLong("uncompressed_bytes", -1),
-      parts = (0 until parts.length()).map { i ->
-        val o = parts.optJSONObject(i) ?: throw ImportError("manifesto com a parte ${i + 1} inválida")
-        Part(o.optString("name"), o.optLong("bytes", -1), o.optString("sha256"))
-      },
+      parts = partsOf(json),
     )
+  }
+
+  private fun partsOf(json: JSONObject): List<Part> {
+    val parts = json.optJSONArray("parts") ?: throw ImportError("manifesto sem a lista de partes")
+    return (0 until parts.length()).map { i ->
+      val o = parts.optJSONObject(i) ?: throw ImportError("manifesto com a parte ${i + 1} inválida")
+      Part(o.optString("name"), o.optLong("bytes", -1), o.optString("sha256"))
+    }
+  }
+
+  /** Nome de peça: vira nome de arquivo em `rootfs.addons.d`. */
+  private val PIECE_NAME = Regex("[a-z0-9][a-z0-9_.-]{0,63}")
+  private val SHA256 = Regex("[0-9a-f]{64}")
+
+  /**
+   * Recusa um manifesto de complementos que não dá para conferir: o do
+   * formato 1 como o da bancada; o do formato 2 peça por peça.
+   */
+  fun validate(a: Addons) {
+    if (a.format == 1) return validate(a.manifest)
+    if (!Regex("[0-9a-f]{16}").matches(a.manifest.version)) throw ImportError("manifesto com versão inválida: ${a.manifest.version}")
+    if (a.pieces.isEmpty()) throw ImportError("manifesto dos complementos sem peças")
+    if (a.pieces.map { it.name }.toSet().size != a.pieces.size) throw ImportError("manifesto dos complementos com peças repetidas")
+    val names = HashSet<String>()
+    for (p in a.pieces) {
+      if (!PIECE_NAME.matches(p.name) || !SHA256.matches(p.sha256)) throw ImportError("manifesto dos complementos com a peça ${p.name} inválida")
+      if (p.parts.isEmpty() || p.uncompressedBytes < 0) throw ImportError("a peça ${p.name} não tem partes ou tamanho")
+      for (part in p.parts) {
+        if (!SHA256.matches(part.sha256.lowercase()) || part.bytes <= 0 || !names.add(part.name)) {
+          throw ImportError("manifesto dos complementos com a parte ${part.name} inválida")
+        }
+      }
+      if (p.parts.sumOf { it.bytes } != p.bytes) throw ImportError("as partes da peça ${p.name} não somam ${p.bytes} bytes")
+    }
+    if (a.pieces.sumOf { it.bytes } != a.manifest.bytes) throw ImportError("as peças do manifesto não somam ${a.manifest.bytes} bytes")
   }
 
   /**
@@ -154,26 +217,167 @@ object RootfsImport {
    * absolutos, como /var/run -> /run) fica de fora, porque no Android ele
    * apontaria para fora do rootfs. Devolve quantos foram apagados.
    */
-  fun applyRemoved(root: File, removed: List<String>): Int {
+  fun applyRemoved(root: File, removed: List<String>, keep: Set<String> = emptySet()): Int {
+    val keepDirs = ancestors(keep)
     var count = 0
     for (rel in removed) {
-      val parts = relativeParts(rel) ?: throw ImportError("caminho inválido na lista do que apagar: $rel")
-      var dir = root
-      var throughLink = false
-      for (name in parts.dropLast(1)) {
-        dir = File(dir, name)
-        if (!isRealDir(dir)) {
-          throughLink = true
-          break
-        }
-      }
-      if (throughLink) continue
-      val target = File(dir, parts.last())
-      if (!exists(target)) continue
-      deleteTree(target)
+      val target = inside(root, rel) ?: continue
+      if (rel in keep || !exists(target)) continue
+      if (rel in keepDirs) removeExcept(target, rel, keep, keepDirs) else deleteTree(target)
       count++
     }
     return count
+  }
+
+  /**
+   * `rel` dentro de `root` sem passar por link nas pastas do caminho, ou
+   * `null` se passa (no Android o link apontaria para fora do rootfs).
+   */
+  private fun inside(root: File, rel: String): File? {
+    val parts = relativeParts(rel) ?: throw ImportError("caminho inválido na lista do que apagar: $rel")
+    var dir = root
+    for (name in parts.dropLast(1)) {
+      dir = File(dir, name)
+      if (!isRealDir(dir)) return null
+    }
+    return File(dir, parts.last())
+  }
+
+  /** Apaga `f` (o caminho `rel`) menos o que está em `keep`. */
+  private fun removeExcept(f: File, rel: String, keep: Set<String>, keepDirs: Set<String>) {
+    if (!isRealDir(f)) {
+      if (rel !in keep) deleteTree(f)
+      return
+    }
+    for (child in f.listFiles() ?: emptyArray()) {
+      val r = "$rel/${child.name}"
+      when {
+        r in keep -> Unit
+        r in keepDirs -> removeExcept(child, r, keep, keepDirs)
+        else -> deleteTree(child)
+      }
+    }
+  }
+
+  /** As pastas acima de cada caminho de `paths` ("a/b/c" dá "a" e "a/b"). */
+  private fun ancestors(paths: Collection<String>): Set<String> {
+    val out = HashSet<String>()
+    for (p in paths) {
+      var i = p.lastIndexOf('/')
+      while (i > 0) {
+        if (!out.add(p.substring(0, i))) break
+        i = p.lastIndexOf('/', i - 1)
+      }
+    }
+    return out
+  }
+
+  /** `rel` ou uma pasta acima dele está em `set`. */
+  fun covered(rel: String, set: Set<String>): Boolean {
+    if (set.isEmpty()) return false
+    var r = rel
+    while (true) {
+      if (r in set) return true
+      val i = r.lastIndexOf('/')
+      if (i <= 0) return false
+      r = r.substring(0, i)
+    }
+  }
+
+  /**
+   * O que cada peça dos complementos (formato 2) instalou, em
+   * `filesDir/rootfs.addons.d`: `<peça>.sha` (o sha256 da peça aplicada,
+   * gravado só no fim) e `<peça>.files` (os arquivos e links que ela traz,
+   * um por linha). `<peça>.prev` guarda os da versão anterior até a
+   * limpeza: o que só ela trazia sai do rootfs.
+   */
+  class AddonsState(val dir: File) {
+    fun sha(name: String): String? = readTrim(File(dir, "$name.sha"))
+
+    fun files(name: String): List<String> = lines(File(dir, "$name.files"))
+
+    fun names(): Set<String> =
+      dir.listFiles()?.mapNotNull { f -> listOf(".sha", ".files", ".prev").firstOrNull { f.name.endsWith(it) }?.let { f.name.removeSuffix(it) } }
+        ?.toSet() ?: emptySet()
+
+    /** A peça vai ser reaplicada: deixa de contar como instalada e guarda a lista antiga. */
+    fun begin(name: String) {
+      dir.mkdirs()
+      File(dir, "$name.sha").delete()
+      val files = File(dir, "$name.files")
+      if (!files.exists()) return
+      val prev = File(dir, "$name.prev")
+      write(prev, (lines(prev) + lines(files)).distinct())
+      files.delete()
+    }
+
+    fun record(name: String, sha: String, files: List<String>) {
+      dir.mkdirs()
+      write(File(dir, "$name.files"), files)
+      File(dir, "$name.sha").writeText(sha)
+    }
+
+    /** Os arquivos das versões anteriores que ainda não saíram do rootfs. */
+    fun previous(): Set<String> = (dir.listFiles() ?: emptyArray()).filter { it.name.endsWith(".prev") }.flatMap { lines(it) }.toSet()
+
+    fun forget(name: String) {
+      for (ext in listOf(".sha", ".files", ".prev")) File(dir, "$name$ext").delete()
+    }
+
+    fun clearPrevious() {
+      dir.listFiles()?.filter { it.name.endsWith(".prev") }?.forEach { it.delete() }
+    }
+
+    private fun lines(f: File): List<String> =
+      try {
+        f.readLines().filter { it.isNotEmpty() }
+      } catch (_: IOException) {
+        emptyList()
+      }
+
+    private fun write(f: File, lines: List<String>) {
+      val tmp = File(f.path + ".tmp")
+      tmp.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n", postfix = "\n"))
+      if (!tmp.renameTo(f)) throw IOException("não foi possível gravar ${f.path}")
+    }
+  }
+
+  /** As peças que ainda não estão instaladas com o mesmo sha256, na ordem do manifesto. */
+  fun piecesNeeded(state: AddonsState, a: Addons): List<Piece> = a.pieces.filter { state.sha(it.name) != it.sha256 }
+
+  /**
+   * Aplica as peças `todo` (nomes) do manifesto `a` em `root`, na ordem do
+   * manifesto, como se o rootfs tivesse recebido todas as peças em
+   * sequência: o que uma peça posterior, que não muda, trouxe ou apagou não é
+   * tocado. `extract(peça, skip)` desempacota a peça pulando os caminhos de
+   * `skip` e devolve os arquivos e links que ela traz (pulados ou não).
+   *
+   * No fim saem do rootfs os arquivos que só as versões anteriores das peças
+   * traziam, e os das peças que saíram do manifesto. Tudo pode ser repetido:
+   * uma peça só conta como instalada depois de inteira.
+   */
+  fun applyPieces(root: File, state: AddonsState, a: Addons, todo: Set<String>, extract: (Piece, (String) -> Boolean) -> List<String>) {
+    for ((i, p) in a.pieces.withIndex()) {
+      if (p.name !in todo) continue
+      val later = a.pieces.drop(i + 1).filter { it.name !in todo }
+      val keep = later.flatMap { state.files(it.name) }.toHashSet()
+      val gone = later.flatMap { it.removed }.toHashSet()
+      state.begin(p.name)
+      applyRemoved(root, p.removed, keep)
+      val files = extract(p) { rel -> rel in keep || covered(rel, gone) }
+      state.record(p.name, p.sha256, files.distinct())
+    }
+    val current = a.pieces.map { it.name }.toSet()
+    val obsolete = state.names() - current
+    val stale = HashSet(state.previous())
+    for (name in obsolete) stale += state.files(name)
+    stale -= a.pieces.flatMap { state.files(it.name) }.toSet()
+    for (rel in stale.sortedDescending()) {
+      val f = inside(root, rel) ?: continue
+      if (exists(f) && !isRealDir(f)) f.delete()
+    }
+    state.clearPrevious()
+    obsolete.forEach(state::forget)
   }
 
   /** Recusa um manifesto que não dá para conferir parte por parte. */
@@ -243,6 +447,8 @@ object RootfsImport {
     val addons = File(dir, "rootfs.addons")
     /** Versão dos complementos sendo aplicados: sem o fim, eles ficaram pela metade. */
     val addonsPending = File(dir, "rootfs.addons.pending")
+    /** O que cada peça dos complementos instalou ([AddonsState]). */
+    val addonsState = AddonsState(File(dir, "rootfs.addons.d"))
 
     fun olds(): List<File> = dir.listFiles()?.filter { it.name.startsWith("rootfs.old-") }?.sortedBy { it.name } ?: emptyList()
 
@@ -274,6 +480,7 @@ object RootfsImport {
       // Bancada nova: os complementos eram da anterior.
       l.addons.delete()
       l.addonsPending.delete()
+      deleteTree(l.addonsState.dir)
       l.full.writeText(pending)
       l.version.writeText(pending)
     }

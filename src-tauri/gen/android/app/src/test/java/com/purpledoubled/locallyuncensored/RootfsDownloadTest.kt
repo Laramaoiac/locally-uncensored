@@ -259,6 +259,59 @@ class RootfsDownloadTest {
   }
 
   @Test
+  fun addonsInPiecesComeWithEveryPartOfEveryPiece() {
+    publish()
+    val full = (0 until releases.length()).map { releases.getJSONObject(it) }
+    fun piece(name: String, part: String, data: ByteArray) = JSONObject()
+      .put("name", name)
+      .put("sha256", sha(data))
+      .put("bytes", data.size)
+      .put("uncompressed_bytes", 1_000)
+      .put("removed", JSONArray())
+      .put("parts", JSONArray().put(JSONObject().put("name", part).put("bytes", data.size).put("sha256", sha(data))))
+    val estado = "estado".toByteArray()
+    val manifest = JSONObject()
+      .put("format", 2)
+      .put("kind", RootfsImport.KIND_ADDONS)
+      .put("version", "fedcba9876543210")
+      .put("base_version", "0123456789abcdef")
+      .put("bytes", part1.size + estado.size)
+      .put("uncompressed_bytes", 2_000)
+      .put("failed", JSONArray().put("bad"))
+      .put("pieces", JSONArray().put(piece("apt", "x-addons.apt.tar.zst.part-00", part1)).put(piece("estado", "x-addons.estado.tar.zst.part-00", estado)))
+      .toString()
+      .toByteArray()
+    files[301] = manifest
+    files[302] = part1
+    files[303] = estado
+    fun publishAddons(vararg assets: JSONObject) {
+      releases = JSONArray(full).put(release("rootfs-addons-arm64-2", "2026-12-15T09:00:00Z", *assets))
+    }
+    publishAddons(
+      asset(301, "x-addons.manifest.json", manifest.size.toLong()),
+      asset(302, "x-addons.apt.tar.zst.part-00", part1.size.toLong()),
+      asset(303, "x-addons.estado.tar.zst.part-00", estado.size.toLong()),
+    )
+    val gh = download()
+    val r = gh.find(RootfsDownload.ADDONS_SUFFIX)
+    val bytes = gh.manifestBytes(r)
+    val a = gh.addons(r, bytes)
+    assertEquals(2, a.format)
+    assertEquals(listOf("apt", "estado"), a.pieces.map { it.name })
+    assertEquals(listOf("bad"), a.failed)
+    val dest = tmp.root.resolve("estado.part")
+    gh.part(r.assets.getValue("x-addons.estado.tar.zst.part-00"), a.pieces[1].parts[0], dest) {}
+    assertEquals("estado", dest.readText())
+
+    publishAddons(
+      asset(301, "x-addons.manifest.json", manifest.size.toLong()),
+      asset(302, "x-addons.apt.tar.zst.part-00", part1.size.toLong()),
+    )
+    val e = assertThrows(RootfsImport.ImportError::class.java) { gh.addons(gh.find(RootfsDownload.ADDONS_SUFFIX)) }
+    assertTrue(e.message!!, e.message!!.contains("x-addons.estado.tar.zst.part-00"))
+  }
+
+  @Test
   fun withoutAnAddonsReleaseTheMessageNamesItsWorkflow() {
     publish()
     val e = assertThrows(RootfsImport.ImportError::class.java) { download().find(RootfsDownload.ADDONS_SUFFIX) }

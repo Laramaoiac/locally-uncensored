@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -19,6 +20,7 @@ import android.util.Log
 import com.github.luben.zstd.ZstdInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
@@ -62,6 +64,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Eles só valem para a bancada de que foram feitos (`base_version`); o
  * serviço apaga o que o pacote lista em `removed` e extrai o resto por cima
  * do rootfs em uso, sem troca. `rootfs.addons` guarda a versão aplicada.
+ * Em peças (manifesto de formato 2), só baixa e aplica as peças que mudaram
+ * ([RootfsImport.applyPieces]). [EXTRA_MODE] separa as duas metades: o app
+ * baixa sozinho no Wi-Fi (`download`, que para se a rede virar de dados
+ * móveis) e instala depois, com o Linux livre (`apply`).
+ *
+ * Com [ACTION_CHECK_ADDONS] só confere se há complementos novos e quanto
+ * falta baixar, em `rootfs.addons.check` (JSON), que o Rust devolve em
+ * `rootfs_status`. Não sobe o serviço para o primeiro plano.
  */
 class RootfsService : Service() {
 
@@ -83,10 +93,16 @@ class RootfsService : Service() {
     const val ACTION_DOWNLOAD_FULL = "trecompi.rootfs.DOWNLOAD_FULL"
     /** Do plugin (rootfsDownloadAddons): os complementos por cima da bancada instalada. */
     const val ACTION_DOWNLOAD_ADDONS = "trecompi.rootfs.DOWNLOAD_ADDONS"
+    /** Do plugin (rootfsCheckAddons): há complementos novos, e quanto baixar? */
+    const val ACTION_CHECK_ADDONS = "trecompi.rootfs.CHECK_ADDONS"
     /** Do plugin (rootfsCancel): para o download ou a extração da bancada completa. */
     const val ACTION_CANCEL = "trecompi.rootfs.CANCEL"
     const val EXTRA_TOKEN = "token"
     const val EXTRA_REPO = "repo"
+    /** Nos complementos: `all` (baixa e instala), `download` (só baixa) ou `apply` (instala o que já veio). */
+    const val EXTRA_MODE = "mode"
+    /** No `download`: para (e guarda o que veio) se a rede passar a ser de dados móveis. */
+    const val EXTRA_WIFI_ONLY = "wifi_only"
     private val running = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
 
@@ -97,8 +113,13 @@ class RootfsService : Service() {
     fun failedFile(ctx: Context) = File(ctx.filesDir, "rootfs.failed")
     /** As partes baixadas do GitHub, numa pasta por versão. */
     fun downloadDir(ctx: Context) = File(ctx.filesDir, "rootfs-download")
-    /** As partes dos complementos, numa pasta por versão. */
+    /**
+     * Os complementos baixados: `pieces/<sha256 da peça>/part-NNN`, o
+     * `manifest.json` delas e `ready` (a versão, quando todas vieram).
+     */
     fun addonsDownloadDir(ctx: Context) = File(ctx.filesDir, "rootfs-addons-download")
+    /** O resultado da última conferência dos complementos ([ACTION_CHECK_ADDONS]). */
+    fun addonsCheckFile(ctx: Context) = File(ctx.filesDir, "rootfs.addons.check")
 
     /** Os blocos do APK, em ordem numérica de sufixo (.00, .01 … .99, .100). */
     fun chunkNames(ctx: Context): List<String> =
@@ -141,7 +162,7 @@ class RootfsService : Service() {
         return null
       }
       val state = json.optString("state")
-      return json.takeIf { it.optString("kind") == "import" && state !in setOf("done", "error", "cancelled") }
+      return json.takeIf { it.optString("kind") == "import" && state !in setOf("done", "error", "cancelled", "staged") }
     }
 
     /**
@@ -216,6 +237,10 @@ class RootfsService : Service() {
   private var progressState = "extracting"
   /** Numa importação: `pick` (partes escolhidas) ou `download` (do GitHub). */
   private var progressVia = "pick"
+  /** Nos complementos: o [EXTRA_MODE] pedido. */
+  private var progressMode = "all"
+  /** O download só no Wi-Fi parou porque a rede virou de dados móveis. */
+  @Volatile private var pausedForMetered = false
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -230,6 +255,18 @@ class RootfsService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_CHECK_ADDONS) {
+      val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
+      val repo = intent.getStringExtra(EXTRA_REPO)?.takeIf { it.isNotBlank() } ?: RootfsDownload.DEFAULT_REPO
+      Thread({
+        try {
+          checkAddons(token, repo)
+        } finally {
+          if (!running.get()) stopSelf(startId)
+        }
+      }, "trecompi-addons-check").start()
+      return START_NOT_STICKY
+    }
     if (intent?.action == ACTION_CANCEL) {
       // Só a bancada completa para no meio; a extração do APK segue até o fim.
       if (running.get() && progressKind == "import") cancelRequested.set(true)
@@ -258,12 +295,14 @@ class RootfsService : Service() {
       val uris = if (import) clipUris(intent) else emptyList()
       val token = if (download || addons) intent?.getStringExtra(EXTRA_TOKEN).orEmpty() else ""
       val repo = intent?.getStringExtra(EXTRA_REPO)?.takeIf { it.isNotBlank() } ?: RootfsDownload.DEFAULT_REPO
+      val mode = intent?.getStringExtra(EXTRA_MODE)?.takeIf { it in setOf("download", "apply") } ?: "all"
+      val wifiOnly = intent?.getBooleanExtra(EXTRA_WIFI_ONLY, false) == true
       Thread({
         // Um download de gigabytes numa rede lenta passa fácil das 3 h.
         withWakeLock(if (download || addons) 12L else 3L) {
           when {
             download -> runDownload(token, repo)
-            addons -> runAddons(token, repo)
+            addons -> runAddons(token, repo, mode, wifiOnly)
             import -> runImport(uris)
             else -> runExtraction()
           }
@@ -367,6 +406,7 @@ class RootfsService : Service() {
       full.delete()
       addons.delete()
       addonsPending.delete()
+      RootfsImport.deleteTree(addonsState.dir)
     }
     if (root.exists()) RootfsImport.deleteTree(root)
     check(root.mkdirs()) { "não foi possível criar ${root.path}" }
@@ -408,7 +448,13 @@ class RootfsService : Service() {
    * passa pelo [RootfsImport.Targets] (nada grava fora de `root`, nem por um
    * link), e o tar não passa de `maxBytes` (o tamanho que o manifesto declara).
    */
-  private fun unpackEntries(counted: InputStream, root: File, maxBytes: Long = Long.MAX_VALUE) {
+  private fun unpackEntries(
+    counted: InputStream,
+    root: File,
+    maxBytes: Long = Long.MAX_VALUE,
+    skip: ((String) -> Boolean)? = null,
+    written: MutableList<String>? = null,
+  ) {
     val dirModes = ArrayList<Pair<File, Int>>()
     val targets = RootfsImport.Targets(root)
     ZstdInputStream(BufferedInputStream(counted, 1 shl 20)).use { zstd ->
@@ -417,6 +463,11 @@ class RootfsService : Service() {
         while (true) {
           val entry: TarArchiveEntry = tar.nextEntry ?: break
           val target = targets.of(entry.name) ?: continue
+          if (skip != null || written != null) {
+            val rel = entry.name.split('/').filter { it.isNotEmpty() && it != "." }.joinToString("/")
+            if (!entry.isDirectory) written?.add(rel)
+            if (skip?.invoke(rel) == true) continue
+          }
           when {
             entry.isDirectory -> {
               if (!RootfsImport.isRealDir(target)) {
@@ -555,6 +606,7 @@ class RootfsService : Service() {
     val cancelled = generateSequence(t) { it.cause }.any { it is RootfsDownload.Cancelled }
     if (!cancelled) Log.e(TAG, title, t)
     val message = when {
+      cancelled && pausedForMetered -> "pausado: a rede passou a ser de dados móveis. O que já veio fica guardado e continua no próximo Wi-Fi."
       cancelled -> if (progressVia == "download" || progressVia == "addons") {
         "cancelado. O que já foi baixado fica guardado: tocar em baixar de novo continua de onde parou."
       } else {
@@ -674,20 +726,32 @@ class RootfsService : Service() {
 
   // ── Complementos da bancada ────────────────────────────────────────────
 
-  private fun runAddons(token: String, repo: String) {
+  private fun runAddons(token: String, repo: String, mode: String, wifiOnly: Boolean) {
     val l = layout(this)
     progressKind = "import"
     progressVia = "addons"
+    progressMode = mode
     progressVersion = null
-    progressLabel = "Procurando os complementos no GitHub…"
-    progressState = "finding"
-    writeProgress("finding", 0, 0, null)
+    pausedForMetered = false
+    if (mode == "apply") {
+      progressLabel = "Instalando os complementos…"
+      progressState = "applying"
+    } else {
+      progressLabel = "Procurando os complementos no GitHub…"
+      progressState = "finding"
+    }
+    writeProgress(progressState, 0, 0, null)
     try {
-      if (token.isBlank()) throw RootfsImport.ImportError("falta o token do GitHub: guarde um em Token do GitHub")
+      if (mode != "apply" && token.isBlank()) throw RootfsImport.ImportError("falta o token do GitHub: guarde um em Token do GitHub")
       settleLeftovers()
-      val version = addons(l, token, repo)
-      writeProgress("done", 1, 1, null)
-      notifications.notify(NOTIFICATION_ID + 1, build("Complementos $version instalados na bancada.", 100, false))
+      val (version, installed) = addons(l, token, repo, mode, wifiOnly)
+      progressVersion = version
+      if (installed) {
+        writeProgress("done", 1, 1, null)
+        if (mode == "all") notifications.notify(NOTIFICATION_ID + 1, build("Complementos $version instalados na bancada.", 100, false))
+      } else {
+        writeProgress("staged", 0, 0, null)
+      }
     } catch (t: Throwable) {
       failImport(l, t, "Falha ao instalar os complementos")
     } finally {
@@ -700,25 +764,174 @@ class RootfsService : Service() {
 
   /**
    * Acha a release dos complementos, confere que é da bancada instalada,
-   * baixa, apaga o que eles mandam apagar e extrai por cima. Devolve a versão.
+   * baixa o que falta e instala (`all`); só baixa (`download`); ou instala o
+   * que já foi baixado (`apply`, que espera se o Linux está em uso).
+   * Devolve a versão e se ela ficou instalada.
    */
-  private fun addons(l: RootfsImport.Layout, token: String, repo: String): String {
+  private fun addons(l: RootfsImport.Layout, token: String, repo: String, mode: String, wifiOnly: Boolean): Pair<String, Boolean> {
     val installed = RootfsImport.readTrim(l.full)
     if (!l.isFull() || installed == null) {
       throw RootfsImport.ImportError("os complementos vão por cima da bancada completa: instale antes a bancada completa")
     }
-    val gh = RootfsDownload(token, repo, cancelled = { cancelRequested.get() })
-    val release = gh.find(RootfsDownload.ADDONS_SUFFIX)
-    val addons = gh.addons(release)
-    val manifest = addons.manifest
-    progressVersion = manifest.version
-    if (addons.baseVersion != installed) {
+    val root = addonsDownloadDir(this)
+    val addons = if (mode == "apply") {
+      staged(root) ?: throw RootfsImport.ImportError("não há complementos baixados para instalar: toque em Baixar complementos")
+    } else {
+      val paused = MeteredWatch { meteredNow() }
+      val gh = RootfsDownload(token, repo, cancelled = {
+        cancelRequested.get() || (wifiOnly && paused.metered().also { if (it) pausedForMetered = true })
+      })
+      val release = gh.find(RootfsDownload.ADDONS_SUFFIX)
+      val bytes = gh.manifestBytes(release)
+      val a = gh.addons(release, bytes)
+      progressVersion = a.manifest.version
+      checkBase(a, installed, release.tag)
+      if (a.format == 1) return legacyAddons(l, gh, release, a, root) to true
+      if (current(l, a)) {
+        RootfsImport.deleteTree(root)
+        return a.manifest.version to true
+      }
+      downloadPieces(l, gh, release, bytes, a, root)
+      a
+    }
+    progressVersion = addons.manifest.version
+    checkBase(addons, installed, "baixada")
+    if (current(l, addons)) {
+      RootfsImport.deleteTree(root)
+      return addons.manifest.version to true
+    }
+    if (mode == "download" || (mode == "apply" && prootBusy())) return addons.manifest.version to false
+    applyPieces(l, addons, root)
+    return addons.manifest.version to true
+  }
+
+  private fun checkBase(a: RootfsImport.Addons, installed: String, from: String) {
+    if (a.baseVersion != installed) {
       throw RootfsImport.ImportError(
-        "os complementos mais novos (${release.tag}) são da bancada ${addons.baseVersion} e a instalada é a $installed: " +
+        "os complementos mais novos ($from) são da bancada ${a.baseVersion} e a instalada é a $installed: " +
           "toque em Atualizar bancada completa antes, ou rode o workflow dos complementos para esta bancada"
       )
     }
-    val root = addonsDownloadDir(this)
+  }
+
+  /** Os complementos `a` já estão aplicados, inteiros, e nenhuma peça mudou. */
+  private fun current(l: RootfsImport.Layout, a: RootfsImport.Addons): Boolean =
+    RootfsImport.readTrim(l.addons) == a.manifest.version && !l.addonsPending.exists() &&
+      (a.format == 1 || RootfsImport.piecesNeeded(l.addonsState, a).isEmpty())
+
+  /** O arquivo de uma parte baixada: `pieces/<sha256 da peça>/part-NNN`. */
+  private fun pieceFile(root: File, piece: RootfsImport.Piece, i: Int) = File(File(root, "pieces/${piece.sha256}"), "part-%03d".format(i))
+
+  /**
+   * Baixa as peças que faltam (as outras partes que já vieram ficam), e
+   * grava o manifesto delas e o `ready`. Só sai sem exceção com tudo
+   * conferido pelo sha256.
+   */
+  private fun downloadPieces(
+    l: RootfsImport.Layout,
+    gh: RootfsDownload,
+    release: RootfsDownload.Release,
+    bytes: ByteArray,
+    a: RootfsImport.Addons,
+    root: File,
+  ) {
+    val needed = RootfsImport.piecesNeeded(l.addonsState, a)
+    root.mkdirs()
+    // Ficam só as partes das peças deste manifesto: as de uma versão
+    // anterior que nunca foi instalada não servem mais.
+    root.listFiles()?.filter { it.name != "pieces" }?.forEach { RootfsImport.deleteTree(it) }
+    val wanted = needed.map { it.sha256 }.toSet()
+    File(root, "pieces").listFiles()?.filter { it.name !in wanted }?.forEach { RootfsImport.deleteTree(it) }
+
+    val total = needed.sumOf { it.bytes }
+    val have = needed.sumOf { p -> p.parts.withIndex().sumOf { (i, part) -> minOf(pieceFile(root, p, i).length(), part.bytes) } }
+    val unpacked = needed.sumOf { it.uncompressedBytes }
+    val free = StatFs(filesDir.path).availableBytes
+    val need = (total - have) + unpacked + unpacked / 8 + (256L shl 20)
+    if (free < need) {
+      throw RootfsImport.ImportError(
+        "falta espaço: baixar (${RootfsImport.mib(total - have)}) e instalar os complementos precisa de " +
+          "${RootfsImport.mib(need)} livres e há ${RootfsImport.mib(free)}"
+      )
+    }
+    progressLabel = "Baixando os complementos…"
+    progressState = "downloading"
+    lastPercent = -1
+    var base = 0L
+    for (p in needed) {
+      for ((i, part) in p.parts.withIndex()) {
+        val dest = pieceFile(root, p, i)
+        dest.parentFile?.mkdirs()
+        gh.part(release.assets.getValue(part.name), part, dest) { got -> reportProgress(base + got, total) }
+        base += part.bytes
+      }
+    }
+    writeAtomic(File(root, "manifest.json"), bytes)
+    writeAtomic(File(root, "ready"), a.manifest.version.toByteArray())
+  }
+
+  /** Os complementos já baixados e prontos para instalar, ou `null`. */
+  private fun staged(root: File): RootfsImport.Addons? {
+    val version = RootfsImport.readTrim(File(root, "ready")) ?: return null
+    val a = try {
+      RootfsImport.parseAddons(File(root, "manifest.json").readBytes())
+    } catch (_: IOException) {
+      null
+    } ?: return null
+    if (a.format != 2 || a.manifest.version != version) return null
+    RootfsImport.validate(a)
+    return a
+  }
+
+  /** Instala as peças baixadas que ainda não estão no rootfs. */
+  private fun applyPieces(l: RootfsImport.Layout, a: RootfsImport.Addons, root: File) {
+    val needed = RootfsImport.piecesNeeded(l.addonsState, a)
+    for (p in needed) {
+      for ((i, part) in p.parts.withIndex()) {
+        if (pieceFile(root, p, i).length() != part.bytes) {
+          throw RootfsImport.ImportError("a peça ${p.name} dos complementos não terminou de baixar: toque em Baixar complementos")
+        }
+      }
+    }
+    val version = a.manifest.version
+    val total = needed.sumOf { it.bytes }
+    // Daqui em diante o rootfs em uso muda: sem o fim, rootfs.addons.pending
+    // fica e a próxima vez reaplica as peças que não ficaram inteiras.
+    progressLabel = "Instalando os complementos…"
+    progressState = "applying"
+    lastPercent = -1
+    writeProgress("applying", 0, total, null)
+    l.addonsPending.writeText(version)
+    l.addons.delete()
+    var base = 0L
+    RootfsImport.applyPieces(l.root, l.addonsState, a, needed.map { it.name }.toSet()) { piece, skip ->
+      var next = 0
+      val sequence = SequenceInputStream(object : java.util.Enumeration<InputStream> {
+        override fun hasMoreElements() = next < piece.parts.size
+        override fun nextElement(): InputStream = BufferedInputStream(FileInputStream(pieceFile(root, piece, next++)), 1 shl 20)
+      })
+      val written = ArrayList<String>()
+      val counted = CountingStream(sequence) { read -> reportProgress(base + read, total) }
+      unpackEntries(counted, l.root, piece.uncompressedBytes, skip, written)
+      base += piece.bytes
+      Log.i(TAG, "complementos: peça ${piece.name} aplicada (${written.size} arquivos)")
+      written
+    }
+    File(l.root, "tmp").apply { mkdirs(); chmod(this, 0x1FF) }
+    l.addons.writeText(version)
+    l.addonsPending.delete()
+    RootfsImport.deleteTree(root)
+  }
+
+  /** Os complementos de formato 1: um pacote só, baixado e extraído por cima. */
+  private fun legacyAddons(
+    l: RootfsImport.Layout,
+    gh: RootfsDownload,
+    release: RootfsDownload.Release,
+    addons: RootfsImport.Addons,
+    root: File,
+  ): String {
+    val manifest = addons.manifest
     if (RootfsImport.readTrim(l.addons) == manifest.version && !l.addonsPending.exists()) {
       RootfsImport.deleteTree(root)
       return manifest.version
@@ -755,6 +968,7 @@ class RootfsService : Service() {
     writeProgress("applying", 0, manifest.bytes, null)
     l.addonsPending.writeText(manifest.version)
     l.addons.delete()
+    RootfsImport.deleteTree(l.addonsState.dir)
     val removed = RootfsImport.applyRemoved(l.root, addons.removed)
     Log.i(TAG, "complementos ${manifest.version}: $removed caminhos apagados")
     var next = 0
@@ -768,6 +982,102 @@ class RootfsService : Service() {
     l.addonsPending.delete()
     RootfsImport.deleteTree(root)
     return manifest.version
+  }
+
+  /**
+   * Confere a release dos complementos sem baixar as peças: se ela é desta
+   * bancada, se já está instalada, quais peças faltam e quantos bytes. Vai
+   * para `rootfs.addons.check`.
+   */
+  private fun checkAddons(token: String, repo: String) {
+    val l = layout(this)
+    val out = JSONObject().put("checked", System.currentTimeMillis()).put("metered", meteredNow())
+    try {
+      if (token.isBlank()) throw RootfsImport.ImportError("falta o token do GitHub")
+      val installed = RootfsImport.readTrim(l.full)
+      if (!l.isFull() || installed == null) {
+        out.put("state", "no-bench")
+      } else {
+        val gh = RootfsDownload(token, repo, sleep = { Thread.sleep(minOf(it, 5_000L)) })
+        val release = gh.find(RootfsDownload.ADDONS_SUFFIX)
+        val a = gh.addons(release)
+        val root = addonsDownloadDir(this)
+        out.put("state", "ok")
+          .put("tag", release.tag)
+          .put("version", a.manifest.version)
+          .put("format", a.format)
+          .put("baseMatches", a.baseVersion == installed)
+          .put("current", current(l, a))
+          .put("failed", JSONArray(a.failed))
+        if (a.format == 2) {
+          val needed = RootfsImport.piecesNeeded(l.addonsState, a)
+          val have = needed.sumOf { p -> p.parts.withIndex().sumOf { (i, part) -> minOf(pieceFile(root, p, i).length(), part.bytes) } }
+          out.put("pieces", JSONArray(needed.map { it.name }))
+            .put("bytes", needed.sumOf { it.bytes } - have)
+            .put("staged", RootfsImport.readTrim(File(root, "ready")) == a.manifest.version)
+        } else {
+          out.put("pieces", JSONArray()).put("bytes", a.manifest.bytes).put("staged", false)
+        }
+      }
+    } catch (t: Throwable) {
+      Log.w(TAG, "conferindo os complementos: ${t.message}")
+      out.put("state", "error").put("error", t.message ?: t.javaClass.simpleName)
+    }
+    try {
+      writeAtomic(addonsCheckFile(this), out.toString().toByteArray())
+    } catch (e: IOException) {
+      Log.w(TAG, "rootfs.addons.check: ${e.message}")
+    }
+  }
+
+  /** A rede em uso é cobrada por dados (ou não há rede). */
+  private fun meteredNow(): Boolean = getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
+
+  /** [meteredNow] no máximo a cada 3 s: o download pergunta a cada bloco lido. */
+  private class MeteredWatch(private val read: () -> Boolean) {
+    private var at = 0L
+    private var last = false
+
+    fun metered(): Boolean {
+      val now = System.currentTimeMillis()
+      if (now - at >= 3000) {
+        at = now
+        last = read()
+      }
+      return last
+    }
+  }
+
+  /**
+   * Algum processo do PRoot deste app está rodando (terminal, a IA, "Baixar
+   * o que falta"): os complementos não mudam o rootfs debaixo dele. Só os
+   * processos do próprio app aparecem em /proc.
+   */
+  private fun prootBusy(): Boolean {
+    val lib = applicationInfo.nativeLibraryDir
+    val names = setOf("$lib/libproot.so", "$lib/libproot-loader.so")
+    for (d in File("/proc").listFiles() ?: return false) {
+      if (d.name.toIntOrNull() == null) continue
+      val exe = try {
+        Os.readlink("${d.path}/exe")
+      } catch (_: ErrnoException) {
+        null
+      }
+      if (exe in names) return true
+      val argv0 = try {
+        File(d, "cmdline").readBytes().takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.UTF_8)
+      } catch (_: IOException) {
+        ""
+      }
+      if (argv0 in names) return true
+    }
+    return false
+  }
+
+  private fun writeAtomic(f: File, bytes: ByteArray) {
+    val tmp = File(f.path + ".tmp")
+    tmp.writeBytes(bytes)
+    if (!tmp.renameTo(f)) throw IOException("não foi possível gravar ${f.path}")
   }
 
   /** O manifesto da bancada completa, ou `null` se o arquivo não é um. */
@@ -940,6 +1250,7 @@ class RootfsService : Service() {
       .put("total", total)
       .put("version", progressVersion ?: bundledVersion(this))
     if (progressKind == "import") json.put("via", progressVia)
+    if (progressKind == "import" && progressVia == "addons") json.put("mode", progressMode)
     if (error != null) json.put("error", error)
     try {
       val tmp = File(filesDir, "rootfs.progress.tmp")

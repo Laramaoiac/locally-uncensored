@@ -1413,19 +1413,39 @@ export const rootfsDownloadFull: (() => Promise<void>) | undefined = onAndroid()
     }
   : undefined
 
+/** How far `rootfsDownloadAddons` goes. */
+export interface AddonsRun {
+  /** `all` (download and install, the default), `download` (download only) or `apply` (install what came). */
+  mode?: 'all' | 'download' | 'apply'
+  /** With `download`: stop (keeping what came) when the network turns metered. */
+  wifiOnly?: boolean
+}
+
 /**
  * Trecompi Studio: the add-ons of the full bench (the repositories it only
  * carried as source, built for ARM64 by CI) from the newest
  * `rootfs-addons-arm64` release. The RootfsService checks they were built on
- * the installed bench, downloads them with the token from the vault and
- * applies them over it. `rootfs_status` follows it
- * (`progress.via === 'addons'`). Rejects without a token.
+ * the installed bench, downloads only the pieces that changed with the token
+ * from the vault and applies them over it. `rootfs_status` follows it
+ * (`progress.via === 'addons'`; a download-only run ends in `staged`).
+ * Rejects without a token (except `apply`).
  *
  * Exists on Android only and is `undefined` everywhere else.
  */
-export const rootfsDownloadAddons: (() => Promise<void>) | undefined = onAndroid()
+export const rootfsDownloadAddons: ((run?: AddonsRun) => Promise<void>) | undefined = onAndroid()
+  ? async (run?: AddonsRun) => {
+      await call('rootfs_download_addons', { mode: run?.mode ?? 'all', wifiOnly: run?.wifiOnly ?? false })
+    }
+  : undefined
+
+/**
+ * Trecompi Studio: asks the RootfsService whether newer add-ons exist for
+ * the installed bench and how much is left to download, without downloading.
+ * The answer arrives in `rootfs_status` (`addonsCheck`). Android only.
+ */
+export const rootfsCheckAddons: (() => Promise<void>) | undefined = onAndroid()
   ? async () => {
-      await call('rootfs_download_addons')
+      await call('rootfs_check_addons')
     }
   : undefined
 

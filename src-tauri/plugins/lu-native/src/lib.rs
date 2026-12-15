@@ -599,6 +599,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::rootfs_import_full,
             commands::rootfs_download_full,
             commands::rootfs_download_addons,
+            commands::rootfs_check_addons,
             commands::rootfs_cancel,
         ])
         .setup(|app, api| {

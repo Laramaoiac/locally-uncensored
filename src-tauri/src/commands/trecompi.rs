@@ -491,10 +491,16 @@ pub async fn rootfs_status(state: State<'_, Trecompi>) -> Result<Value, String> 
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let version = exec.extracted_version();
     let full = is_full(&state.files_dir, version.as_deref());
+    let addons_check = std::fs::read_to_string(state.files_dir.join("rootfs.addons.check"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
     Ok(json!({
         "ready": exec.ready(),
         "full": full,
         "addons": if full { addons_version(&state.files_dir) } else { None },
+        "addonsPending": full && state.files_dir.join("rootfs.addons.pending").exists(),
+        "addonsCheck": addons_check,
+        "busy": exec.processes_running(),
         "version": version,
         "prootPresent": exec.proot.is_file(),
         "progress": progress,

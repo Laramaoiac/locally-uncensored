@@ -16,21 +16,33 @@
  * Com a bancada completa instalada aparece "Baixar complementos": os
  * repositórios que ela trazia só como código (Anaconda, blutter, GhidraMCP,
  * CTFAK 2.0, nuclearrt, Source Explorer, gdsdecomp, Ruffle, FEX), compilados
- * para ARM64 no CI. Vêm de uma release `rootfs-addons-arm64`, só com o que
- * muda, e são aplicados por cima da bancada, sem trocar o rootfs.
+ * para ARM64 no CI. Vêm de uma release `rootfs-addons-arm64`, em peças, e
+ * são aplicados por cima da bancada, sem trocar o rootfs. Uma vez por dia o
+ * app confere se há peças novas: no Wi-Fi baixa sozinho só as que mudaram e
+ * instala com o Linux parado; em dados móveis pergunta antes
+ * (useAddonsAutoUpdate).
  *
  * O andamento vem de `rootfs_status`, lido a cada 2 s enquanto roda. Continua
  * com o app fechado (serviço em primeiro plano).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri } from '../api/in-tauri'
-import { rootfsCancel, rootfsDownloadAddons, rootfsDownloadFull, rootfsImportFull } from '../lib/lu-native'
+import { useAddonsAutoUpdate } from '../hooks/useAddonsAutoUpdate'
+import {
+  rootfsCancel,
+  rootfsCheckAddons,
+  rootfsDownloadAddons,
+  rootfsDownloadFull,
+  rootfsImportFull,
+  type AddonsRun,
+} from '../lib/lu-native'
 import { useGithubToken } from '../lib/trecompi/github-token'
 import {
   importCancellable,
   importFinished,
   importRunning,
   importText,
+  size,
   type RootfsStatus,
 } from '../lib/trecompi/rootfs-full'
 import { GithubTokenForm } from './TrecompiGithubToken'
@@ -108,9 +120,19 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
     const downloaded = progress.via === 'download'
     if (progress.via === 'addons') {
       const version = progress.version ? ` ${progress.version}` : ''
+      const background = progress.mode === 'download' || progress.mode === 'apply'
       if (progress.state === 'done') {
         noticeRef.current(
           `Complementos${version} instalados na bancada. O que cada um compilou está em /opt/workbench/COMPLEMENTOS.txt.`,
+        )
+      } else if (progress.state === 'staged') {
+        noticeRef.current(
+          `Atualização dos complementos${version} baixada. Ela instala sozinha quando o Linux estiver parado (sem terminal aberto nem tarefa rodando).`,
+        )
+      } else if (background) {
+        noticeRef.current(
+          `Complementos: ${progress.error || (progress.state === 'cancelled' ? 'atualização parada' : 'a atualização falhou')}`,
+          progress.state === 'error' ? 'error' : 'default',
         )
       } else if (progress.state === 'cancelled') {
         noticeRef.current(
@@ -210,6 +232,36 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
     }
   }
 
+  const startAddons = useCallback(
+    async (run: AddonsRun) => {
+      if (!rootfsDownloadAddons) return false
+      setStarting(true)
+      try {
+        await rootfsDownloadAddons(run)
+        follow()
+        return true
+      } catch (e) {
+        noticeRef.current(`Complementos: ${String(e)}`, 'error')
+        return false
+      } finally {
+        setStarting(false)
+      }
+    },
+    // follow só lê refs e o progresso do momento.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [progress],
+  )
+
+  const updates = useAddonsAutoUpdate({
+    enabled: isTauri() && canAddons && typeof rootfsCheckAddons === 'function' && hasToken,
+    status,
+    refresh,
+    idle: !watching && !starting,
+    start: startAddons,
+    onNotice,
+  })
+  const plan = updates.plan
+
   const cancel = async () => {
     try {
       await rootfsCancel?.()
@@ -220,6 +272,9 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
 
   if (!available || !isTauri()) return null
   if (!show && !watching && !failure) return null
+
+  const offer = plan.kind === 'offer' && !updates.dismissed && !watching && !starting ? plan : null
+  const waiting = plan.kind === 'install' && status?.busy === true && !watching ? plan : null
 
   const notReady = status !== null && !status.ready
   const busy = watching || starting
@@ -294,6 +349,17 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
             {downloading || addonsRunning ? 'Parar download' : 'Cancelar'}
           </button>
         ) : null}
+        {canAddons && rootfsCheckAddons && status?.full && hasToken ? (
+          <label className="m-tcb-check" title="Uma vez por dia confere se há complementos novos; no Wi-Fi baixa só o que mudou e instala com o Linux parado. Em dados móveis pergunta antes.">
+            <input
+              type="checkbox"
+              checked={updates.auto}
+              onChange={(e) => updates.setAuto(e.target.checked)}
+              data-testid="m-trecompi-addons-auto"
+            />
+            Atualizar sozinho no Wi-Fi
+          </label>
+        ) : null}
         {canDownload && !hasToken && !watching ? (
           <button
             type="button"
@@ -313,6 +379,29 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
           savedText='Token do GitHub guardado no cofre do Android. Toque em "Baixar bancada completa".'
           onSaved={() => setTokenOpen(false)}
         />
+      ) : null}
+      {offer ? (
+        <div className="m-tcb-offer" data-testid="m-trecompi-addons-offer">
+          <span>
+            {`Complementos novos (${offer.version}): ${size(offer.bytes)} para baixar.`}
+            {offer.metered ? ' Você está em dados móveis.' : ''}
+          </span>{' '}
+          <button
+            type="button"
+            onClick={() => void startAddons(status?.addonsCheck?.format === 2 ? { mode: 'download' } : { mode: 'all' })}
+            data-testid="m-trecompi-addons-offer-yes"
+          >
+            Atualizar
+          </button>{' '}
+          <button type="button" onClick={updates.dismiss} data-testid="m-trecompi-addons-offer-no">
+            Agora não
+          </button>
+        </div>
+      ) : null}
+      {waiting ? (
+        <div className="m-tcb-wait" data-testid="m-trecompi-addons-waiting">
+          {`Atualização dos complementos ${waiting.version} baixada: instala sozinha quando o Linux estiver parado. Feche o terminal e espere as tarefas acabarem.`}
+        </div>
       ) : null}
       {watching ? (
         <div className="m-tcb-line" data-testid="m-trecompi-full-line">

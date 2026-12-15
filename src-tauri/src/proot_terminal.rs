@@ -60,6 +60,9 @@ impl Terminals {
         if !self.exec.ready() {
             return Err("O Linux embarcado ainda não está pronto (extração do rootfs não concluída).".into());
         }
+        if let Some(why) = self.exec.blocked() {
+            return Err(format!("O Linux embarcado está ocupado: {why}."));
+        }
         {
             let sessions = self.sessions.lock().map_err(|_| "sessões indisponíveis".to_string())?;
             if sessions.contains_key(&id) {

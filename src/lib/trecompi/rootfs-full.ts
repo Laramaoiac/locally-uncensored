@@ -12,6 +12,11 @@ export interface RootfsProgress {
    * do GitHub) ou `addons` (os complementos, por cima da bancada instalada).
    */
   via?: 'pick' | 'download' | 'addons'
+  /**
+   * Nos complementos: `all` (baixa e instala), `download` (só baixa, e
+   * termina em `staged`) ou `apply` (instala o que já veio).
+   */
+  mode?: 'all' | 'download' | 'apply'
   state: string
   done: number
   total: number
@@ -28,6 +33,74 @@ export interface RootfsStatus {
   version: string | null
   prootPresent: boolean
   progress: RootfsProgress | null
+  /** Uma instalação dos complementos parou no meio e precisa terminar. */
+  addonsPending?: boolean
+  /** A última conferência dos complementos (`rootfsCheckAddons`). */
+  addonsCheck?: AddonsCheck | null
+  /** Algum processo do Linux embarcado está rodando agora. */
+  busy?: boolean
+}
+
+/** O que o RootfsService achou ao conferir os complementos, sem baixar. */
+export interface AddonsCheck {
+  /** Quando conferiu (ms desde 1970). */
+  checked: number
+  /** A rede era de dados móveis (ou não havia rede). */
+  metered: boolean
+  state: 'ok' | 'no-bench' | 'error'
+  error?: string
+  tag?: string
+  version?: string
+  /** 1: o pacote inteiro; 2: em peças, só as que mudaram. */
+  format?: number
+  /** Os complementos são da bancada instalada. */
+  baseMatches?: boolean
+  /** Já estão instalados, inteiros. */
+  current?: boolean
+  failed?: string[]
+  /** As peças que faltam. */
+  pieces?: string[]
+  /** Quanto falta baixar. */
+  bytes?: number
+  /** Já baixados, esperando para instalar. */
+  staged?: boolean
+}
+
+/** O que fazer com os complementos agora. */
+export type AddonsPlan =
+  | { kind: 'none' }
+  /** Já baixados: instalar com o Linux parado. */
+  | { kind: 'install'; version: string }
+  /** No Wi-Fi, com a atualização automática ligada: baixar sem perguntar. */
+  | { kind: 'download'; version: string; bytes: number }
+  /** Perguntar antes (dados móveis, automática desligada ou pacote inteiro). */
+  | { kind: 'offer'; version: string; bytes: number; metered: boolean }
+
+/**
+ * Decide, pela última conferência e pelo estado da bancada, se há
+ * complementos novos e o que fazer com eles. `auto`: "Atualizar sozinho no
+ * Wi-Fi" ligado.
+ */
+export function addonsPlan(status: RootfsStatus | null, auto: boolean): AddonsPlan {
+  const check = status?.addonsCheck
+  if (!status?.full || !check || check.state !== 'ok' || !check.version || !check.baseMatches) return { kind: 'none' }
+  const p = status.progress
+  const installed = status.addons === check.version && !status.addonsPending
+  if (check.current || installed) return { kind: 'none' }
+  const piecewise = check.format === 2
+  const staged =
+    piecewise &&
+    (check.staged === true || (p?.via === 'addons' && p.state === 'staged' && p.version === check.version))
+  if (staged) return { kind: 'install', version: check.version }
+  const bytes = Math.max(0, check.bytes ?? 0)
+  if (piecewise && auto && !check.metered) return { kind: 'download', version: check.version, bytes }
+  return { kind: 'offer', version: check.version, bytes, metered: check.metered }
+}
+
+/** `85 MB` ou `1,2 GB`. */
+export function size(bytes: number): string {
+  if (bytes >= 2 ** 30) return gb(bytes)
+  return `${Math.max(1, Math.round(bytes / 2 ** 20))} MB`
 }
 
 const RUNNING: ReadonlyArray<string> = ['finding', 'downloading', 'verifying', 'extracting', 'applying', 'merging', 'cleaning']
@@ -44,9 +117,12 @@ export function importCancellable(p: RootfsProgress | null | undefined): boolean
   return p?.kind === 'import' && CANCELLABLE.includes(p.state)
 }
 
-/** `done`, `error` ou `cancelled` de uma importação. */
+/** `done`, `error`, `cancelled` ou `staged` (complementos baixados, para instalar depois) de uma importação. */
 export function importFinished(p: RootfsProgress | null | undefined): p is RootfsProgress {
-  return p?.kind === 'import' && (p.state === 'done' || p.state === 'error' || p.state === 'cancelled')
+  return (
+    p?.kind === 'import' &&
+    (p.state === 'done' || p.state === 'error' || p.state === 'cancelled' || p.state === 'staged')
+  )
 }
 
 /** `5,3 GB`: o separador decimal do português. */
@@ -86,13 +162,14 @@ export function importText(p: RootfsProgress): string {
 
 /** A linha da barra com os complementos. */
 function addonsText(p: RootfsProgress): string {
+  const what = p.mode === 'download' ? 'a atualização dos complementos' : 'os complementos'
   switch (p.state) {
     case 'finding':
       return 'Procurando os complementos nas releases do GitHub…'
     case 'downloading':
       return p.total > 0
-        ? `Baixando os complementos…${percent(p)} (${gb(p.done)} de ${gb(p.total)})`
-        : 'Baixando os complementos…'
+        ? `Baixando ${what}…${percent(p)} (${size(p.done)} de ${size(p.total)})`
+        : `Baixando ${what}…`
     case 'applying':
       return `Instalando os complementos na bancada…${percent(p)} (não feche o app até o fim)`
     default:

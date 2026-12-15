@@ -81,6 +81,7 @@ const COMMANDS: &[&str] = &[
     "rootfs_download_full",
     // … e os complementos (repositórios compilados) por cima dela
     "rootfs_download_addons",
+    "rootfs_check_addons",
     "rootfs_cancel",
 ];
 

@@ -57,5 +57,6 @@ permissions = [
   "allow-rootfs-import-full",
   "allow-rootfs-download-full",
   "allow-rootfs-download-addons",
+  "allow-rootfs-check-addons",
   "allow-rootfs-cancel",
 ]

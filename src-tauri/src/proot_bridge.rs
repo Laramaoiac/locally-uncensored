@@ -240,6 +240,37 @@ impl RootfsExec {
     pub fn ready(&self) -> bool {
         self.proot.is_file() && self.extracted_version().is_some() && self.host_path("/usr/bin/env").exists()
     }
+
+    /// Por que nada novo roda no Debian agora: o RootfsService está
+    /// aplicando os complementos por cima dele (`rootfs.progress`).
+    pub fn blocked(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.rootfs.parent()?.join("rootfs.progress")).ok()?;
+        let p: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let applying = p["kind"] == "import" && p["via"] == "addons" && p["state"] == "applying";
+        applying.then(|| "os complementos da bancada estão sendo instalados no Linux local: espere terminar (alguns minutos)".to_string())
+    }
+
+    /// Algum processo do PRoot deste app está rodando (terminal, a IA,
+    /// "Baixar o que falta"). No Android, /proc só mostra os do próprio app.
+    pub fn processes_running(&self) -> bool {
+        let names: Vec<&Path> = std::iter::once(self.proot.as_path()).chain(self.loader.as_deref()).collect();
+        let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+        for entry in dir.flatten() {
+            if !entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let path = entry.path();
+            if std::fs::read_link(path.join("exe")).is_ok_and(|exe| names.contains(&exe.as_path())) {
+                return true;
+            }
+            let argv0 = std::fs::read(path.join("cmdline")).unwrap_or_default();
+            let argv0 = argv0.split(|b| *b == 0).next().unwrap_or_default();
+            if names.iter().any(|n| n.as_os_str().as_encoded_bytes() == argv0) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -448,6 +479,9 @@ impl ProotBridge {
         if !self.exec.ready() {
             return Err("O Linux embarcado ainda não está pronto (extração do rootfs não concluída).".into());
         }
+        if let Some(why) = self.exec.blocked() {
+            return Err(format!("O Linux embarcado está ocupado: {why}."));
+        }
         let started = std::time::Instant::now();
         let _ = std::fs::create_dir_all(self.exec.host_path(GUEST_WORKSPACE));
         let env: Vec<(&str, &str)> = req.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -616,6 +650,61 @@ pub fn shell_quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exec_in(root: &Path, proot: PathBuf) -> RootfsExec {
+        RootfsExec {
+            proot,
+            loader: None,
+            rootfs: root.join("rootfs"),
+            workspace: root.join("workspace"),
+            proot_tmp: root.join("tmp"),
+            same_path_binds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn nothing_new_runs_while_the_addons_are_applied() {
+        let root = std::env::temp_dir().join(format!("lu-proot-blocked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("rootfs")).unwrap();
+        let e = exec_in(&root, "/x/libproot.so".into());
+        assert_eq!(e.blocked(), None);
+        let progress = |state: &str| {
+            let json = format!(r#"{{"kind":"import","via":"addons","state":"{state}","done":0,"total":0}}"#);
+            std::fs::write(root.join("rootfs.progress"), json).unwrap();
+        };
+        progress("applying");
+        assert!(e.blocked().is_some_and(|why| why.contains("complementos")));
+        progress("downloading");
+        assert_eq!(e.blocked(), None);
+        progress("staged");
+        assert_eq!(e.blocked(), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_running_proot_is_seen_in_proc() {
+        if !Path::new("/proc/self/exe").exists() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("lu-proot-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = root.join("libproot.so");
+        std::fs::copy("/bin/sleep", &fake).unwrap();
+        let e = exec_in(&root, fake.clone());
+        assert!(!e.processes_running());
+        let mut child = std::process::Command::new(&fake).arg("30").spawn().unwrap();
+        let seen = (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            e.processes_running()
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(seen, "o processo de {} não apareceu em /proc", fake.display());
+        assert!(!e.processes_running());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn short_output_passes_untouched() {

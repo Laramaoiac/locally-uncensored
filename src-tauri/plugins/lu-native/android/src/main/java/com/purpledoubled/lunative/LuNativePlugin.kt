@@ -84,6 +84,14 @@ class BackArgs {
 }
 
 @InvokeArg
+class AddonsArgs {
+  /** `all` (baixa e instala), `download` (só baixa) ou `apply` (instala o que já veio). */
+  var mode: String? = null
+  /** No `download`: para se a rede passar a ser de dados móveis. */
+  var wifiOnly: Boolean = false
+}
+
+@InvokeArg
 class KindArgs {
   var kind: String? = null
 }
@@ -1272,11 +1280,28 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun rootfsDownloadFull(invoke: Invoke) = startRootfsDownload(invoke, ROOTFS_DOWNLOAD_ACTION)
 
-  /** Os complementos da bancada (release `rootfs-addons-arm64`), por cima da bancada instalada. */
+  /**
+   * Os complementos da bancada (release `rootfs-addons-arm64`), por cima da
+   * bancada instalada. `mode` `apply` instala o que já foi baixado e não
+   * precisa do token.
+   */
   @Command
-  fun rootfsDownloadAddons(invoke: Invoke) = startRootfsDownload(invoke, ROOTFS_ADDONS_ACTION)
+  fun rootfsDownloadAddons(invoke: Invoke) {
+    val args = invoke.parseArgs(AddonsArgs::class.java)
+    val mode = args.mode?.takeIf { it in setOf("download", "apply") } ?: "all"
+    startRootfsDownload(invoke, ROOTFS_ADDONS_ACTION, needsToken = mode != "apply") {
+      putExtra("mode", mode).putExtra("wifi_only", args.wifiOnly)
+    }
+  }
 
-  private fun startRootfsDownload(invoke: Invoke, action: String) {
+  /**
+   * Confere se há complementos novos e quanto baixar, sem baixar nada. O
+   * serviço grava a resposta em `rootfs.addons.check`, que `rootfs_status`
+   * devolve. Só com o app aberto (o Android não deixa um app em segundo
+   * plano subir serviço que não está em primeiro plano).
+   */
+  @Command
+  fun rootfsCheckAddons(invoke: Invoke) {
     worker.execute {
       try {
         val token = secrets.get(GITHUB_TOKEN_ACCOUNT)?.trim()
@@ -1285,7 +1310,27 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
           return@execute
         }
         val component = rootfsService() ?: throw IllegalStateException("este app não tem o serviço do Linux embarcado")
-        val service = Intent(action).setComponent(component).putExtra("token", token)
+        activity.startService(Intent(ROOTFS_CHECK_ADDONS_ACTION).setComponent(component).putExtra("token", token))
+        val ret = JSObject()
+        ret.put("started", true)
+        invoke.resolve(ret)
+      } catch (e: Exception) {
+        invoke.reject("A conferência dos complementos não começou: ${e.message}")
+      }
+    }
+  }
+
+  private fun startRootfsDownload(invoke: Invoke, action: String, needsToken: Boolean = true, extras: Intent.() -> Unit = {}) {
+    worker.execute {
+      try {
+        val token = secrets.get(GITHUB_TOKEN_ACCOUNT)?.trim()
+        if (needsToken && token.isNullOrEmpty()) {
+          invoke.reject("Falta o token do GitHub: guarde um em Token do GitHub.")
+          return@execute
+        }
+        val component = rootfsService() ?: throw IllegalStateException("este app não tem o serviço do Linux embarcado")
+        val service = Intent(action).setComponent(component).putExtra("token", token.orEmpty())
+        service.extras()
         if (Build.VERSION.SDK_INT >= 26) activity.startForegroundService(service) else activity.startService(service)
         val ret = JSObject()
         ret.put("started", true)
@@ -1509,6 +1554,7 @@ class LuNativePlugin(private val activity: Activity) : Plugin(activity) {
     private const val ROOTFS_IMPORT_ACTION = "trecompi.rootfs.IMPORT_FULL"
     private const val ROOTFS_DOWNLOAD_ACTION = "trecompi.rootfs.DOWNLOAD_FULL"
     private const val ROOTFS_ADDONS_ACTION = "trecompi.rootfs.DOWNLOAD_ADDONS"
+    private const val ROOTFS_CHECK_ADDONS_ACTION = "trecompi.rootfs.CHECK_ADDONS"
     private const val ROOTFS_CANCEL_ACTION = "trecompi.rootfs.CANCEL"
     /** A chave do token do GitHub do Trecompi no cofre (a mesma de trecompi_set_api_key). */
     private const val GITHUB_TOKEN_ACCOUNT = "trecompi.github"

@@ -7,10 +7,20 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type { RootfsProgress, RootfsStatus } from '../../lib/trecompi/rootfs-full'
+import type { AddonsRun } from '../../lib/lu-native'
+import type { AddonsCheck, RootfsProgress, RootfsStatus } from '../../lib/trecompi/rootfs-full'
 
 const picker = vi.hoisted(() => ({ answer: null as { files: number } | null, calls: 0 }))
-const gh = vi.hoisted(() => ({ downloads: 0, addons: 0, cancels: 0, fail: '' }))
+const gh = vi.hoisted(() => ({
+  downloads: 0,
+  addons: 0,
+  cancels: 0,
+  checks: 0,
+  fail: '',
+  runs: [] as Array<AddonsRun | undefined>,
+  // O que o RootfsService grava em rootfs.addons.check ao conferir.
+  check: null as null | ((now: number) => AddonsCheck),
+}))
 
 vi.mock('../../api/in-tauri', () => ({ isTauri: () => true }))
 vi.mock('../../lib/lu-native', () => ({
@@ -22,9 +32,16 @@ vi.mock('../../lib/lu-native', () => ({
     if (gh.fail) throw new Error(gh.fail)
     gh.downloads += 1
   },
-  rootfsDownloadAddons: async () => {
+  rootfsDownloadAddons: async (run?: AddonsRun) => {
     if (gh.fail) throw new Error(gh.fail)
     gh.addons += 1
+    gh.runs.push(run)
+  },
+  rootfsCheckAddons: async () => {
+    gh.checks += 1
+    status.addonsCheck = gh.check
+      ? gh.check(Date.now())
+      : { checked: Date.now(), metered: false, state: 'ok', version: 'fedcba9876543210', format: 2, baseMatches: true, current: true }
   },
   rootfsCancel: async () => {
     gh.cancels += 1
@@ -84,7 +101,11 @@ beforeEach(() => {
   gh.downloads = 0
   gh.addons = 0
   gh.cancels = 0
+  gh.checks = 0
   gh.fail = ''
+  gh.runs = []
+  gh.check = null
+  localStorage.clear()
   hasToken = true
   saved.length = 0
   ;(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke: fakeInvoke, transformCallback: () => 0 }
@@ -134,7 +155,9 @@ describe('Bancada completa no Linux local', () => {
     expect(screen.getByTestId('m-trecompi-full-download').textContent).toBe('Atualizar bancada completa')
     expect(screen.getByTestId('m-trecompi-full').textContent).toBe('Já baixei as partes')
 
-    // Terminou: não fica consultando o Rust à toa.
+    // Terminou: lê uma vez a conferência diária dos complementos e não fica
+    // consultando o Rust à toa.
+    await tick(3000)
     const calls = statusCalls
     await tick(10_000)
     expect(statusCalls).toBe(calls)
@@ -386,5 +409,122 @@ describe('Complementos: os repositórios que a bancada só trazia como código',
     expect(screen.getByTestId('m-trecompi-full-failure').textContent).toContain('Complementos: os complementos são para a bancada')
     expect(notices.at(-1)?.[1]).toBe('error')
     expect(screen.getByTestId('m-trecompi-addons-download').textContent).toBe('Baixar complementos')
+  })
+})
+
+describe('Complementos: conferência diária e atualização sozinha', () => {
+  const MIB = 2 ** 20
+  const NEW = '00aa11bb22cc33dd'
+
+  function newer(over: Partial<AddonsCheck> = {}) {
+    return (now: number): AddonsCheck => ({
+      checked: now,
+      metered: false,
+      state: 'ok',
+      tag: 'rootfs-addons-arm64-9',
+      version: NEW,
+      format: 2,
+      baseMatches: true,
+      current: false,
+      failed: [],
+      pieces: ['anaconda', 'estado'],
+      bytes: 50 * MIB,
+      staged: false,
+      ...over,
+    })
+  }
+
+  beforeEach(() => {
+    status = { ...status, full: true, addons: 'fedcba9876543210', busy: false }
+  })
+
+  it('no Wi-Fi baixa só o que mudou e instala quando o Linux para', async () => {
+    gh.check = newer()
+    const notices = await mount()
+    expect(gh.checks).toBe(1)
+    await tick(3000)
+    expect(gh.runs).toEqual([{ mode: 'download', wifiOnly: true }])
+    expect(notices.at(-1)?.[0]).toContain('baixando só o que mudou no Wi-Fi')
+
+    status.progress = progress({ via: 'addons', mode: 'download', state: 'downloading', done: 25 * MIB, total: 50 * MIB })
+    await tick()
+    expect(screen.getByTestId('m-trecompi-full-line').textContent).toBe(
+      'Baixando a atualização dos complementos… 50% (25 MB de 50 MB)',
+    )
+
+    // Baixou com um terminal aberto: espera o Linux parar.
+    status = { ...status, busy: true, progress: progress({ via: 'addons', mode: 'download', state: 'staged', version: NEW }) }
+    await tick()
+    expect(notices.at(-1)?.[0]).toContain(`Atualização dos complementos ${NEW} baixada`)
+    expect(screen.getByTestId('m-trecompi-addons-waiting').textContent).toContain('Feche o terminal')
+    await tick(30_000)
+    expect(gh.runs).toHaveLength(1)
+
+    status = { ...status, busy: false }
+    await tick(15_000)
+    expect(gh.runs.at(-1)).toEqual({ mode: 'apply' })
+    expect(screen.queryByTestId('m-trecompi-addons-waiting')).toBeNull()
+
+    status = { ...status, addons: NEW, progress: progress({ via: 'addons', mode: 'apply', state: 'done', version: NEW }) }
+    await tick()
+    expect(notices.at(-1)?.[0]).toContain(`Complementos ${NEW} instalados na bancada.`)
+    await tick(60_000)
+    expect(gh.runs).toHaveLength(2)
+    expect(gh.checks).toBe(1)
+  })
+
+  it('em dados móveis pergunta antes, mostrando o tamanho', async () => {
+    gh.check = newer({ metered: true })
+    await mount()
+    await tick(3000)
+    expect(gh.runs).toHaveLength(0)
+    expect(screen.getByTestId('m-trecompi-addons-offer').textContent).toContain(
+      `Complementos novos (${NEW}): 50 MB para baixar. Você está em dados móveis.`,
+    )
+    await act(async () => fireEvent.click(screen.getByTestId('m-trecompi-addons-offer-yes')))
+    expect(gh.runs).toEqual([{ mode: 'download' }])
+    expect(screen.queryByTestId('m-trecompi-addons-offer')).toBeNull()
+  })
+
+  it('"Agora não" guarda a recusa desta versão', async () => {
+    gh.check = newer({ metered: true })
+    await mount()
+    await tick(3000)
+    fireEvent.click(screen.getByTestId('m-trecompi-addons-offer-no'))
+    expect(screen.queryByTestId('m-trecompi-addons-offer')).toBeNull()
+    cleanup()
+    await mount()
+    await tick(3000)
+    expect(screen.queryByTestId('m-trecompi-addons-offer')).toBeNull()
+    expect(gh.runs).toHaveLength(0)
+  })
+
+  it('com "Atualizar sozinho no Wi-Fi" desligado também pergunta no Wi-Fi', async () => {
+    gh.check = newer()
+    localStorage.setItem('trecompi.addons.autoWifi', '0')
+    await mount()
+    await tick(3000)
+    expect(gh.runs).toHaveLength(0)
+    const toggle = screen.getByTestId('m-trecompi-addons-auto') as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+    expect(screen.getByTestId('m-trecompi-addons-offer').textContent).not.toContain('dados móveis')
+
+    fireEvent.click(toggle)
+    await tick(0)
+    expect(localStorage.getItem('trecompi.addons.autoWifi')).toBe('1')
+    expect(gh.runs).toEqual([{ mode: 'download', wifiOnly: true }])
+  })
+
+  it('uma conferência de menos de um dia não é refeita', async () => {
+    status.addonsCheck = newer({ current: true })(Date.now() - 2 * 60 * 60 * 1000)
+    await mount()
+    await tick(10_000)
+    expect(gh.checks).toBe(0)
+    expect(gh.runs).toHaveLength(0)
+
+    status.addonsCheck = newer({ current: true })(Date.now() - 25 * 60 * 60 * 1000)
+    cleanup()
+    await mount()
+    expect(gh.checks).toBe(1)
   })
 })

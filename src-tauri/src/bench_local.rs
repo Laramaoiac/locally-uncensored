@@ -158,6 +158,9 @@ impl BenchLocal {
         if !self.exec.ready() {
             return Err("o Linux local ainda não está pronto: espere a preparação terminar".into());
         }
+        if let Some(why) = self.exec.blocked() {
+            return Err(why);
+        }
         self.write_scripts().map_err(|e| format!("não consegui gravar os scripts no Linux local: {e}"))?;
 
         let script = format!("{GUEST_SCRIPTS}/bench-local.sh");

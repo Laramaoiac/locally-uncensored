@@ -602,18 +602,43 @@ pub(crate) async fn rootfs_download_full<R: Runtime>(app: AppHandle<R>) -> Resul
 /// Trecompi Studio (Android): os complementos da bancada completa (os
 /// repositórios que ela trazia só como código, compilados no CI). O
 /// RootfsService acha a release com o `…-addons.manifest.json`, confere que é
-/// da bancada instalada, baixa, apaga o que o pacote manda e extrai por cima.
-/// Responde `{ started: true }`; o andamento sai em `rootfs_status`.
+/// da bancada instalada, baixa só as peças que mudaram e as aplica por cima.
+/// `mode`: `all` (padrão), `download` (só baixa; com `wifi_only`, para se a
+/// rede virar de dados móveis) ou `apply` (instala o que já veio, se o Linux
+/// estiver livre). Responde `{ started: true }`; o andamento sai em
+/// `rootfs_status`.
 #[command]
-pub(crate) async fn rootfs_download_addons<R: Runtime>(app: AppHandle<R>) -> Result<Value> {
+pub(crate) async fn rootfs_download_addons<R: Runtime>(
+    app: AppHandle<R>,
+    mode: Option<String>,
+    wifi_only: Option<bool>,
+) -> Result<Value> {
     #[cfg(target_os = "android")]
     {
-        app.lu_native().call("rootfsDownloadAddons", json!({})).await
+        app.lu_native()
+            .call("rootfsDownloadAddons", json!({ "mode": mode, "wifiOnly": wifi_only.unwrap_or(false) }))
+            .await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, mode, wifi_only);
+        Err(Error::new("Os complementos da bancada só se baixam no app Android."))
+    }
+}
+
+/// Trecompi Studio (Android): confere se há complementos novos para a
+/// bancada instalada e quanto falta baixar, sem baixar nada. A resposta sai
+/// em `rootfs_status` (`addonsCheck`).
+#[command]
+pub(crate) async fn rootfs_check_addons<R: Runtime>(app: AppHandle<R>) -> Result<Value> {
+    #[cfg(target_os = "android")]
+    {
+        app.lu_native().call("rootfsCheckAddons", json!({})).await
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Err(Error::new("Os complementos da bancada só se baixam no app Android."))
+        Err(Error::new("Os complementos da bancada só existem no app Android."))
     }
 }
 

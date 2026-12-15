@@ -83,21 +83,30 @@ class RootfsDownload(
   }
 
   /** O manifesto dos complementos da release, conferido como o da bancada. */
-  fun addons(r: Release): RootfsImport.Addons {
-    val a = RootfsImport.parseAddons(manifestBytes(r))
+  fun addons(r: Release): RootfsImport.Addons = addons(r, manifestBytes(r))
+
+  /** Os complementos de `bytes`, o manifesto da release `r` já baixado (o app o guarda com as peças). */
+  fun addons(r: Release, bytes: ByteArray): RootfsImport.Addons {
+    val a = RootfsImport.parseAddons(bytes)
       ?: throw RootfsImport.ImportError("o ${r.manifest.name} da release ${r.tag} não é um manifesto dos complementos")
     if (!Regex("[0-9a-f]{16}").matches(a.baseVersion)) {
       throw RootfsImport.ImportError("o manifesto dos complementos da release ${r.tag} não diz de que bancada eles são")
     }
-    checked(r, a.manifest)
+    RootfsImport.validate(a)
+    present(r, a.manifest)
     return a
   }
 
-  private fun manifestBytes(r: Release): ByteArray =
+  /** Os bytes do manifesto da release, como estão nela. */
+  fun manifestBytes(r: Release): ByteArray =
     fetchSmall(assetUrl(r.manifest), "application/octet-stream", RootfsImport.MANIFEST_MAX, r.manifest.name)
 
   private fun checked(r: Release, m: RootfsImport.Manifest): RootfsImport.Manifest {
     RootfsImport.validate(m)
+    return present(r, m)
+  }
+
+  private fun present(r: Release, m: RootfsImport.Manifest): RootfsImport.Manifest {
     for (p in m.parts) {
       val a = r.assets[p.name] ?: throw RootfsImport.ImportError("a release ${r.tag} não tem a parte ${p.name}")
       if (a.size != p.bytes) {
