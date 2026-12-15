@@ -12,6 +12,12 @@
 # /opt/workbench/COMPLEMENTOS.txt e no log da etapa
 # (/opt/workbench/logs/complementos) sem derrubar as outras.
 #
+# O build-rootfs-addons-arm64.sh roda uma etapa por vez, cada uma numa camada
+# do overlay que vira uma peça do pacote (ADDON_MODE=step), e no fim refaz o
+# COMPLEMENTOS.txt e o STATUS.txt com o resultado de todas (ADDON_MODE=finish).
+# O addon_pieces.py lê as funções e as listas daqui (ADDON_MODE=lib) para
+# saber se uma peça mudou.
+#
 # Caches (cargo, NuGet, npm, Gradle, pip) ficam em /tmp, que não entra no
 # pacote. Nada aqui grava em /root: o pacote não leva /root nem /home.
 set -euo pipefail
@@ -36,11 +42,11 @@ PY2_SHA256=b62c0e7937551d0cc02b8fd5cb0f544f9405bafc9a54d3808ed4594812edef43
 CYTHON_PY2=0.29.37
 PILLOW_PY2=6.2.2
 # O port para Linux está neste branch do fork (o master é só Windows).
-CTFAK2_BRANCH=${CTFAK2_BRANCH:-claude/optimistic-goldberg-1516l5}
-CTFAK2_URL=https://github.com/Laramaoiac/CTFAK2.0
-CTFAK1_BRANCH=${CTFAK1_BRANCH:-claude/optimistic-goldberg-1516l5}
-CTFAK1_URL=https://github.com/Laramaoiac/CTFAK
+CTFAK2_BRANCH=claude/optimistic-goldberg-1516l5
+CTFAK1_BRANCH=claude/optimistic-goldberg-1516l5
 CTFAK_REQUIREMENTS=https://github.com/CTFAK/.github/raw/main/ctfakrequirements.zip
+REPO_BRANCH[CTFAK2.0]=$CTFAK2_BRANCH
+REPO_BRANCH[CTFAK]=$CTFAK1_BRANCH
 
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair"
@@ -69,6 +75,15 @@ declare -A ADDON_REPOS=(
   [libarchive]=libarchive
   [minizip]=minizip-ng
   [javaarchive]="zip4j commons-compress"
+)
+
+# As etapas de que cada uma precisa (padrão: apt). O pacote de uma etapa só
+# vale por cima destas: se uma delas muda, a etapa é compilada de novo.
+# shellcheck disable=SC2034 # lido pelo addon_pieces.py
+declare -A ADDON_DEPS=(
+  [apt]=""
+  [repos]=""
+  [anaconda]="apt python2"
 )
 
 # Os que continuam só como código depois dos complementos, e por quê.
@@ -102,12 +117,52 @@ addon_env() {
   export PATH
 }
 
-install_addons() {
-  mkdir -p "$FULL_LOGS"
-  : >"$FULL_STATUS"
-  record "# Complementos da bancada: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  record "# Logs de cada etapa: $FULL_LOGS/<etapa>.log"
-  addon_env
+# O commit que o build-rootfs-addons-arm64.sh fixou para cada repositório
+# (ADDON_REVS="Nome=sha …"): o mais novo do fork quando o pacote foi montado.
+declare -A ADDON_REV=()
+for _rev in ${ADDON_REVS:-}; do ADDON_REV[${_rev%%=*}]=${_rev#*=}; done
+unset _rev
+
+# Cópia descartável do código de um repositório em /tmp/src-NOME: o commit de
+# ADDON_REVS, baixado do fork; sem ele (à mão), a cópia da bancada.
+scratch_copy() {
+  local r=$1 dir=/tmp/src-$1 rev=${ADDON_REV[$1]:-} try
+  rm -rf "$dir"
+  if [[ -z $rev && -n ${REPO_BRANCH[$r]:-} ]]; then
+    clone_repo "$r" "$dir" >&2 || return 1
+    echo "$dir"
+    return
+  elif [[ -z $rev ]]; then
+    cp -a "/opt/workbench/$r" "$dir"
+    echo "$dir"
+    return
+  fi
+  for try in 1 2 3; do
+    rm -rf "$dir"
+    git init -q "$dir" &&
+      git -C "$dir" remote add origin "https://github.com/${REPO_SOURCE[$r]:-$GITHUB_OWNER/$r}.git" &&
+      git -C "$dir" fetch -q --depth 1 origin "$rev" >&2 &&
+      git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD >&2 && break
+    echo "tentativa $try de baixar $r $rev falhou" >&2
+    [[ $try == 3 ]] && return 1
+    sleep $((try * 15))
+  done
+  if [[ " ${SUBMODULE_REPOS[*]} " == *" $r "* ]]; then
+    git -C "$dir" submodule update -q --init --recursive --depth 1 --jobs 4 >&2
+  fi
+  drop_files "$r" "$dir"
+  git -C "$dir" log -1 --format="$r %h %s" >&2
+  echo "$dir"
+}
+
+# O código de NOME existe: o commit fixado ou a cópia da bancada.
+need_repo() {
+  [[ -n ${ADDON_REV[$1]:-} || -d /opt/workbench/$1 ]] || { echo "sem o código de $1 (nem ADDON_REVS nem /opt/workbench/$1)"; return 1; }
+}
+
+# As etapas de ADDON_STEPS (ou todas), cada uma no run_step; uma que deu ok
+# ganha uma linha "compilado NOME" por repositório.
+addons_steps() {
   local s r
   for s in ${ADDON_STEPS:-$ADDON_ALL_STEPS}; do
     declare -F "addon_${s//-/_}" >/dev/null || die "etapa desconhecida em ADDON_STEPS: $s"
@@ -116,6 +171,22 @@ install_addons() {
       for r in ${ADDON_REPOS[$s]:-}; do record "compilado $r"; done
     fi
   done
+}
+
+addons_cleanup() {
+  dotnet build-server shutdown >/dev/null 2>&1 || true
+  rm -rf /tmp/src-* /tmp/cargo-target /tmp/cargo-home /tmp/nuget-packages /tmp/addon-home
+}
+
+addons_header() {
+  mkdir -p "$FULL_LOGS"
+  : >"$FULL_STATUS"
+  record "# Complementos da bancada: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  record "# Logs de cada etapa: $FULL_LOGS/<etapa>.log"
+}
+
+# A lista "Só código" do STATUS.txt e o fim do COMPLEMENTOS.txt.
+addons_footer() {
   full_source_only
   record ""
   record "# Continuam só código (em /opt/workbench):"
@@ -123,11 +194,39 @@ install_addons() {
   for e in "${STILL_SOURCE[@]}"; do
     [[ -d /opt/workbench/${e%%=*} ]] && record "codigo  ${e%%=*}: ${e#*=}"
   done
-  dotnet build-server shutdown >/dev/null 2>&1 || true
-  rm -rf /tmp/src-* /tmp/cargo-target /tmp/cargo-home /tmp/nuget-packages /tmp/addon-home
   if grep -q '^FALHOU' "$FULL_STATUS"; then
     log "etapas com falha: $(grep -c '^FALHOU' "$FULL_STATUS")"
   fi
+}
+
+install_addons() {
+  case ${ADDON_MODE:-all} in
+    all)
+      addons_header
+      addon_env
+      addons_steps
+      addons_cleanup
+      addons_footer
+      ;;
+    step)
+      # O resultado fica em /tmp, fora da peça; o COMPLEMENTOS.txt sai no finish.
+      FULL_STATUS=/tmp/addon-status.txt
+      : >"$FULL_STATUS"
+      mkdir -p "$FULL_LOGS"
+      addon_env
+      addons_steps
+      addons_cleanup
+      ;;
+    finish)
+      # ADDON_RESULTS: as linhas de cada etapa (as compiladas agora e as
+      # reaproveitadas do pacote anterior), na ordem das peças.
+      addons_header
+      cat "${ADDON_RESULTS:?}" >>"$FULL_STATUS"
+      addons_footer
+      ;;
+    lib) ;;
+    *) die "ADDON_MODE desconhecido: $ADDON_MODE" ;;
+  esac
 }
 
 # O tarball do PyPI de NOME VERSÃO em DESTINO, conferido pelo sha256 que o PyPI dá.
@@ -209,9 +308,10 @@ addon_python2() {
 # numa cópia em /opt/bench (o build é in-place). O .cpp que vem no repositório
 # é de um Cython antigo, então todo .pyx é traduzido de novo.
 anaconda_build() { # repositório destino
-  local dest=$BENCH/$2 f
+  local dest=$BENCH/$2 src f
+  src=$(scratch_copy "$1")
   rm -rf "$dest"
-  cp -a "/opt/workbench/$1" "$dest"
+  mv "$src" "$dest"
   rm -rf "$dest/.git"
   find "$dest" \( -name '*.pyd' -o -name '*.pyc' -o -name '*.exe' -o -name '*.msi' -o -name '*.dll' \) -delete
   while IFS= read -r -d '' f; do
@@ -234,7 +334,7 @@ addon_anaconda() {
   [[ -x /opt/python2.7/bin/python2.7 ]] || { echo "precisa da etapa python2"; return 1; }
   local r name
   for r in AnacondaDecompiler Anaconda; do
-    [[ -d /opt/workbench/$r ]] || continue
+    need_repo "$r" >/dev/null || continue
     name=${r,,}
     anaconda_build "$r" "$name"
   done
@@ -254,9 +354,10 @@ cd %s/tools && exec /opt/python2.7/bin/python2.7 bimbam.py "$in" "$out"'
 # O blutter compila o Dart da versão do app na primeira vez que vê essa
 # versão, dentro da própria pasta: por isso uma cópia gravável em /opt/bench.
 addon_blutter() {
-  local dest=$BENCH/blutter
+  local dest=$BENCH/blutter src
+  src=$(scratch_copy blutter)
   rm -rf "$dest"
-  cp -a /opt/workbench/blutter "$dest"
+  mv "$src" "$dest"
   rm -rf "$dest/.git"
   /opt/venv/bin/python3 -m pip install -q pyelftools requests
   fix_venv_shebangs
@@ -337,10 +438,8 @@ addon_ghidramcp() {
 # ─── Clickteam Fusion ───────────────────────────────────────────────────────
 
 addon_ctfak2() {
-  local src=/tmp/src-ctfak2 dest=$BENCH/ctfak2 p
-  rm -rf "$src"
-  git clone -q --depth 1 --branch "$CTFAK2_BRANCH" "$CTFAK2_URL" "$src"
-  git -C "$src" log -1 --format='CTFAK2.0 %h %s'
+  local src dest=$BENCH/ctfak2 p
+  src=$(scratch_copy CTFAK2.0)
   # O branch do port também fica no clone da bancada, para ler o código.
   git -C /opt/workbench/CTFAK2.0 fetch -q --depth 1 origin "$CTFAK2_BRANCH:$CTFAK2_BRANCH" ||
     echo "AVISO: o clone da bancada não recebeu o branch $CTFAK2_BRANCH"
@@ -376,16 +475,14 @@ addon_ctfak2() {
 # Windows (Decrypter) por código gerenciado; o build-linux.sh do repositório
 # baixa os pacotes NuGet e compila com o compilador C# do .NET SDK.
 addon_ctfak1() {
-  local src=/tmp/src-ctfak1 dest=$BENCH/ctfak1 out monobin
+  local src dest=$BENCH/ctfak1 out monobin
   # O /usr/bin/xbuild é o do Mono; a bancada tem outro xbuild (o do Python,
   # para pacotes de iOS e Android) antes dele no PATH.
   if ! command -v mono >/dev/null || [[ ! -x /usr/bin/xbuild ]]; then
     echo "o trixie não instalou o mono e o xbuild (etapa apt)"
     return 1
   fi
-  rm -rf "$src"
-  git clone -q --depth 1 --branch "$CTFAK1_BRANCH" "$CTFAK1_URL" "$src"
-  git -C "$src" log -1 --format='CTFAK %h %s'
+  src=$(scratch_copy CTFAK)
   git -C /opt/workbench/CTFAK fetch -q --depth 1 origin "$CTFAK1_BRANCH:$CTFAK1_BRANCH" ||
     echo "AVISO: o clone da bancada não recebeu o branch $CTFAK1_BRANCH"
   monobin=$(mktemp -d)
@@ -413,10 +510,12 @@ addon_ctfak1() {
 # nuclearrt: o runtime em C++ (SDL2 do Debian) que compila o projeto que o
 # exportador gera. O exportador ainda é Windows (Avalonia + System.Drawing).
 addon_nuclearrt() {
-  local dest=$BENCH/nuclearrt
+  local dest=$BENCH/nuclearrt src
+  src=$(scratch_copy nuclearrt)
   rm -rf "$dest"
   mkdir -p "$dest"
-  cp -a /opt/workbench/nuclearrt/runtime "$dest/runtime"
+  cp -a "$src/runtime" "$dest/runtime"
+  rm -rf "$src"
   wrapper nuclearrt-build '[ $# -ge 1 ] || { echo "uso: nuclearrt-build PASTA_EXPORTADA (a saída do exportador do nuclearrt)" >&2; exit 2; }
 src=$(realpath "$1"); [ -f "$src/CMakeLists.txt" ] || { echo "$src não tem CMakeLists.txt" >&2; exit 2; }
 cmake -S "$src" -B "$src/build/linux" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLATFORM_BACKEND=SDL2 && cmake --build "$src/build/linux" && echo "pronto: $src/build/linux"'
@@ -468,7 +567,9 @@ exec $bin \"\$@\""
 # O gdsdecomp é um módulo do Godot: compila o editor com ele, sem interface
 # (headless), no fork e no commit que o CI do próprio gdsdecomp usa.
 addon_gdsdecomp() {
-  local wf=/opt/workbench/gdsdecomp/.github/workflows/all_builds.yml repo ref
+  local src wf repo ref
+  src=$(scratch_copy gdsdecomp)
+  wf=$src/.github/workflows/all_builds.yml
   repo=$(sed -n 's/^ *GODOT_REPOSITORY: *//p' "$wf" | head -1)
   ref=$(sed -n 's/^ *GODOT_MAIN_SYNC_REF: *//p' "$wf" | head -1)
   [[ -n $repo && -n $ref ]] || { echo "não achei GODOT_REPOSITORY/GODOT_MAIN_SYNC_REF em $wf"; return 1; }
@@ -476,7 +577,8 @@ addon_gdsdecomp() {
   local godot=/tmp/src-godot dest=$BENCH/gdre
   rm -rf "$godot"
   git clone -q --depth 1 --branch "$ref" "https://github.com/$repo" "$godot"
-  cp -a /opt/workbench/gdsdecomp "$godot/modules/gdsdecomp"
+  rm -rf "$src/.git"
+  mv "$src" "$godot/modules/gdsdecomp"
   local flags=(
     platform=linuxbsd target=editor arch=arm64 production=yes lto=none debug_symbols=no
     warnings=no werror=no module_text_server_fb_enabled=yes minizip=yes deprecated=yes accesskit=no
@@ -598,10 +700,6 @@ addon_repos() {
     n=$((n + 1))
   done
   echo "repositórios novos: $n"
-}
-
-need_repo() {
-  [[ -d /opt/workbench/$1 ]] || { echo "sem /opt/workbench/$1 (rode a etapa repos)"; return 1; }
 }
 
 # ─── WAP32: Claw, Gruntz, Get Medieval ──────────────────────────────────────
@@ -760,10 +858,12 @@ addon_ouch() {
 # bancada (7zz, bsdtar, unzip...).
 addon_patool() {
   need_repo patool
-  local dest=$BENCH/patool
+  local dest=$BENCH/patool src
+  src=$(scratch_copy patool)
   rm -rf "$dest"
   /opt/venv/bin/python3 -m venv "$dest"
-  "$dest/bin/python3" -m pip install -q /opt/workbench/patool
+  "$dest/bin/python3" -m pip install -q "$src"
+  rm -rf "$src"
   wrapper patool "exec $dest/bin/patool \"\$@\""
   patool version
 }
