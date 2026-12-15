@@ -47,9 +47,17 @@ CTFAK1_BRANCH=claude/optimistic-goldberg-1516l5
 CTFAK_REQUIREMENTS=https://github.com/CTFAK/.github/raw/main/ctfakrequirements.zip
 REPO_BRANCH[CTFAK2.0]=$CTFAK2_BRANCH
 REPO_BRANCH[CTFAK]=$CTFAK1_BRANCH
+# Dumper-7 para Android e Linux: o port também está no branch do fork.
+DUMPER7_BRANCH=claude/optimistic-goldberg-1516l5
+REPO_BRANCH[Dumper-7]=$DUMPER7_BRANCH
+# Só o sysroot e o runtime do clang deste NDK (os compiladores dele são x86-64);
+# o r28 casa com o clang 19 do trixie.
+DUMPER7_NDK=r28c
+DUMPER7_NDK_SHA256=dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f
 
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
-  libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair"
+  libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
+  dumper7"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
 # no COMPLEMENTOS.txt e saem da lista "Só código" do STATUS.txt.
@@ -75,6 +83,7 @@ declare -A ADDON_REPOS=(
   [libarchive]=libarchive
   [minizip]=minizip-ng
   [javaarchive]="zip4j commons-compress"
+  [dumper7]=Dumper-7
 )
 
 # As etapas de que cada uma precisa (padrão: apt). O pacote de uma etapa só
@@ -89,7 +98,6 @@ declare -A ADDON_DEPS=(
 # Os que continuam só como código depois dos complementos, e por quê.
 STILL_SOURCE=(
   "darling=compila e roda num Linux ARM64 (pacote na release darling-arm64 do bancada-workbench-apk), mas cria namespaces do Linux, que o Android não dá a um app sem root"
-  "Dumper-7=DLL injetada no jogo, dentro de um processo do Windows"
   "Vajra=precisa dos arquivos do jogo de PS3 (o submódulo ps3recomp está vazio)"
   "winlator=app Android à parte (APK próprio, não roda dentro do Linux)"
   "touchHLE=app Android à parte (APK próprio, não roda dentro do Linux)"
@@ -968,6 +976,81 @@ PY
   if extrair "$t/mal.zip" "$t/mal"; then echo "o zip com ../ não foi recusado"; return 1; fi
   [[ ! -e $t/fora.txt && ! -e $t/mal ]]
   rm -rf "$t"
+}
+
+# ─── Dumper-7 ───────────────────────────────────────────────────────────────
+
+# Dumper-7: gera o SDK (classes, structs, offsets, .usmap) de um jogo Unreal
+# de dentro do processo do jogo. O port do fork compila a libDumper-7.so para
+# Android (com o clang do Debian e o sysroot do NDK) e para Linux ARM64; os
+# self-tests (leitor de ELF, decodificação AArch64, tabelas de nomes, .ini)
+# rodam aqui mesmo: o do Android é estático e roda no kernel Linux.
+addon_dumper7() {
+  local src dest=$BENCH/dumper7 ndk=/tmp/dumper7-ndk zip=/tmp/dumper7-ndk.zip b lib exports
+  src=$(scratch_copy Dumper-7)
+  git -C /opt/workbench/Dumper-7 fetch -q --depth 1 origin "$DUMPER7_BRANCH:$DUMPER7_BRANCH" ||
+    echo "AVISO: o clone da bancada não recebeu o branch $DUMPER7_BRANCH"
+  fetch "https://dl.google.com/android/repository/android-ndk-$DUMPER7_NDK-linux.zip" "$zip"
+  sha_check "$DUMPER7_NDK_SHA256" "$zip"
+  rm -rf "$ndk"
+  mkdir -p "$ndk"
+  local prebuilt=android-ndk-$DUMPER7_NDK/toolchains/llvm/prebuilt/linux-x86_64
+  unzip -q "$zip" "$prebuilt/sysroot/*" "$prebuilt/lib/clang/*" -d "$ndk" \
+    -x "$prebuilt/sysroot/usr/lib/arm-linux-androideabi/*" "$prebuilt/sysroot/usr/lib/i686-linux-android/*" \
+    "$prebuilt/sysroot/usr/lib/x86_64-linux-android/*" "$prebuilt/sysroot/usr/lib/riscv64-linux-android/*"
+  rm -f "$zip"
+
+  cmake -S "$src" -B "$src/build-android" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$src/cmake/AndroidSystemClang.cmake" -DANDROID_NDK="$ndk/android-ndk-$DUMPER7_NDK" \
+    -DCMAKE_EXE_LINKER_FLAGS=-static -DDUMPER7_BUILD_LINUX_SELFTEST=ON
+  cmake --build "$src/build-android" -j"$(nproc)"
+  cmake -S "$src" -B "$src/build-linux" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DDUMPER7_BUILD_LINUX_SELFTEST=ON
+  cmake --build "$src/build-linux" -j"$(nproc)"
+  rm -rf "$ndk"
+
+  (cd /tmp && "$src/build-android/Dumper-7-SelfTest")
+  (cd /tmp && DUMPER7_SELFTEST_LIBC=libc.so.6 "$src/build-linux/Dumper-7-SelfTest")
+  for b in build-android build-linux; do
+    lib=$src/$b/libDumper-7.so
+    file "$lib"
+    # A biblioteca entra no processo do jogo: só o Dumper7Start pode ficar visível.
+    exports=$(readelf --dyn-syms -W "$lib" | awk '$5 == "GLOBAL" && $7 != "UND" { print $8 }')
+    [[ $exports == Dumper7Start ]] || { echo "símbolos exportados por $b: $exports"; return 1; }
+  done
+  readelf -d "$src/build-android/libDumper-7.so" | grep NEEDED
+
+  rm -rf "$dest"
+  mkdir -p "$dest/android-arm64" "$dest/linux-arm64"
+  install -m 755 "$src/build-android/libDumper-7.so" "$dest/android-arm64/"
+  install -m 755 "$src/build-linux/libDumper-7.so" "$dest/linux-arm64/"
+  cp -r "$src/Loaders" "$src/Android.md" "$dest/"
+  chmod 755 "$dest/Loaders/Android/dumper7-android.sh"
+  {
+    echo "Dumper-7 para Android e Linux ($(git -C "$src" log -1 --format='%h %cs'), branch $DUMPER7_BRANCH)"
+    cat <<'TXT'
+
+Gera o SDK de um jogo Unreal Engine (UE4/UE5) de dentro do processo do jogo:
+classes, structs, enums e offsets (CppSDK), o mapeamento .usmap (FModel,
+CUE4Parse), Dumpspace e IDAMappings.
+
+  android-arm64/libDumper-7.so        jogos Android (arm64-v8a, Android 7+)
+  linux-arm64/libDumper-7.so          jogos de Linux ARM64
+  Loaders/Frida/dumper7.js            carrega no jogo pelo Frida (celular com root + PC)
+  Loaders/Android/dumper7-android.sh  copia para a pasta do jogo (adb + root) e traz o resultado
+  Android.md                          o guia completo (em inglês)
+
+Sem root: abra o APK do jogo com o apktool (está na bancada), ponha a
+libDumper-7.so em lib/arm64-v8a/, chame System.loadLibrary("Dumper-7") na
+activity principal, recompile e assine (uber-apk-signer). O dump começa
+sozinho quando o jogo completa 60 s aberto (StartupDelay no Dumper-7.ini).
+
+O resultado fica em /sdcard/Android/data/<pacote>/files/Dumper-7, com o
+Dumper-7.log; no logcat, a tag é Dumper-7.
+TXT
+  } >"$dest/LEIA-ME.txt"
+  ls -la "$dest" "$dest/android-arm64" "$dest/linux-arm64"
+  rm -rf "$src"
 }
 
 install_addons
