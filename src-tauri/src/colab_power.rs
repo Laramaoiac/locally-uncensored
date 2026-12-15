@@ -58,6 +58,9 @@ tar -C /opt/workbench -cf - antigravity-workbench-backup bancada-workbench-apk |
 /// quadro do rich, para a última linha do stderr ser a exceção.
 const CLI_ENV: &[(&str, &str)] = &[("TYPER_STANDARD_TRACEBACK", "1"), ("_TYPER_STANDARD_TRACEBACK", "1")];
 
+/// Por quanto tempo um saldo consultado poupa o próximo `colab usage`.
+const USAGE_FRESH: Duration = Duration::from_secs(60);
+
 /// Como entrar no Debian: o mesmo caminho do shell do agente (proot_bridge.rs).
 pub use crate::proot_bridge::RootfsExec;
 
@@ -462,6 +465,25 @@ pub(crate) fn strip_ansi(text: &str) -> String {
     out
 }
 
+/// Quanto levou uma etapa, para o registro: "0,8 s", "12 s", "3 min 05 s".
+fn took(since: Instant) -> String {
+    elapsed_text(since.elapsed())
+}
+
+fn elapsed_text(d: Duration) -> String {
+    let ms = d.as_millis();
+    if ms < 9_950 {
+        let tenths = (ms + 50) / 100;
+        return format!("{},{} s", tenths / 10, tenths % 10);
+    }
+    let s = (ms + 500) / 1000;
+    if s < 60 {
+        format!("{s} s")
+    } else {
+        format!("{} min {:02} s", s / 60, s % 60)
+    }
+}
+
 fn tail(text: &str, lines: usize) -> String {
     let v: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     v[v.len().saturating_sub(lines)..].join("\n")
@@ -489,6 +511,9 @@ struct Inner {
     login: Option<PendingLogin>,
     tunnel: Option<Tunnel>,
     last_usage: Option<ColabUsage>,
+    /// Quando o `last_usage` veio de um `colab usage` que deu certo; `None`
+    /// quando ele não serve para pular a próxima consulta.
+    usage_at: Option<Instant>,
     /// Atualizado pelo profile_router a cada requisição que passa pelo túnel.
     last_traffic: Instant,
     /// O último pedido foi de CPU: o `ensure_ready` do keep-alive repete o mesmo.
@@ -503,6 +528,8 @@ pub struct ColabPower {
     inner: Arc<Mutex<Inner>>,
     /// Impede dois `power_on`/`power_off` simultâneos.
     op_lock: Arc<Mutex<()>>,
+    /// Um `colab usage` por vez.
+    usage_lock: Arc<Mutex<()>>,
     /// `power_off` interrompe um `power_on` em andamento por aqui.
     cancel: Arc<Notify>,
     /// Uma instalação da bancada por vez.
@@ -527,10 +554,12 @@ impl ColabPower {
                 login: None,
                 tunnel: None,
                 last_usage: None,
+                usage_at: None,
                 last_traffic: Instant::now(),
                 want_cpu: false,
             })),
             op_lock: Arc::new(Mutex::new(())),
+            usage_lock: Arc::new(Mutex::new(())),
             bench_lock: Arc::new(Mutex::new(())),
             cancel: Arc::new(Notify::new()),
             events,
@@ -712,7 +741,7 @@ impl ColabPower {
                 let out = join_output(stdout).await;
                 match parse_usage(&out) {
                     Some(u) if status.success() => {
-                        self.store_usage(u).await;
+                        self.store_usage(u, true).await;
                         Ok(None)
                     }
                     _ => Err(Self::cli_error("usage", status.code(), &out, &err_text)),
@@ -780,10 +809,11 @@ impl ColabPower {
         let out = join_output(p.stdout).await;
         let err = join_output(p.stderr).await;
         let usage = parse_usage(&out).filter(|_| status.success());
+        let saved = !err.contains(TOKEN_NOT_SAVED);
         if let Some(u) = &usage {
-            self.store_usage(u.clone()).await;
+            self.store_usage(u.clone(), saved).await;
         }
-        if err.contains(TOKEN_NOT_SAVED) {
+        if !saved {
             return Err(fail(
                 status.code(),
                 format!(
@@ -805,6 +835,11 @@ impl ColabPower {
 
     pub async fn logout(&self) -> Result<(), ColabError> {
         self.power_off().await?;
+        {
+            let mut inner = self.inner.lock().await;
+            inner.last_usage = None;
+            inner.usage_at = None;
+        }
         let (code, out, err) = self.colab(&["logout"], Duration::from_secs(30)).await?;
         if code != Some(0) {
             return Err(Self::cli_error("logout", code, &out, &err));
@@ -814,17 +849,43 @@ impl ColabPower {
 
     // ── consultas ───────────────────────────────────────────────────────────
 
-    async fn store_usage(&self, u: ColabUsage) {
-        self.inner.lock().await.last_usage = Some(u.clone());
+    /// `reusable`: o saldo veio de um login que vale para os próximos
+    /// comandos, e pode poupar o `colab usage` seguinte.
+    async fn store_usage(&self, u: ColabUsage, reusable: bool) {
+        {
+            let mut inner = self.inner.lock().await;
+            inner.last_usage = Some(u.clone());
+            inner.usage_at = reusable.then(Instant::now);
+        }
         let _ = self.events.send(ColabEvent::Usage { usage: u });
     }
 
-    /// `colab usage`.
+    /// `colab usage`, ou o saldo de uma consulta de menos de
+    /// [`USAGE_FRESH`] atrás.
     pub async fn usage(&self) -> Result<ColabUsage, ColabError> {
+        self.usage_or_cached().await.map(|(u, _)| u)
+    }
+
+    /// Como [`usage`](Self::usage); `true` quando o saldo não veio do CLI agora.
+    ///
+    /// A barra pede o saldo ao abrir e o "Ligar" pede de novo logo depois, e
+    /// cada `colab` dentro do proot leva segundos num celular. Uma consulta
+    /// por vez: dois `colab` renovando o token juntos disputam o keyring, e
+    /// quem espera leva o saldo que o outro acabou de trazer.
+    async fn usage_or_cached(&self) -> Result<(ColabUsage, bool), ColabError> {
+        let _one = self.usage_lock.lock().await;
+        {
+            let inner = self.inner.lock().await;
+            if let (Some(u), Some(at)) = (&inner.last_usage, inner.usage_at) {
+                if at.elapsed() < USAGE_FRESH {
+                    return Ok((u.clone(), true));
+                }
+            }
+        }
         let (code, out, err) = self.colab(&["usage"], Duration::from_secs(45)).await?;
         let usage = parse_usage(&out).filter(|_| code == Some(0)).ok_or_else(|| Self::cli_error("usage", code, &out, &err))?;
-        self.store_usage(usage.clone()).await;
-        Ok(usage)
+        self.store_usage(usage.clone(), true).await;
+        Ok((usage, false))
     }
 
     /// `colab sessions`: o que existe no backend agora.
@@ -907,9 +968,11 @@ impl ColabPower {
     async fn power_on_inner(&self, cpu: bool, allow_new: bool) -> Result<String, ColabError> {
         let cfg = self.cfg.lock().await.clone();
 
+        let started = Instant::now();
         self.set_phase(ColabPhase::Checking).await;
         self.log("conferindo o saldo do Colab");
-        let usage = self.usage().await?;
+        let (usage, cached) = self.usage_or_cached().await?;
+        self.log(if cached { "saldo reaproveitado da consulta de agora há pouco".to_string() } else { format!("saldo conferido em {}", took(started)) });
         if usage.balance < cfg.min_compute_units {
             return Err(ColabError::LowBalance { balance: usage.balance, minimum: cfg.min_compute_units });
         }
@@ -917,7 +980,10 @@ impl ColabPower {
         self.ensure_ssh_key(&cfg).await?;
 
         self.log(format!("procurando a sessão {}", cfg.session));
-        let (mut gpu, mut reused) = match self.status().await? {
+        let step = Instant::now();
+        let found = self.status().await?;
+        self.log(format!("sessão conferida em {}", took(step)));
+        let (mut gpu, mut reused) = match found {
             Some(existing) if ColabGpu::from_status(&existing.hardware).is_cpu() == cpu => {
                 self.log(format!("reaproveitando sessão {} ({})", existing.name, existing.hardware));
                 (ColabGpu::from_status(&existing.hardware), true)
@@ -942,6 +1008,7 @@ impl ColabPower {
             }
         };
 
+        let step = Instant::now();
         let model = loop {
             let (models, context) = Self::models_for(&cfg, gpu)?;
             self.set_phase(ColabPhase::Bootstrapping { gpu: gpu.as_flag().into(), model: first_model(&models).into() }).await;
@@ -962,9 +1029,12 @@ impl ColabPower {
                 other => break other?,
             }
         };
+        self.log(format!("Ollama e modelo prontos na VM em {}", took(step)));
 
         self.set_phase(ColabPhase::Tunneling).await;
+        let step = Instant::now();
         let base_url = self.start_tunnel(&cfg).await?;
+        self.log(format!("túnel pronto em {}; ligado em {} no total", took(step), took(started)));
 
         self.set_phase(ColabPhase::Ready { gpu: gpu.as_flag().into(), model, base_url: base_url.clone() }).await;
         Ok(base_url)
@@ -992,9 +1062,10 @@ impl ColabPower {
             for (extra, label) in [(Some("--high-mem"), "CPU de alta RAM"), (None, "CPU")] {
                 let mut args = vec!["new", "-s", cfg.session.as_str()];
                 args.extend(extra);
+                let step = Instant::now();
                 let (code, out, err) = self.colab(&args, Duration::from_secs(300)).await?;
                 if code == Some(0) {
-                    self.log(format!("VM {label} alocada"));
+                    self.log(format!("VM {label} alocada em {}", took(step)));
                     return Ok(ColabGpu::Cpu);
                 }
                 self.log(format!("{label} negada: {}", tail(&format!("{err}\n{out}"), 2)));
@@ -1009,11 +1080,12 @@ impl ColabPower {
         let mut last = None;
         for gpu in tries {
             self.set_phase(ColabPhase::Allocating { gpu: gpu.as_flag().into() }).await;
+            let step = Instant::now();
             let (code, out, err) = self
                 .colab(&["new", "-s", &cfg.session, "--gpu", gpu.as_flag()], Duration::from_secs(300))
                 .await?;
             if code == Some(0) {
-                self.log(format!("VM {} alocada", gpu.as_flag()));
+                self.log(format!("VM {} alocada em {}", gpu.as_flag(), took(step)));
                 return Ok(gpu);
             }
             let text = format!("{err}\n{out}");
@@ -1212,20 +1284,26 @@ impl ColabPower {
 
     /// Abre o túnel e espera ele responder, em até `tries` tentativas: a
     /// primeira sem `--force`, as outras com.
-    async fn connect_tunnel(&self, cfg: &ColabConfig, tries: u64) -> Result<Child, String> {
-        // `colab ssh --proxy-mode -s <nome>` cria uma VM nova quando a sessão
-        // sumiu da lista local do CLI, e ela fica ligada gastando Compute
-        // Units. O túnel nunca pede VM: confere antes.
-        match self.status().await {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(format!("a sessão {} não está mais ligada no Colab", cfg.session)),
-            Err(e) => return Err(format!("não deu para conferir a sessão {}: {e}", cfg.session)),
-        }
+    ///
+    /// `colab ssh --proxy-mode -s <nome>` cria uma VM nova quando a sessão
+    /// sumiu da lista local do CLI, e ela fica ligada gastando Compute Units.
+    /// O túnel nunca pede VM: a sessão é conferida (o que também tira da lista
+    /// uma sessão que acabou) antes de cada tentativa. Só a primeira pode
+    /// pular (`check_session` falso), logo depois do bootstrap: ele acabou de
+    /// achar a sessão na lista, e nada a tirou de lá desde então.
+    async fn connect_tunnel(&self, cfg: &ColabConfig, tries: u64, check_session: bool) -> Result<Child, String> {
         let mut last = String::new();
         for attempt in 0..tries {
             if attempt > 0 {
                 self.log(format!("o túnel não subiu ({last}); tentando de novo com --force"));
                 tokio::time::sleep(Duration::from_secs(3 * attempt)).await;
+            }
+            if attempt > 0 || check_session {
+                match self.status().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Err(format!("a sessão {} não está mais ligada no Colab", cfg.session)),
+                    Err(e) => return Err(format!("não deu para conferir a sessão {}: {e}", cfg.session)),
+                }
             }
             let mut c = match Self::spawn_tunnel(&self.exec, cfg, attempt > 0) {
                 Ok(c) => c,
@@ -1246,9 +1324,11 @@ impl ColabPower {
     }
 
     /// Sobe o túnel, espera ficar saudável e entrega a supervisão a uma task.
+    /// Só depois do bootstrap, que deixa a sessão na lista local do CLI: a
+    /// primeira tentativa não precisa conferi-la de novo.
     async fn start_tunnel(&self, cfg: &ColabConfig) -> Result<String, ColabError> {
         self.stop_tunnel().await;
-        let child = self.connect_tunnel(cfg, 2).await.map_err(|detail| ColabError::Tunnel { detail })?;
+        let child = self.connect_tunnel(cfg, 2, false).await.map_err(|detail| ColabError::Tunnel { detail })?;
         self.inner.lock().await.last_traffic = Instant::now();
         let supervisor = tokio::spawn(self.clone().supervise(child, cfg.clone()));
         self.inner.lock().await.tunnel = Some(Tunnel { supervisor });
@@ -1286,7 +1366,7 @@ impl ColabPower {
             if let Some(reason) = reason {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                match self.connect_tunnel(&cfg, 3).await {
+                match self.connect_tunnel(&cfg, 3, true).await {
                     Ok(c) => child = c,
                     Err(detail) => {
                         // A VM quase sempre continua ligada: em vez de deixar o
@@ -1484,6 +1564,15 @@ mod tests {
         assert_eq!(u.rate_per_hour, 1.71);
         assert_eq!(u.active_assignments, 1);
         assert!((u.hours_left().unwrap() - 51.08).abs() < 0.01);
+    }
+
+    #[test]
+    fn step_times_read_like_a_clock() {
+        assert_eq!(elapsed_text(Duration::from_millis(840)), "0,8 s");
+        assert_eq!(elapsed_text(Duration::from_millis(9_940)), "9,9 s");
+        assert_eq!(elapsed_text(Duration::from_millis(9_960)), "10 s");
+        assert_eq!(elapsed_text(Duration::from_secs(59)), "59 s");
+        assert_eq!(elapsed_text(Duration::from_secs(185)), "3 min 05 s");
     }
 
     #[test]
