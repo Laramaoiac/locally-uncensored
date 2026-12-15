@@ -73,7 +73,7 @@ declare -A ADDON_REPOS=(
 
 # Os que continuam só como código depois dos complementos, e por quê.
 STILL_SOURCE=(
-  "darling=só roda em host x86-64 (traduz chamadas do macOS no kernel x86-64)"
+  "darling=compila e roda num Linux ARM64 (pacote na release darling-arm64 do bancada-workbench-apk), mas cria namespaces do Linux, que o Android não dá a um app sem root"
   "Dumper-7=DLL injetada no jogo, dentro de um processo do Windows"
   "Vajra=precisa dos arquivos do jogo de PS3 (o submódulo ps3recomp está vazio)"
   "winlator=app Android à parte (APK próprio, não roda dentro do Linux)"
@@ -571,11 +571,12 @@ addon_fex() {
   ninja -C "$src/build" -j"$(nproc)"
   ninja -C "$src/build" install
   ls "$dest/bin"
+  # O FEXInterpreter (e o FEXLoader) agora se chama FEX.
   local b
-  for b in FEXInterpreter FEXLoader FEXServer FEXRootFSFetcher FEXBash; do
-    [[ -x $dest/bin/$b ]] && ln -sfn "$dest/bin/$b" "/opt/bin/$b"
+  for b in FEX FEXInterpreter FEXLoader FEXServer FEXRootFSFetcher FEXBash; do
+    if [[ -x $dest/bin/$b ]]; then ln -sfn "$dest/bin/$b" "/opt/bin/$b"; fi
   done
-  [[ -x $dest/bin/FEXInterpreter ]]
+  [[ -x $dest/bin/FEX || -x $dest/bin/FEXInterpreter ]]
   rm -rf "$src"
 }
 
@@ -707,7 +708,8 @@ a pasta do .exe do jogo e force a DLL nativa:
     WINEDLLOVERRIDES="ddraw=n,b" wine JOGO.exe
 No winlator: Container > Wine Configuration > Libraries, ddraw como "native".
 TXT
-  file "$dest/ddraw.dll" | grep -q 'PE32.*Intel 80386'
+  # O file do Debian 13 escreve "Intel i386"; os mais antigos, "Intel 80386".
+  file "$dest/ddraw.dll" | grep -Eq 'PE32 .*Intel (80386|i386)'
   rm -rf "$src"
 }
 

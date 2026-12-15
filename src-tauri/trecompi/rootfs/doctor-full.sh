@@ -70,7 +70,7 @@ addon nuclearrt && check nuclearrt sh -c 'command -v nuclearrt-build'
 addon SourceExplorer && check source-explorer sh -c 'command -v source-explorer'
 addon gdsdecomp && check gdre-tools /opt/bench/gdre/godot --headless --version
 addon ruffle && check ruffle sh -c 'ruffle-scanner --help >/dev/null && command -v ruffle-web'
-addon FEX && check fex sh -c 'command -v FEXInterpreter'
+addon FEX && check fex sh -c 'command -v FEX || command -v FEXInterpreter'
 
 echo
 [ -f /opt/workbench/STATUS.txt ] && cat /opt/workbench/STATUS.txt
