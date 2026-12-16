@@ -57,7 +57,7 @@ DUMPER7_NDK_SHA256=dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa5
 
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
-  dumper7"
+  dumper7 motor"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
 # no COMPLEMENTOS.txt e saem da lista "Só código" do STATUS.txt.
@@ -975,6 +975,45 @@ PY
   [[ -f $t/ok/a/b.txt ]]
   if extrair "$t/mal.zip" "$t/mal"; then echo "o zip com ../ não foi recusado"; return 1; fi
   [[ ! -e $t/fora.txt && ! -e $t/mal ]]
+  rm -rf "$t"
+}
+
+# motor: identifica um arquivo (APK, jogos Unity, Godot, GameMaker, Ren'Py,
+# Clickteam, SWF, pacotes...) e roda a receita da bancada para ele, sem IA.
+# O app também traz o motor.py e o grava aqui quando o dele é mais novo.
+addon_motor() {
+  local dest=$BENCH/motor t=/tmp/motor-teste
+  rm -rf "$dest" "$t"
+  mkdir -p "$dest" "$t"
+  install -m 755 "$HERE/motor.py" "$dest/motor.py"
+  wrapper motor "exec /opt/venv/bin/python3 -I $dest/motor.py \"\$@\""
+  motor --versao
+  motor receitas >/dev/null
+  # Um .rpa e um APK sintéticos: o .rpa sai inteiro, o APK é reconhecido como
+  # Unity IL2CPP e a libil2cpp.so sai para o Il2CppDumper.
+  /opt/venv/bin/python3 -I - "$t" <<'EOF'
+import os, pickle, sys, zipfile, zlib
+t = sys.argv[1]
+corpo = bytearray(b"\0" * 34)
+off = len(corpo)
+corpo += b"conteudo"
+indice = len(corpo)
+corpo += zlib.compress(pickle.dumps({"game/a.txt": [(off ^ 7, 8 ^ 7, b"")]}, protocol=2))
+corpo[:34] = b"RPA-3.0 %016x %08x\n" % (indice, 7)
+open(os.path.join(t, "a.rpa"), "wb").write(corpo)
+with zipfile.ZipFile(os.path.join(t, "jogo.apk"), "w") as z:
+    z.writestr("AndroidManifest.xml", b"")
+    z.writestr("classes.dex", b"dex")
+    z.writestr("lib/arm64-v8a/libil2cpp.so", b"elf")
+    z.writestr("assets/bin/Data/Managed/Metadata/global-metadata.dat", b"meta")
+EOF
+  motor "$t/a.rpa" --saida "$t/rpa" >/dev/null
+  [[ $(cat "$t/rpa/renpy/game/a.txt") == conteudo ]]
+  motor identificar "$t/jogo.apk" --json | grep -q '"motor_jogo": "unity_il2cpp"'
+  motor "$t/jogo.apk" --saida "$t/apk" --sem-reempacotar --eventos >"$t/eventos.txt"
+  grep -q '^MOTOR {"ev": "fim"' "$t/eventos.txt"
+  [[ -f $t/apk/unity/libil2cpp.so && -f $t/apk/RELATORIO.txt ]]
+  motor ferramentas
   rm -rf "$t"
 }
 
