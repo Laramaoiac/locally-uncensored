@@ -44,7 +44,7 @@ import urllib.request
 import zipfile
 import zlib
 
-MOTOR_REVISAO = 1
+MOTOR_REVISAO = 2
 PROTOCOLO = 1
 
 ENV_SH = "/opt/workbench/scripts/env.sh"
@@ -1064,7 +1064,7 @@ class Motor:
 
     def rodar(self):
         self.evento("inicio", revisao=MOTOR_REVISAO, protocolo=PROTOCOLO, arquivo=self.alvo, saida=self.saida,
-                    completo=self.completo)
+                    completo=self.completo, pid=os.getpid())
         self.dizer(f"Motor da bancada (revisão {MOTOR_REVISAO}): {self.alvo}")
         self.ident = ident = identificar(self.alvo)
         self.evento("tipo", tipo=ident["tipo"], nome=ident["nome"], motor_jogo=ident["motor_jogo"],

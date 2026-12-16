@@ -55,6 +55,11 @@ export interface TrecompiFullBenchProps {
   onNotice: (text: string, tone?: 'default' | 'error') => void
   /** As ferramentas rodam no Linux local: só então o botão aparece. */
   show: boolean
+  /**
+   * Confere e baixa sozinho os complementos (useAddonsAutoUpdate). Só uma
+   * instância na tela faz isso: a da barra do chat. A da Mesa só tem os botões.
+   */
+  autoUpdate?: boolean
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -62,7 +67,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   return invoke<T>(cmd, args)
 }
 
-export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
+export function TrecompiFullBench({ onNotice, show, autoUpdate = true }: TrecompiFullBenchProps) {
   const canDownload = typeof rootfsDownloadFull === 'function'
   const canPick = typeof rootfsImportFull === 'function'
   const canAddons = typeof rootfsDownloadAddons === 'function'
@@ -253,7 +258,7 @@ export function TrecompiFullBench({ onNotice, show }: TrecompiFullBenchProps) {
   )
 
   const updates = useAddonsAutoUpdate({
-    enabled: isTauri() && canAddons && typeof rootfsCheckAddons === 'function' && hasToken,
+    enabled: autoUpdate && isTauri() && canAddons && typeof rootfsCheckAddons === 'function' && hasToken,
     status,
     refresh,
     idle: !watching && !starting,

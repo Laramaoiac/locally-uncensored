@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import * as core from '../core'
 import type { DialogEntry, NavState, SheetEntry } from '../types'
 
-const ROOTS = { chat: '/chats', create: '/create', models: '/models', settings: '/settings' } as const
+const ROOTS = { chat: '/chats', mesa: '/mesa', create: '/create', models: '/models', settings: '/settings' } as const
 
 function keys() {
   let n = 0
@@ -38,7 +38,7 @@ describe('initial state', () => {
   it('has four tabs, each with its root, and starts on Chat', () => {
     const state = fresh()
     expect(state.tab).toBe('chat')
-    expect(Object.keys(state.stacks).sort()).toEqual(['chat', 'create', 'models', 'settings'])
+    expect(Object.keys(state.stacks).sort()).toEqual(['chat', 'create', 'mesa', 'models', 'settings'])
     expect(state.stacks.settings.map((p) => p.route)).toEqual(['/settings'])
     expect(core.depth(state)).toBe(0)
     expect(core.showsTabBar(state)).toBe(true)

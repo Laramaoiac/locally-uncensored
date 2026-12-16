@@ -2475,10 +2475,10 @@
           "markdownDescription": "Denies the unregister_all command without any pre-configured scope."
         },
         {
-          "description": "Everything the phone shell needs from the native layer. `simulate-memory-warning` is listed although the command only acts in a build with the cargo feature `abnahme`; without the feature it answers with an error.\n#### This default permission set includes:\n\n- `allow-share-file`\n- `allow-save-to-photos`\n- `allow-save-to-files`\n- `allow-write-temp-file`\n- `allow-download-to-temp`\n- `allow-delete-temp-file`\n- `allow-device-info`\n- `allow-simulate-memory-warning`\n- `allow-begin-background-task`\n- `allow-end-background-task`\n- `allow-back-arm`\n- `allow-back-ack`\n- `allow-back-exit`\n- `allow-pending-deep-link`\n- `allow-haptic`\n- `allow-open-external`\n- `allow-scan-qr`\n- `allow-open-system-settings`\n- `allow-set-system-bars`\n- `allow-remote-client-request`\n- `allow-remote-client-cancel`\n- `allow-bg-download-start`\n- `allow-bg-download-pause`\n- `allow-bg-download-resume`\n- `allow-bg-download-cancel`\n- `allow-bg-download-forget`\n- `allow-bg-download-list`\n- `allow-bg-download-network-rule`\n- `allow-bg-download-allow-metered`\n- `allow-connection-info`\n- `allow-request-notification-permission`\n- `allow-tts-voices`\n- `allow-tts-speak`\n- `allow-tts-stop`\n- `allow-import-model-document`\n- `allow-import-model-cancel`\n- `allow-bg-download-limit`\n- `allow-transcode-image`\n- `allow-clipboard-read-text`\n- `allow-clipboard-write-text`\n- `allow-local-notify`\n- `allow-remote-watch`\n- `allow-remote-notify-permission`\n- `allow-apple-sign-in`\n- `allow-web-auth`\n- `allow-pick-documents`\n- `allow-read-temp-file`\n- `allow-iap-products`\n- `allow-iap-purchase`\n- `allow-iap-finish`\n- `allow-iap-unfinished`",
+          "description": "Everything the phone shell needs from the native layer. `simulate-memory-warning` is listed although the command only acts in a build with the cargo feature `abnahme`; without the feature it answers with an error.\n#### This default permission set includes:\n\n- `allow-share-file`\n- `allow-save-to-photos`\n- `allow-save-to-files`\n- `allow-write-temp-file`\n- `allow-download-to-temp`\n- `allow-delete-temp-file`\n- `allow-device-info`\n- `allow-simulate-memory-warning`\n- `allow-begin-background-task`\n- `allow-end-background-task`\n- `allow-back-arm`\n- `allow-back-ack`\n- `allow-back-exit`\n- `allow-pending-deep-link`\n- `allow-haptic`\n- `allow-open-external`\n- `allow-scan-qr`\n- `allow-open-system-settings`\n- `allow-set-system-bars`\n- `allow-remote-client-request`\n- `allow-remote-client-cancel`\n- `allow-bg-download-start`\n- `allow-bg-download-pause`\n- `allow-bg-download-resume`\n- `allow-bg-download-cancel`\n- `allow-bg-download-forget`\n- `allow-bg-download-list`\n- `allow-bg-download-network-rule`\n- `allow-bg-download-allow-metered`\n- `allow-connection-info`\n- `allow-request-notification-permission`\n- `allow-tts-voices`\n- `allow-tts-speak`\n- `allow-tts-stop`\n- `allow-import-model-document`\n- `allow-import-model-cancel`\n- `allow-bg-download-limit`\n- `allow-transcode-image`\n- `allow-clipboard-read-text`\n- `allow-clipboard-write-text`\n- `allow-local-notify`\n- `allow-remote-watch`\n- `allow-remote-notify-permission`\n- `allow-apple-sign-in`\n- `allow-web-auth`\n- `allow-pick-documents`\n- `allow-read-temp-file`\n- `allow-iap-products`\n- `allow-iap-purchase`\n- `allow-iap-finish`\n- `allow-iap-unfinished`\n- `allow-rootfs-import-full`\n- `allow-rootfs-download-full`\n- `allow-rootfs-download-addons`\n- `allow-rootfs-check-addons`\n- `allow-rootfs-cancel`",
           "type": "string",
           "const": "lu-native:default",
-          "markdownDescription": "Everything the phone shell needs from the native layer. `simulate-memory-warning` is listed although the command only acts in a build with the cargo feature `abnahme`; without the feature it answers with an error.\n#### This default permission set includes:\n\n- `allow-share-file`\n- `allow-save-to-photos`\n- `allow-save-to-files`\n- `allow-write-temp-file`\n- `allow-download-to-temp`\n- `allow-delete-temp-file`\n- `allow-device-info`\n- `allow-simulate-memory-warning`\n- `allow-begin-background-task`\n- `allow-end-background-task`\n- `allow-back-arm`\n- `allow-back-ack`\n- `allow-back-exit`\n- `allow-pending-deep-link`\n- `allow-haptic`\n- `allow-open-external`\n- `allow-scan-qr`\n- `allow-open-system-settings`\n- `allow-set-system-bars`\n- `allow-remote-client-request`\n- `allow-remote-client-cancel`\n- `allow-bg-download-start`\n- `allow-bg-download-pause`\n- `allow-bg-download-resume`\n- `allow-bg-download-cancel`\n- `allow-bg-download-forget`\n- `allow-bg-download-list`\n- `allow-bg-download-network-rule`\n- `allow-bg-download-allow-metered`\n- `allow-connection-info`\n- `allow-request-notification-permission`\n- `allow-tts-voices`\n- `allow-tts-speak`\n- `allow-tts-stop`\n- `allow-import-model-document`\n- `allow-import-model-cancel`\n- `allow-bg-download-limit`\n- `allow-transcode-image`\n- `allow-clipboard-read-text`\n- `allow-clipboard-write-text`\n- `allow-local-notify`\n- `allow-remote-watch`\n- `allow-remote-notify-permission`\n- `allow-apple-sign-in`\n- `allow-web-auth`\n- `allow-pick-documents`\n- `allow-read-temp-file`\n- `allow-iap-products`\n- `allow-iap-purchase`\n- `allow-iap-finish`\n- `allow-iap-unfinished`"
+          "markdownDescription": "Everything the phone shell needs from the native layer. `simulate-memory-warning` is listed although the command only acts in a build with the cargo feature `abnahme`; without the feature it answers with an error.\n#### This default permission set includes:\n\n- `allow-share-file`\n- `allow-save-to-photos`\n- `allow-save-to-files`\n- `allow-write-temp-file`\n- `allow-download-to-temp`\n- `allow-delete-temp-file`\n- `allow-device-info`\n- `allow-simulate-memory-warning`\n- `allow-begin-background-task`\n- `allow-end-background-task`\n- `allow-back-arm`\n- `allow-back-ack`\n- `allow-back-exit`\n- `allow-pending-deep-link`\n- `allow-haptic`\n- `allow-open-external`\n- `allow-scan-qr`\n- `allow-open-system-settings`\n- `allow-set-system-bars`\n- `allow-remote-client-request`\n- `allow-remote-client-cancel`\n- `allow-bg-download-start`\n- `allow-bg-download-pause`\n- `allow-bg-download-resume`\n- `allow-bg-download-cancel`\n- `allow-bg-download-forget`\n- `allow-bg-download-list`\n- `allow-bg-download-network-rule`\n- `allow-bg-download-allow-metered`\n- `allow-connection-info`\n- `allow-request-notification-permission`\n- `allow-tts-voices`\n- `allow-tts-speak`\n- `allow-tts-stop`\n- `allow-import-model-document`\n- `allow-import-model-cancel`\n- `allow-bg-download-limit`\n- `allow-transcode-image`\n- `allow-clipboard-read-text`\n- `allow-clipboard-write-text`\n- `allow-local-notify`\n- `allow-remote-watch`\n- `allow-remote-notify-permission`\n- `allow-apple-sign-in`\n- `allow-web-auth`\n- `allow-pick-documents`\n- `allow-read-temp-file`\n- `allow-iap-products`\n- `allow-iap-purchase`\n- `allow-iap-finish`\n- `allow-iap-unfinished`\n- `allow-rootfs-import-full`\n- `allow-rootfs-download-full`\n- `allow-rootfs-download-addons`\n- `allow-rootfs-check-addons`\n- `allow-rootfs-cancel`"
         },
         {
           "description": "Enables the apple_sign_in command without any pre-configured scope.",
@@ -2713,6 +2713,36 @@
           "type": "string",
           "const": "lu-native:allow-request-notification-permission",
           "markdownDescription": "Enables the request_notification_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rootfs_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:allow-rootfs-cancel",
+          "markdownDescription": "Enables the rootfs_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rootfs_check_addons command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:allow-rootfs-check-addons",
+          "markdownDescription": "Enables the rootfs_check_addons command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rootfs_download_addons command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:allow-rootfs-download-addons",
+          "markdownDescription": "Enables the rootfs_download_addons command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rootfs_download_full command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:allow-rootfs-download-full",
+          "markdownDescription": "Enables the rootfs_download_full command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rootfs_import_full command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:allow-rootfs-import-full",
+          "markdownDescription": "Enables the rootfs_import_full command without any pre-configured scope."
         },
         {
           "description": "Enables the save_to_files command without any pre-configured scope.",
@@ -3019,6 +3049,36 @@
           "type": "string",
           "const": "lu-native:deny-request-notification-permission",
           "markdownDescription": "Denies the request_notification_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rootfs_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:deny-rootfs-cancel",
+          "markdownDescription": "Denies the rootfs_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rootfs_check_addons command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:deny-rootfs-check-addons",
+          "markdownDescription": "Denies the rootfs_check_addons command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rootfs_download_addons command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:deny-rootfs-download-addons",
+          "markdownDescription": "Denies the rootfs_download_addons command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rootfs_download_full command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:deny-rootfs-download-full",
+          "markdownDescription": "Denies the rootfs_download_full command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rootfs_import_full command without any pre-configured scope.",
+          "type": "string",
+          "const": "lu-native:deny-rootfs-import-full",
+          "markdownDescription": "Denies the rootfs_import_full command without any pre-configured scope."
         },
         {
           "description": "Denies the save_to_files command without any pre-configured scope.",

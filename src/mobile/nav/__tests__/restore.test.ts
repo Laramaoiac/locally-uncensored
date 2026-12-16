@@ -5,7 +5,7 @@ import { activeStack, depth } from '../core'
 
 const saved = (value: unknown) => () => JSON.stringify(value)
 const page = (route: string, params: Record<string, string> = {}) => ({ route, params })
-const roots = { chat: [page('/chats')], create: [page('/create')], models: [page('/models')], settings: [page('/settings')] }
+const roots = { chat: [page('/chats')], mesa: [page('/mesa')], create: [page('/create')], models: [page('/models')], settings: [page('/settings')] }
 const routesOf = (state: ReturnType<typeof restoredState>) => activeStack(state).map((p) => p.route)
 
 describe('restoredState', () => {

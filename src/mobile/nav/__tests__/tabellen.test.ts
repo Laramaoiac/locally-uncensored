@@ -37,7 +37,7 @@ describe('route table', () => {
     expect(ROUTE_IDS.length).toBeGreaterThanOrEqual(57)
   })
 
-  it('has a root for each of the four tabs', () => {
+  it('has a root for each of the five tabs', () => {
     for (const tab of TABS) {
       const def = routes[TAB_ROOT_ROUTES[tab]]
       expect(def, tab).toBeDefined()
@@ -45,7 +45,7 @@ describe('route table', () => {
       expect(def.tab).toBe(tab)
     }
     const roots = Object.values(routes).filter((r) => r.kind === 'root')
-    expect(roots).toHaveLength(4)
+    expect(roots).toHaveLength(5)
   })
 
   it('knows the first page of the onboarding and the new chat', () => {

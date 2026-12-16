@@ -3,6 +3,7 @@ import type { FlowId, Tab } from './types'
 
 export const TAB_ROOT_ROUTES: Record<Tab, string> = {
   chat: '/chats',
+  mesa: '/mesa',
   create: '/create',
   models: '/models',
   settings: '/settings',

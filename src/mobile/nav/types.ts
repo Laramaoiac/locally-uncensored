@@ -1,7 +1,7 @@
 /** Shapes of the stack router. No imports, so the pure core stays testable in node. */
 
-export type Tab = 'chat' | 'create' | 'models' | 'settings'
-export const TABS: readonly Tab[] = ['chat', 'create', 'models', 'settings']
+export type Tab = 'chat' | 'mesa' | 'create' | 'models' | 'settings'
+export const TABS: readonly Tab[] = ['chat', 'mesa', 'create', 'models', 'settings']
 
 /** A run of pages without tab bar. Only the onboarding today (A1 to A4). */
 export type FlowId = 'onboarding'

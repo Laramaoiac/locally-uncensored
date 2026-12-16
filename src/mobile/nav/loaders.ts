@@ -42,6 +42,7 @@ export const ROUTE_LOADERS: Record<RouteId, ScreenLoader> = {
   '/remote/scan': () => import('../screens/remote/ScanPage'),
   '/remote/chat/:id': () => import('../screens/remote/RemoteChatPage'),
   '/remote/help': () => import('../screens/remote/RemoteHelpPage'),
+  '/mesa': () => import('../screens/chat/MesaPage'),
   '/create': () => import('../screens/create/CreatePage'),
   '/create/gallery': () => import('../screens/create/GalleryPage'),
   '/create/item/:id': () => import('../screens/create/ItemViewerPage'),

@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Box, Image, MessageSquare, Settings } from 'lucide-react'
+import { Box, Image, MessageSquare, Settings, Wrench } from 'lucide-react'
 import type { Tab } from '../nav/types'
 import { Icon, type IconType } from './Icon'
 
@@ -17,6 +17,7 @@ export interface TabBarProps {
 
 export const TAB_ITEMS: ReadonlyArray<{ tab: Tab; label: string; icon: IconType }> = [
   { tab: 'chat', label: 'Chat', icon: MessageSquare },
+  { tab: 'mesa', label: 'Mesa', icon: Wrench },
   { tab: 'create', label: 'Create', icon: Image },
   { tab: 'models', label: 'Models', icon: Box },
   { tab: 'settings', label: 'Settings', icon: Settings },
@@ -39,7 +40,7 @@ export function isTapEcho(taken: { tab: Tab; at: number } | null, tab: Tab, now:
 }
 
 /**
- * The four tabs. A bar at the bottom, a rail at the left in landscape (the
+ * The five tabs. A bar at the bottom, a rail at the left in landscape (the
  * switch is pure CSS, styles/base.css). It comes last in the reading order.
  */
 export function TabBar({ active, onSelect, badges }: TabBarProps) {

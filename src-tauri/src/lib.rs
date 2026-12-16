@@ -27,6 +27,7 @@ mod html_preview;
 mod cancel_registry;
 // Trecompi Studio: Colab, roteador de provedores, Linux embarcado e pbdump.
 mod bench_local;
+mod mesa;
 mod colab_power;
 mod pbdump_native;
 mod profile_router;
@@ -1479,6 +1480,14 @@ pub fn run() {
             commands::trecompi::bench_local_status,
             commands::trecompi::bench_local_install,
             commands::trecompi::bench_local_cancel,
+            commands::trecompi::mesa_status,
+            commands::trecompi::mesa_import,
+            commands::trecompi::mesa_run,
+            commands::trecompi::mesa_cancel,
+            commands::trecompi::mesa_report,
+            commands::trecompi::mesa_delete,
+            commands::trecompi::mesa_export,
+            commands::trecompi::mesa_save_file,
             commands::trecompi::pbdump_extract_cci,
             commands::trecompi::pbdump_run,
             commands::trecompi::run_pbdump_native,

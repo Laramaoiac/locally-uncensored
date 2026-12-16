@@ -51,6 +51,9 @@ const CORE_ROUTES = defineRoutes({
   '/remote/chat/:id': { code: 'R4', title: 'Remote chat', kind: 'page', tab: 'chat', screen: 'remote-chat', owner: 'remote' },
   '/remote/help': { code: 'R5', title: 'How it works', kind: 'page', tab: 'any', screen: 'remote-help', owner: 'remote' },
 
+  // ---- Trecompi Studio: a Mesa de recompilação, sem nuvem e sem IA ----
+  '/mesa': { code: 'T1', title: 'Mesa', kind: 'root', tab: 'mesa', screen: 'mesa', owner: 'chat' },
+
   // ---- 4.4 Create (strand 3) ----
   '/create': { code: 'K1', title: 'Create', kind: 'root', tab: 'create', screen: 'create', owner: 'create' },
   '/create/gallery': { code: 'K6', title: 'Gallery', kind: 'page', tab: 'create', screen: 'create-gallery', owner: 'create' },
@@ -123,6 +126,7 @@ export const ROUTE_IDS = Object.keys(ROUTES) as RouteId[]
 
 export const TAB_ROOTS: Record<Tab, RouteId> = {
   chat: '/chats',
+  mesa: '/mesa',
   create: '/create',
   models: '/models',
   settings: '/settings',

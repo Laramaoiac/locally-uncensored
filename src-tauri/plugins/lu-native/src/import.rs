@@ -136,6 +136,44 @@ pub fn model_file_name(display: &str) -> String {
     format!("{base}.gguf")
 }
 
+/// The name a picked file of any kind gets in a folder: the last part of what
+/// the provider shows, with the ending kept and nothing that could leave the
+/// folder or upset a shell.
+pub fn document_file_name(display: &str) -> String {
+    let last = display.rsplit(['/', '\\']).next().unwrap_or(display);
+    let tame: String = last
+        .chars()
+        .map(|c| if c == ':' || c == ' ' { '-' } else { c })
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let tame = tame.trim_matches(|c| c == '.' || c == '-');
+    if tame.is_empty() {
+        return "file".to_string();
+    }
+    // Room for a number and the ending of the partial file.
+    let (stem, ending) = match tame.rfind('.') {
+        Some(i) if i > 0 && tame.len() - i <= 16 => (&tame[..i], &tame[i..]),
+        _ => (tame, ""),
+    };
+    let stem: String = stem.chars().take(120).collect();
+    format!("{stem}{ending}")
+}
+
+/// `name`, or `name-2`, `name-3`... (before the ending) when it is taken in `dir`.
+pub fn free_name(dir: &Path, name: &str, taken: &dyn Fn(&Path) -> bool) -> String {
+    if !taken(&dir.join(name)) {
+        return name.to_string();
+    }
+    let (stem, ending) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (2..)
+        .map(|n| format!("{stem}-{n}{ending}"))
+        .find(|candidate| !taken(&dir.join(candidate)))
+        .unwrap_or_else(|| name.to_string())
+}
+
 /// True when the bytes are the beginning of a GGUF file.
 pub fn is_gguf_head(head: &[u8]) -> bool {
     head.len() >= GGUF_MAGIC.len() && &head[..GGUF_MAGIC.len()] == GGUF_MAGIC
@@ -471,6 +509,102 @@ impl<R: Runtime> LuNative<R> {
         Ok(outcome)
     }
 
+    /// Let the user pick any file and copy it into `dir` (made if missing).
+    /// Same picker, gate and progress events (`model-import-progress`, named
+    /// by `id`) as `import_model`, without the GGUF checks: the workbench
+    /// takes every kind of file. A name already in `dir` gets a number.
+    pub async fn import_document(&self, dir: &Path, id: &str) -> Result<ImportOutcome> {
+        if !self.available() {
+            return Err(Error::new(crate::error::NOT_ON_DESKTOP));
+        }
+        let Some(turn) = self.import_gate.enter(std::time::Instant::now()) else {
+            return Err(Error::new("A file is being imported already. Wait for it to finish."));
+        };
+        let _turn = Turn { gate: &self.import_gate, turn };
+        std::fs::create_dir_all(dir).map_err(|_| Error::new("The folder for the file could not be created."))?;
+
+        let picked: Picked = self.call("importPick", json!({ "dir": dir })).await?;
+        if picked.cancelled || picked.token.is_empty() {
+            return Ok(ImportOutcome::plain(status::CANCELLED));
+        }
+        let release = |token: String| async move {
+            let _: Result<Value> = self.call("importRelease", json!({ "token": token })).await;
+        };
+        if !self.import_gate.holds(turn) {
+            release(picked.token).await;
+            return Ok(ImportOutcome::plain(status::CANCELLED));
+        }
+        let total = u64::try_from(picked.size).unwrap_or(0);
+        let file_name = free_name(dir, &document_file_name(&picked.name), &|p| p.exists());
+        if total > 0 && picked.free_bytes < total.saturating_add(SPACE_MARGIN_BYTES) {
+            release(picked.token).await;
+            return Ok(ImportOutcome::refused(
+                status::NO_SPACE,
+                Some(file_name),
+                total,
+                format!(
+                    "Not enough free space. The file needs {}, this phone has {} free.",
+                    human_bytes(total),
+                    human_bytes(picked.free_bytes)
+                ),
+            ));
+        }
+        let dest = dir.join(&file_name);
+        let partial = dir.join(format!("{file_name}.{PARTIAL_EXTENSION}"));
+        if !self.import_gate.begin_copy(turn) {
+            release(picked.token).await;
+            return Ok(ImportOutcome::plain(status::CANCELLED));
+        }
+        let copied: Result<Copied> = self
+            .call(
+                "importCopy",
+                json!({ "token": picked.token, "id": id, "partial": partial, "fileName": file_name, "totalBytes": total }),
+            )
+            .await;
+        let copied = match copied {
+            Ok(copied) if copied.status == "copied" => copied,
+            Ok(copied) => {
+                let _ = std::fs::remove_file(&partial);
+                return Ok(match copied.status.as_str() {
+                    "cancelled" => ImportOutcome::plain(status::CANCELLED),
+                    "no-space" => ImportOutcome::refused(
+                        status::NO_SPACE,
+                        Some(file_name),
+                        total,
+                        "This phone ran out of free space while the file was copied.",
+                    ),
+                    _ => ImportOutcome::refused(
+                        status::FAILED,
+                        Some(file_name),
+                        total,
+                        "The file could not be read to its end. If it lives in a cloud drive, download it to the phone first.",
+                    ),
+                });
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&partial);
+                return Ok(ImportOutcome::refused(status::FAILED, Some(file_name), 0, error.0));
+            }
+        };
+        let on_disk = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        if on_disk != copied.bytes || (total > 0 && on_disk != total) || std::fs::rename(&partial, &dest).is_err() {
+            let _ = std::fs::remove_file(&partial);
+            return Ok(ImportOutcome::refused(
+                status::FAILED,
+                Some(file_name),
+                on_disk,
+                "The file was not copied completely. Import it again.",
+            ));
+        }
+        Ok(ImportOutcome {
+            status: status::IMPORTED,
+            file_name: Some(file_name),
+            path: Some(dest.to_string_lossy().into_owned()),
+            bytes: on_disk,
+            message: None,
+        })
+    }
+
     /// Stop the copy that is running. Nothing running is not an error.
     pub async fn import_cancel(&self) -> Result<()> {
         if !self.available() {
@@ -490,6 +624,25 @@ mod tests {
     }
 
     const GB: u64 = 1_073_741_824;
+
+    #[test]
+    fn a_picked_file_keeps_its_ending_and_stays_in_the_folder() {
+        assert_eq!(document_file_name("Meu Jogo (v2).apk"), "Meu-Jogo-v2.apk");
+        assert_eq!(document_file_name("primary:Download/data.win"), "data.win");
+        assert_eq!(document_file_name("..\\..\\fora.xapk"), "fora.xapk");
+        assert_eq!(document_file_name("../../"), "file");
+        assert_eq!(document_file_name(".bashrc"), "bashrc");
+        let long = format!("{}.apk", "a".repeat(300));
+        assert_eq!(document_file_name(&long), format!("{}.apk", "a".repeat(120)));
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number_before_the_ending() {
+        let dir = Path::new("/x");
+        let taken = |p: &Path| p == Path::new("/x/jogo.apk") || p == Path::new("/x/jogo-2.apk");
+        assert_eq!(free_name(dir, "jogo.apk", &taken), "jogo-3.apk");
+        assert_eq!(free_name(dir, "outro.apk", &taken), "outro.apk");
+    }
 
     #[test]
     fn the_name_in_the_model_folder_is_tame_and_ends_in_gguf() {

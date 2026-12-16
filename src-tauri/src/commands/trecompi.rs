@@ -9,6 +9,7 @@
 //!   `trecompi://router` — `RouterEvent` (troca de provedor, quarentena, modo)
 //!   `trecompi://bench-local` — `BenchEvent` (repositórios e ferramentas
 //!   baixados no Linux local)
+//!   `trecompi://mesa` — `MesaEvent` (etapas do motor da bancada na Mesa)
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use tokio::sync::broadcast;
 
 use crate::bench_local::{BenchLocal, BenchMode, BenchStatus, BenchSummary};
 use crate::colab_power::{ColabConfig, ColabError, ColabPhase, ColabPower, ColabUsage};
+use crate::mesa::{Mesa, MesaReport, MesaStatus};
 use crate::pbdump_native::{Pbdump, PbdumpResult};
 use crate::profile_router::{FailReason, KeySource, Mode, ProfileRouter, ProfileStatus, ProfilesFile, RouteError, RoutedReply};
 use crate::proot_bridge::{CloudShell, ProotBridge, RootfsExec, ShellRequest, ShellResult, ToolTarget};
@@ -29,6 +31,8 @@ pub struct Trecompi {
     pub router: Arc<ProfileRouter>,
     pub bridge: Arc<ProotBridge>,
     pub bench: Arc<BenchLocal>,
+    /// A Mesa: o motor da bancada no Linux local, sem nuvem.
+    pub mesa: Arc<Mesa>,
     pub pbdump: Pbdump,
     /// Terminais interativos no Debian (a tela Terminal).
     pub terminals: Arc<Terminals>,
@@ -159,6 +163,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     ProotBridge::install_global(bridge.clone());
     let pbdump = Pbdump::new(&lib_dir, Some(exec.clone()), cache.clone());
     let bench = Arc::new(BenchLocal::new(exec.clone()));
+    let mesa = Arc::new(Mesa::new(exec.clone()));
     let terminals = Arc::new(Terminals::new(exec.clone()));
     let colab = ColabPower::new(exec, ColabConfig::default());
 
@@ -174,11 +179,13 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     forward(app.clone(), router.colab().subscribe(), "trecompi://colab");
     forward(app.clone(), router.subscribe(), "trecompi://router");
     forward(app.clone(), bench.subscribe(), "trecompi://bench-local");
+    forward(app.clone(), mesa.subscribe(), "trecompi://mesa");
 
     app.manage(Trecompi {
         router,
         bridge,
         bench,
+        mesa,
         pbdump,
         terminals,
         files_dir: files,
@@ -625,6 +632,154 @@ async fn read_key(app: &AppHandle, state: &State<'_, Trecompi>, key_ref: &'stati
     {
         let _ = app;
         state.keys.0.read().ok()?.get(key_ref).cloned().filter(|v| !v.trim().is_empty())
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Mesa (mesa.rs): o motor da bancada no Linux local, sem nuvem e sem IA
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// O Linux local, o motor e os trabalhos da Mesa.
+#[tauri::command]
+pub async fn mesa_status(state: State<'_, Trecompi>) -> Result<MesaStatus, String> {
+    let mesa = state.mesa.clone();
+    tauri::async_runtime::spawn_blocking(move || mesa.status()).await.map_err(|e| e.to_string())
+}
+
+/// Traz um arquivo para a Mesa: no celular abre o seletor do Android e copia
+/// (o progresso chega por `model-import-progress` com este `id`); no
+/// computador copia `path`. Volta com o trabalho novo, ou `null` se a pessoa
+/// fechou o seletor.
+#[tauri::command]
+pub async fn mesa_import(app: AppHandle, state: State<'_, Trecompi>, id: String, path: Option<String>) -> Result<Option<Value>, String> {
+    let (job, entrada) = state.mesa.new_job("")?;
+    let mesa = state.mesa.clone();
+    let discard = |mesa: &Mesa, job: &str| {
+        let _ = mesa.delete(job);
+    };
+    #[cfg(mobile)]
+    {
+        let _ = &path;
+        use tauri_plugin_lu_native::import::status;
+        use tauri_plugin_lu_native::LuNativeExt;
+        let outcome = match app.lu_native().import_document(&entrada, &id).await {
+            Ok(o) => o,
+            Err(e) => {
+                discard(&mesa, &job);
+                return Err(mesa_import_error(&String::from(e)));
+            }
+        };
+        match outcome.status {
+            status::IMPORTED => {}
+            status::CANCELLED => {
+                discard(&mesa, &job);
+                return Ok(None);
+            }
+            status::NO_SPACE => {
+                discard(&mesa, &job);
+                return Err("não há espaço livre para copiar esse arquivo para a Mesa".into());
+            }
+            _ => {
+                discard(&mesa, &job);
+                return Err(format!("não consegui copiar o arquivo: {}", outcome.message.unwrap_or_default()));
+            }
+        }
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = (&app, &id);
+        let Some(src) = path.map(PathBuf::from).filter(|p| p.is_file()) else {
+            discard(&mesa, &job);
+            return Err("escolha um arquivo".into());
+        };
+        let name = src.file_name().and_then(|n| n.to_str()).unwrap_or("arquivo").to_string();
+        let copied = tauri::async_runtime::spawn_blocking(move || std::fs::copy(&src, entrada.join(name))).await.map_err(|e| e.to_string())?;
+        if let Err(e) = copied {
+            discard(&mesa, &job);
+            return Err(format!("não consegui copiar o arquivo: {e}"));
+        }
+    }
+    let job = tauri::async_runtime::spawn_blocking(move || mesa.jobs().into_iter().find(|j| j.id == job)).await.map_err(|e| e.to_string())?;
+    Ok(job.map(|j| serde_json::to_value(j).unwrap_or(Value::Null)))
+}
+
+#[cfg(mobile)]
+fn mesa_import_error(e: &str) -> String {
+    if e.contains("being imported already") {
+        "outro arquivo já está sendo copiado: espere terminar".into()
+    } else {
+        format!("não consegui abrir o seletor de arquivos: {e}")
+    }
+}
+
+/// Roda o motor no arquivo do trabalho. As etapas chegam por
+/// `trecompi://mesa`; volta com o resultado (automatico, semiautomatico,
+/// manual, falhou ou cancelado).
+#[tauri::command]
+pub async fn mesa_run(state: State<'_, Trecompi>, job: String, completo: Option<bool>, reempacotar: Option<bool>) -> Result<String, String> {
+    state.mesa.run(&job, completo.unwrap_or(false), reempacotar.unwrap_or(true)).await
+}
+
+#[tauri::command]
+pub async fn mesa_cancel(state: State<'_, Trecompi>) -> Result<bool, String> {
+    Ok(state.mesa.cancel())
+}
+
+#[tauri::command]
+pub async fn mesa_report(state: State<'_, Trecompi>, job: String) -> Result<MesaReport, String> {
+    let mesa = state.mesa.clone();
+    tauri::async_runtime::spawn_blocking(move || mesa.report(&job)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn mesa_delete(state: State<'_, Trecompi>, job: String) -> Result<(), String> {
+    let mesa = state.mesa.clone();
+    tauri::async_runtime::spawn_blocking(move || mesa.delete(&job)).await.map_err(|e| e.to_string())?
+}
+
+/// Compacta o resultado num .zip e deixa a pessoa escolher onde salvar
+/// (celular). No computador o .zip fica na pasta do trabalho. Volta com onde
+/// ficou, ou `null` se o seletor foi fechado.
+#[tauri::command]
+pub async fn mesa_export(app: AppHandle, state: State<'_, Trecompi>, job: String) -> Result<Option<String>, String> {
+    let mesa = state.mesa.clone();
+    let stem = mesa.jobs().into_iter().find(|j| j.id == job).and_then(|j| j.name).unwrap_or_else(|| job.clone());
+    let stem = Path::new(&stem).file_stem().and_then(|s| s.to_str()).unwrap_or("resultado").to_string();
+    let file_name = format!("{stem}-mesa.zip");
+    #[cfg(mobile)]
+    {
+        let saved = crate::commands::mobile_native::save_with_picker(&app, &file_name, Some("application/zip"), move |dest| mesa.zip_output(&job, dest)).await?;
+        Ok(saved.map(|(uri, _)| uri))
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = app;
+        let dest = mesa.job_dir(&job)?.join(&file_name);
+        let out = dest.clone();
+        tauri::async_runtime::spawn_blocking(move || mesa.zip_output(&job, &out)).await.map_err(|e| e.to_string())??;
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    }
+}
+
+/// Salva um arquivo do resultado (o APK reempacotado, por exemplo) onde a
+/// pessoa escolher. `path` é o caminho no Linux local, dentro do trabalho.
+#[tauri::command]
+pub async fn mesa_save_file(app: AppHandle, state: State<'_, Trecompi>, job: String, path: String) -> Result<Option<String>, String> {
+    let src = state.mesa.output_file(&job, &path)?;
+    let file_name = src.file_name().and_then(|n| n.to_str()).unwrap_or("arquivo").to_string();
+    #[cfg(mobile)]
+    {
+        let mime = if file_name.to_ascii_lowercase().ends_with(".apk") { "application/vnd.android.package-archive" } else { "application/octet-stream" };
+        let saved = crate::commands::mobile_native::save_with_picker(&app, &file_name, Some(mime), move |dest| {
+            std::fs::copy(&src, dest).map_err(|e| format!("não consegui copiar: {e}"))
+        })
+        .await?;
+        Ok(saved.map(|(uri, _)| uri))
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = (app, file_name);
+        Ok(Some(src.to_string_lossy().into_owned()))
     }
 }
 

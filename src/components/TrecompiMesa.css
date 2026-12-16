@@ -1,0 +1,173 @@
+/* Trecompi Studio: a tela Mesa. Os botões vêm de .m-tcb (TrecompiControlBar.css).
+   Dois tons só (lib/hinweis.ts): o que não é ok nem erro fica cinza. */
+.m-mesa {
+  border-bottom: 0;
+  background: transparent;
+  padding: 0;
+  gap: 14px;
+  font-size: var(--m-text-body, 0.9375rem);
+}
+
+.m-mesa-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--m-r-lg, 14px);
+  border: 1px solid var(--m-hair, rgba(255, 255, 255, 0.08));
+  background: var(--m-surface, #1e1e1e);
+}
+
+.m-mesa-state {
+  font-weight: 600;
+}
+
+.m-mesa-muted {
+  color: var(--m-t3, #9ca3af);
+  font-size: var(--m-text-label, 0.75rem);
+  overflow-wrap: anywhere;
+}
+
+.m-mesa-note {
+  margin: 0;
+  color: var(--m-t2, #d1d5db);
+  font-size: var(--m-text-caption, 0.8125rem);
+}
+
+.m-mesa .m-mesa-primary {
+  min-height: 40px;
+  padding: 6px 16px;
+  border-color: var(--m-accent-edge, #a094f8) !important;
+  color: var(--m-accent-text, #b1a6ff) !important;
+}
+
+.m-mesa .m-mesa-danger {
+  border-color: var(--m-err, #f87171);
+  color: var(--m-err, #f87171);
+}
+
+.m-mesa-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.m-mesa .m-mesa-job {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  font-weight: 400;
+}
+
+.m-mesa .m-mesa-job.is-on {
+  border-color: var(--m-accent-edge, #a094f8);
+  background: var(--m-fill-2, rgba(255, 255, 255, 0.1));
+}
+
+.m-mesa-job-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.m-mesa-title {
+  font-size: var(--m-text-title, 1.0625rem);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.m-mesa-sub {
+  font-weight: 600;
+  margin-top: 4px;
+}
+
+.m-mesa-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--m-text-caption, 0.8125rem);
+}
+
+.m-mesa-check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--m-accent, #8b7cf6);
+}
+
+.m-mesa-steps,
+.m-mesa-next {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--m-text-caption, 0.8125rem);
+}
+
+.m-mesa-step-state {
+  display: inline-block;
+  min-width: 68px;
+  font-weight: 600;
+}
+
+.m-mesa-step.is-ok .m-mesa-step-state {
+  color: var(--m-ok, #4ade80);
+}
+
+.m-mesa-step.is-aviso .m-mesa-step-state,
+.m-mesa-step.is-pulada .m-mesa-step-state {
+  color: var(--m-t2, #d1d5db);
+}
+
+.m-mesa-step.is-falhou .m-mesa-step-state,
+.m-mesa-step.is-cancelada .m-mesa-step-state {
+  color: var(--m-err, #f87171);
+}
+
+.m-mesa-step.is-rodando .m-mesa-step-state {
+  color: var(--m-accent-text, #b1a6ff);
+}
+
+.m-mesa-run,
+.m-mesa-report {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.m-mesa-result {
+  font-weight: 700;
+}
+
+.m-mesa-result.is-automatico {
+  color: var(--m-ok, #4ade80);
+}
+
+.m-mesa-result.is-semiautomatico,
+.m-mesa-result.is-manual {
+  color: var(--m-t1, #f3f4f6);
+}
+
+.m-mesa-result.is-falhou,
+.m-mesa-result.is-cancelado {
+  color: var(--m-err, #f87171);
+}
+
+.m-mesa-files summary {
+  cursor: pointer;
+  font-size: var(--m-text-caption, 0.8125rem);
+}
+
+.m-mesa-files ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  font-family: var(--m-font-mono, monospace);
+  font-size: 0.75rem;
+}

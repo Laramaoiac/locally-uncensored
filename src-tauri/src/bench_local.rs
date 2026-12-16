@@ -242,7 +242,7 @@ impl BenchLocal {
     }
 }
 
-fn write_exec(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_exec(path: &Path, text: &str) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
     #[cfg(unix)]
@@ -418,7 +418,7 @@ fn parse_status(text: &str) -> (Vec<String>, Vec<String>) {
 }
 
 #[cfg(unix)]
-fn free_mib(path: &Path) -> Option<u64> {
+pub(crate) fn free_mib(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -430,7 +430,7 @@ fn free_mib(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(unix))]
-fn free_mib(_path: &Path) -> Option<u64> {
+pub(crate) fn free_mib(_path: &Path) -> Option<u64> {
     None
 }
 
