@@ -14,8 +14,6 @@ declare -A SASQUATCH_SHA256=(
 )
 SSE2NEON_TAG=v1.9.1
 NXFORMAT_REPO=https://github.com/fab918/nxformat.git
-LIBUNWIND_VERSION=1.8.1
-LIBUNWIND_SHA256=ddf0e32dd5fafe5283198d37e4bf9decf7ba1770b6e7e006c33e6df79e6a6157
 ZIG_VERSION=0.14.1
 ZIG_TARGETS="aarch64-linux-musl x86_64-linux-musl x86_64-windows-gnu aarch64-macos x86_64-macos wasm32-wasi"
 LOVE_APK=11.5
@@ -198,9 +196,9 @@ PY
   install -m 755 "$CARGO_TARGET_DIR/release/binwalk" "$dest/bin/binwalk"
 
   # Os extratores que o Debian não tem.
-  build_deps liblzo2-dev libbz2-dev zlib1g-dev libssl-dev python3-dev
+  build_deps liblzo2-dev libucl-dev liblz4-dev libbz2-dev zlib1g-dev libssl-dev python3-dev
   clone_into https://github.com/askac/dumpifs.git "$t/dumpifs"
-  make -B -C "$t/dumpifs" CFLAGS="-O2 -fsigned-char -w -std=gnu17" dumpifs
+  make -B -C "$t/dumpifs" CC="clang -O2 -fsigned-char -w" dumpifs
   clone_into https://github.com/lzfse/lzfse.git "$t/lzfse"
   make -C "$t/lzfse" INSTALL_PREFIX="$t/inst" install
   clone_into https://github.com/Lekensteyn/dmg2img.git "$t/dmg2img"
@@ -357,6 +355,8 @@ addon_switch() {
   install -m 755 "$HERE/portes/switch/sak.py" "$dest/sak.py"
   wrapper sak "exec /opt/venv/bin/python3 -I $dest/sak.py \"\$@\""
   drop_foreign_elf "$dest/venv"
+  # Os testes destas bibliotecas trazem chaves privadas, que o empacotamento recusa.
+  rm -rf "$dest"/venv/lib/python3*/site-packages/{Crypto/SelfTest,future/backports/test,gevent/tests}
 
   # Sem chave nenhuma: um jogo inventado vai e volta inteiro pelo NUP.
   /opt/venv/bin/python3 -I "$HERE/portes/switch/jogo_falso.py" "$t/jogo"
@@ -643,7 +643,7 @@ addon_rastreio() {
   for r in strace heaptrack ProcDump-Linux tracy; do need_repo "$r"; done
   rm -rf "$dest" "$t"
   mkdir -p "$dest/bin" "$t"
-  build_deps autoconf automake gawk libdw-dev libelf-dev libboost-iostreams-dev libboost-program-options-dev \
+  build_deps autoconf automake gawk libunwind-dev libdw-dev libelf-dev libboost-iostreams-dev libboost-program-options-dev \
     libboost-filesystem-dev libboost-system-dev libboost-container-dev libzstd-dev zlib1g-dev libglfw3-dev libfreetype-dev \
     libcapstone-dev libdbus-1-dev libgl-dev pkg-config cmake ninja-build
 
@@ -652,16 +652,10 @@ addon_rastreio() {
   rm -rf "$src"
   install -m 755 "$HERE/portes/depurar/strace.sh" /opt/bin/strace
 
-  # Na libunwind do Debian ARM64 o heaptrack não acha o unw_backtrace.
-  fetch "https://github.com/libunwind/libunwind/releases/download/v$LIBUNWIND_VERSION/libunwind-$LIBUNWIND_VERSION.tar.gz" "$t/unwind.tar.gz"
-  sha_check "$LIBUNWIND_SHA256" "$t/unwind.tar.gz"
-  tar -C "$t" -xzf "$t/unwind.tar.gz"
-  (cd "$t/libunwind-$LIBUNWIND_VERSION" && ./configure -q --prefix="$t/unwind" --disable-shared --enable-static --with-pic --disable-tests \
-    --disable-documentation --disable-minidebuginfo --disable-weak-backtrace && make -s -j"$(nproc)" && make -s install)
   src=$(scratch_copy heaptrack)
+  # Para o GCC 14 é erro o ponteiro que o teste da libunwind do heaptrack passa: volta a ser aviso.
   cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$dest/heaptrack" -DHEAPTRACK_BUILD_GUI=OFF \
-    -DCMAKE_PREFIX_PATH="$t/unwind" -DLIBUNWIND_LIBRARY="$t/unwind/lib/libunwind.a" ||
-    { sed -n '/UNW_BACKTRACE/,/exitCode/p' "$src/_b/CMakeFiles/CMakeConfigureLog.yaml" | sed -n 1,60p; return 1; }
+    -DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types
   ninja -C "$src/_b" -j "$(nproc)" install
   rm -rf "$src"
   for b in heaptrack heaptrack_print; do
