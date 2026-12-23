@@ -147,6 +147,14 @@ def extrair_zip(arq, base, limite, senha, listar):
                     gravar(origem, alvo, limite, stat.S_IMODE(modo))
 
 
+def e_tar(arq):
+    """Para o Python, um arquivo que começa com zeros é um tar vazio; um disco inteiro também começa assim."""
+    if not tarfile.is_tarfile(arq):
+        return False
+    with tarfile.open(arq, "r|*") as t:
+        return t.next() is not None or os.path.getsize(arq) <= 10240
+
+
 def extrair_tar(arq, base, limite, listar):
     # Em fluxo ("r|*"): uma passada só, sem guardar a lista de entradas.
     with tarfile.open(arq, "r|*") as t:
@@ -310,7 +318,7 @@ def main():
     try:
         if zipfile.is_zipfile(arq):
             extrair_zip(arq, base, limite, o.senha, o.listar)
-        elif tarfile.is_tarfile(arq):
+        elif e_tar(arq):
             extrair_tar(arq, base, limite, o.listar)
         else:
             extrair_7z(arq, base, limite, o.senha, o.listar)

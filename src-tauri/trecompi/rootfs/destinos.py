@@ -1,0 +1,144 @@
+"""Em que cada arquivo pode virar: a lista do "Converter em", na ordem que mais serve a quem usa."""
+
+import jogos
+import modulos
+from nucleo import DESTINOS, achar, dica_ferramenta
+
+# O que se pode pedir para cada tipo de arquivo, do mais comum ao menos comum. Depois dos dois-pontos, do que
+# precisa: "a+b" são as duas ferramentas, "a|b" é qualquer uma, "@motor" é o APK-modelo desse motor.
+OPCOES = {
+    "apk": "codigo:jadx recursos:apktool apk:apktool+aapt2",
+    "apk/unity_il2cpp": "codigo:il2cppdumper|cpp2il recursos:assetripper projeto:assetripper apk:apktool+aapt2",
+    "apk/unity_mono": "codigo:ilspycmd recursos:assetripper projeto:assetripper apk:apktool+aapt2",
+    "apk/unity": "recursos:assetripper projeto:assetripper codigo:jadx apk:apktool+aapt2",
+    "apk/flutter": "codigo:blutter recursos:apktool apk:apktool+aapt2",
+    "apk/hermes": "codigo:hermes-dec recursos:apktool apk:apktool+aapt2",
+    "apk/react_native": "codigo recursos:apktool apk:apktool+aapt2",
+    "apk/unreal": "dumper7:dumper7 recursos:repak|apktool codigo:jadx apk:apktool+aapt2",
+    "apk/godot": "projeto codigo recursos apk:apktool+aapt2",
+    "apk/gamemaker": "recursos:undertalemodcli codigo:undertalemodcli apk:apktool+aapt2",
+    "apk/clickteam": "projeto:ctfak recursos:ctfak|ctfak1 codigo:ctfak apk:apktool+aapt2",
+    "apk/renpy": "codigo:unrpyc recursos projeto:unrpyc apk:apktool+aapt2",
+    "apk/cordova": "web codigo recursos:apktool apk:apktool+aapt2",
+    "apk/xamarin": "codigo:ilspycmd recursos:apktool apk:apktool+aapt2",
+    "apk/kivy": "codigo:pycdc|pycdas recursos apk:apktool+aapt2",
+    "apk/love": "codigo recursos apk:apktool+aapt2",
+    "apk/cocos": "codigo recursos:apktool apk:apktool+aapt2",
+    "apks": "apk codigo:jadx recursos:apktool",
+    "aab": "apk:aapt2|bundletool codigo:jadx recursos:apktool+aapt2",
+    "ipa": "recursos codigo:ghidra|r2",
+    "ipa/unity_il2cpp": "codigo:il2cppdumper recursos",
+    "ipa/hermes": "codigo:hermes-dec recursos",
+    "ipa/clickteam": "recursos:pbdump codigo:ghidra|r2",
+    "jar": "codigo:jadx recursos:jadx",
+    "dex": "codigo:jadx",
+    "love": "apk:@love codigo recursos",
+    "godot": "apk:@godot projeto codigo recursos",
+    "swf": "apk web codigo:ffdec recursos linux ios",
+    "web": "apk web linux ios codigo",
+    "rpgmaker": "apk web linux ios recursos",
+    "easyrpg": "apk:@easyrpg recursos",
+    "renpy": "apk:@renpy codigo:unrpyc recursos projeto:unrpyc",
+    "rpa": "recursos codigo:unrpyc",
+    "rpyc": "codigo:unrpyc",
+    "pyc": "codigo:pycdc|pycdas",
+    "pyinstaller": "codigo:pycdc|pycdas recursos",
+    "gamemaker": "recursos:undertalemodcli codigo:undertalemodcli",
+    "clickteam": "projeto:ctfak recursos:ctfak|ctfak1 codigo:ctfak",
+    "hermes": "codigo:hermes-dec",
+    "pe_dotnet": "codigo:ilspycmd",
+    "unity_bundle": "recursos:assetripper projeto:assetripper",
+    "unity_il2cpp": "codigo:il2cppdumper|cpp2il recursos:assetripper projeto:assetripper",
+    "unity_mono": "codigo:ilspycmd recursos:assetripper projeto:assetripper",
+    "wwd": "web:wwd2html",
+    "smk": "recursos:smk-extract",
+    "unreal_pak": "recursos:repak",
+    "unreal_pkg": "recursos:umodel",
+    "switch": "recursos:nxextractor",
+    "repkg": "recursos:repkg",
+    "som_jogo": "mp3:vgmstream-cli+ffmpeg wav:vgmstream-cli ogg:vgmstream-cli+ffmpeg",
+    "disco": "recursos:extrair|binwalk",
+    "car": "recursos:carutil",
+    "elf": "codigo:ghidra|r2",
+    "fonte_c": "apk:zig web:zig linux:zig windows:zig wasm:zig macos:zig",
+    "fonte_java": "jar:javac",
+    "fonte_py": "linux",
+    "fonte_node": "web:npm apk:npm linux:npm ios:npm",
+    "fonte_android": "apk:aapt2",
+    "wasm": "apk web",
+    "imagem": "png:ffmpeg jpg:ffmpeg", "som": "mp3:ffmpeg ogg:ffmpeg wav:ffmpeg", "video": "mp4:ffmpeg webm:ffmpeg mp3:ffmpeg",
+    "xml_android": "codigo",
+    "zip": "recursos apk codigo",
+    "desconhecido": "recursos",
+}
+IGUAIS = {"xapk": "apks", "html": "web", "asar": "web", "pe": "elf", "macho": "elf", "arquivo": "zip", "instalador": "zip", "pasta": "zip",
+          "apk/capacitor": "apk/cordova", "apk/unity_pc": "apk/unity"}
+MODELOS = {"love": (11, "baixa o motor LÖVE (7 MB) na primeira vez"), "godot": (None, "baixa o motor Godot da versão do jogo na primeira vez"),
+           "renpy": (None, None), "easyrpg": (None, None)}
+
+
+def _falta(precisa):
+    """(o que falta, aviso) para um destino."""
+    if precisa.startswith("@"):
+        motor = precisa[1:]
+        maior, baixa = MODELOS[motor]
+        if jogos.na_bancada(motor, maior):
+            return None, None
+        return (None, baixa) if baixa else (f'falta o motor {jogos.MOTORES_APK[motor]} de Android: toque em "Baixar complementos" no app', None)
+    for nome in precisa.split("+") if precisa else ():
+        alternativas = nome.split("|")
+        if not any(achar(a) for a in alternativas):
+            return dica_ferramenta(alternativas[0]), None
+    return None, None
+
+
+def chave_de(ident):
+    """A linha de OPCOES que vale para este arquivo."""
+    tipo = ident["tipo"]
+    if tipo == "comum":
+        return ident.get("midia")
+    if ident.get("dentro"):
+        tipo = ident["dentro"]
+    k = f"{tipo}/{ident['motor_jogo']}" if ident.get("motor_jogo") else tipo
+    for c in (IGUAIS.get(k, k), IGUAIS.get(tipo, tipo)):
+        if c in OPCOES:
+            return c
+    return None
+
+
+def contexto(ident):
+    x = {f"tipo:{ident['tipo']}": 1.0}
+    if ident.get("motor_jogo") or ident.get("dentro"):
+        x[f"motor:{ident.get('motor_jogo') or ident['dentro']}"] = 1.0
+    return x
+
+
+def listar(ident, alvo, cerebro=None):
+    """[{id, nome, descricao, estado (pronto, baixa ou falta), motivo}], o recomendado primeiro."""
+    k = chave_de(ident)
+    r = []
+    for i, item in enumerate(OPCOES[k].split() if k else ()):
+        d, _, precisa = item.partition(":")
+        falta, aviso = _falta(precisa)
+        p = cerebro.chance(f"destino:{d}", contexto(ident), -0.8 * i) if cerebro else 1 / (1 + i)
+        r.append((falta is not None, -p, i, {"id": d, "nome": DESTINOS[d][0], "descricao": DESTINOS[d][1], "estado": "falta" if falta else "baixa" if aviso else "pronto",
+                                             "motivo": falta or aviso}))
+    r = [x for *_, x in sorted(r, key=lambda t: t[:3])]
+    return r + [{"id": f"modulo:{m['modulo']}:{m['rota']}:{m['alvo']}", "nome": m["texto"], "descricao": f"módulo {m['modulo']}, para {m['alvo']}",
+                 "estado": "pronto", "motivo": None} for m in modulos.que_servem(alvo)]
+
+
+def escolheu(cerebro, ident, alvo, destino):
+    """Quem usa pediu DESTINO: da próxima vez, com um arquivo assim, ele vem na frente."""
+    if not cerebro:
+        return
+    x = contexto(ident)
+    ordem = [d["id"] for d in listar(ident, alvo, cerebro)]
+    if destino not in ordem or destino.startswith("modulo:"):
+        return
+    base = [i.partition(":")[0] for i in OPCOES[chave_de(ident)].split()]
+    for d in ordem[:ordem.index(destino)]:
+        if not d.startswith("modulo:"):
+            cerebro.aprender("destino", d, x, False, -0.8 * base.index(d))
+    cerebro.aprender("destino", destino, x, True, -0.8 * base.index(destino))
+

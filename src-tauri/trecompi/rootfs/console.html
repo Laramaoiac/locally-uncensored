@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>{nome}</title>
+<style>
+html,body{margin:0;height:100%;background:#0b0b0c;color:#d8d8d8;overflow:hidden}
+body{display:flex;flex-direction:column;font:15px/1.35 monospace}
+#tela{flex:1;margin:0;padding:8px;overflow:auto;white-space:pre-wrap;word-break:break-all;font:inherit}
+#tela.grade{white-space:pre;word-break:normal;line-height:1.2;overflow:hidden}
+#cursor{background:#d8d8d8;color:#0b0b0c}
+form,#teclas{display:none;gap:6px;padding:8px;background:#161618}
+form.sim,#teclas.sim{display:flex}
+#teclas{flex-wrap:wrap;justify-content:center}
+input{flex:1;min-width:0;background:#0b0b0c;color:#fff;border:1px solid #444;border-radius:8px;padding:10px;font:inherit}
+button{min-width:46px;padding:10px 12px;background:#2a2a2e;color:#eee;border:0;border-radius:8px;font:inherit;touch-action:none;user-select:none}
+button:active{background:#444}
+</style>
+</head>
+<body>
+<pre id="tela"></pre>
+<div id="teclas"></div>
+<form id="linha"><input id="texto" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Entrada do programa"><button>Enviar</button></form>
+<script src="programa.js"></script>
+<script>
+"use strict";
+// A tela: um terminal pequeno, com as sequências ANSI que os programas de console usam.
+const tela = document.getElementById("tela"), COLUNAS = 80, LINHAS = 25;
+const CORES = ["#0b0b0c", "#c74b4b", "#5fae5f", "#c9b458", "#5b86d6", "#b06ac0", "#4fb0b0", "#c8c8c8",
+  "#7a7a7a", "#ff6e6e", "#8fe08f", "#ffe57a", "#8db0ff", "#e39af2", "#7fe3e3", "#ffffff"];
+let linhas = [[]], x = 0, y = 0, topo = 0, grade = false, cursor = true, guardado = [0, 0], pintando = false, resto = "";
+const SEM = {c: null, f: null, n: false, i: false};
+let jeito = SEM;
+const ate = n => { while (linhas.length <= n) linhas.push([]); };
+function cor(ps, i, chave, novo) {
+  if (ps[i + 1] === 5) {
+    const n = ps[i + 2] || 0;
+    novo[chave] = n < 16 ? CORES[n] : n > 231 ? `rgb(${(n - 232) * 10 + 8},${(n - 232) * 10 + 8},${(n - 232) * 10 + 8})` :
+      "rgb(" + [36, 6, 1].map(d => { const v = Math.floor((n - 16) / d) % 6; return v ? v * 40 + 55 : 0; }) + ")";
+    return i + 2;
+  }
+  novo[chave] = `rgb(${ps[i + 2] | 0},${ps[i + 3] | 0},${ps[i + 4] | 0})`;
+  return i + 4;
+}
+function csi(txt, fim) {
+  const oculto = txt[0] === "?", ps = txt.replace(/^\?/, "").split(";").map(v => parseInt(v, 10) || 0), n = ps[0] || 1;
+  if (fim === "m") {
+    let novo = {...jeito};
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i];
+      if (p === 0) novo = {...SEM};
+      else if (p === 1) novo.n = true;
+      else if (p === 7) novo.i = true;
+      else if (p === 22) novo.n = false;
+      else if (p === 27) novo.i = false;
+      else if (p === 39) novo.c = null;
+      else if (p === 49) novo.f = null;
+      else if (p > 29 && p < 38) novo.c = CORES[p - 30 + (novo.n ? 8 : 0)];
+      else if (p > 89 && p < 98) novo.c = CORES[p - 82];
+      else if (p > 39 && p < 48) novo.f = CORES[p - 40];
+      else if (p > 99 && p < 108) novo.f = CORES[p - 92];
+      else if (p === 38) i = cor(ps, i, "c", novo);
+      else if (p === 48) i = cor(ps, i, "f", novo);
+    }
+    jeito = novo;
+  } else if (fim === "H" || fim === "f") {
+    y = topo + n - 1; x = (ps[1] || 1) - 1;
+    if (y > topo || x) usarGrade();
+  } else if (fim === "J") {
+    if (ps[0] === 2 || ps[0] === 3) { linhas = grade ? [] : linhas.slice(0, topo); topo = linhas.length; y = topo; if (!grade) x = 0; }
+    else { ate(y); linhas[y].length = Math.min(linhas[y].length, x); linhas.length = y + 1; }
+  } else if (fim === "K") {
+    ate(y);
+    if (ps[0] === 0) linhas[y].length = Math.min(linhas[y].length, x);
+    else if (ps[0] === 2) linhas[y] = [];
+  } else if (fim === "A") { y = Math.max(topo, y - n); usarGrade(); }
+  else if (fim === "B") y += n;
+  else if (fim === "C") x += n;
+  else if (fim === "D") x = Math.max(0, x - n);
+  else if (fim === "G") x = n - 1;
+  else if (fim === "s") guardado = [x, y - topo];
+  else if (fim === "u") { x = guardado[0]; y = topo + guardado[1]; }
+  else if (oculto && ps[0] === 25) cursor = fim === "h";
+}
+function usarGrade() {
+  if (!grade) { grade = true; tela.className = "grade"; medir(); }
+}
+function medir() {
+  if (!grade) { tela.style.fontSize = ""; return; }
+  tela.style.fontSize = Math.max(4, Math.min((innerWidth - 16) / COLUNAS / 0.602, (tela.clientHeight - 16) / LINHAS / 1.2)) + "px";
+}
+addEventListener("resize", medir);
+function escrever(t) {
+  t = resto + t; resto = "";
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === "\x1b") {
+      const m = /^\x1b(?:\[([0-9;?]*)([@-~])|[()][A-Z0-9]|[78=>cM])/.exec(t.slice(i, i + 48));
+      if (!m) { if (t.length - i < 48) { resto = t.slice(i); break; } continue; }
+      if (m[2]) csi(m[1], m[2]);
+      i += m[0].length - 1;
+    } else if (c === "\n") { y++; x = 0; ate(y); if (grade && y - topo >= LINHAS) topo = y - LINHAS + 1; }
+    else if (c === "\r") x = 0;
+    else if (c === "\b") x = Math.max(0, x - 1);
+    else if (c === "\t") x = (x >> 3) + 1 << 3;
+    else if (c >= " ") {
+      ate(y);
+      const l = linhas[y];
+      while (l.length < x) l.push([" ", SEM]);
+      l[x++] = [c, jeito];
+      if (grade && x >= COLUNAS) { x = 0; y++; ate(y); if (y - topo >= LINHAS) topo = y - LINHAS + 1; }
+    }
+  }
+  if (linhas.length > 3000) { const d = linhas.length - 2000; linhas.splice(0, d); y -= d; topo = Math.max(0, topo - d); }
+  if (!pintando) { pintando = true; requestAnimationFrame(pintar); }
+}
+const seguro = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+function pintar() {
+  pintando = false;
+  let h = "";
+  const de = grade ? topo : Math.max(0, linhas.length - 600), fim = grade ? topo + LINHAS : linhas.length;
+  for (let i = de; i < fim; i++) {
+    const l = linhas[i] || [];
+    let j = 0;
+    while (j < l.length) {
+      const e = l[j][1], aqui = cursor && i === y && j === x;
+      let s = l[j][0], k = j + 1;
+      while (!aqui && k < l.length && l[k][1] === e && !(cursor && i === y && k === x)) s += l[k++][0];
+      const frente = e.i ? e.f || CORES[0] : e.c, fundo = e.i ? e.c || CORES[7] : e.f;
+      h += aqui ? `<span id="cursor">${seguro(s)}</span>` : frente || fundo || e.n ?
+        `<span style="${frente ? "color:" + frente + ";" : ""}${fundo ? "background:" + fundo + ";" : ""}${e.n ? "font-weight:bold" : ""}">${seguro(s)}</span>` : seguro(s);
+      j = k;
+    }
+    if (cursor && i === y && x >= l.length) h += " ".repeat(x - l.length) + '<span id="cursor"> </span>';
+    if (i < fim - 1) h += "\n";
+  }
+  tela.innerHTML = h;
+  if (!grade) tela.scrollTop = tela.scrollHeight;
+}
+
+// A entrada: linhas inteiras (scanf, cin) ou tecla por tecla (getch, kbhit).
+const espera = typeof WebAssembly.Suspending === "function", codificar = new TextEncoder(), decodificar = new TextDecoder();
+const fila = [], teclas = [], apertadas = new Set();
+let esperaLinha = null, esperaTecla = null;
+const caixa = document.getElementById("linha"), texto = document.getElementById("texto"), painel = document.getElementById("teclas");
+const VK = {ArrowUp: [224, 72, 38], ArrowDown: [224, 80, 40], ArrowLeft: [224, 75, 37], ArrowRight: [224, 77, 39], Enter: [13, 0, 13], Escape: [27, 0, 27],
+  Backspace: [8, 0, 8], Tab: [9, 0, 9], Delete: [224, 83, 46], Home: [224, 71, 36], End: [224, 79, 35], PageUp: [224, 73, 33], PageDown: [224, 81, 34],
+  Shift: [0, 0, 16], Control: [0, 0, 17], " ": [32, 0, 32]};
+caixa.addEventListener("submit", e => {
+  e.preventDefault();
+  if (!esperaLinha) return;
+  const t = texto.value + "\n";
+  texto.value = "";
+  escrever(t);
+  fila.push(...codificar.encode(t));
+  const f = esperaLinha;
+  esperaLinha = null; caixa.className = "";
+  f();
+});
+function descer(k) {
+  const v = VK[k] || (k.length === 1 ? [codificar.encode(k)[0], 0, k.toUpperCase().charCodeAt(0)] : null);
+  if (!v) return false;
+  apertadas.add(v[2]);
+  if (v[0]) teclas.push(v[0]);
+  if (v[1]) teclas.push(v[1]);
+  if (esperaTecla && teclas.length) { const f = esperaTecla; esperaTecla = null; f(); }
+  return true;
+}
+function subir(k) { const v = VK[k]; apertadas.delete(v ? v[2] : k.toUpperCase().charCodeAt(0)); }
+addEventListener("keydown", e => { if (!caixa.className && descer(e.key)) e.preventDefault(); });
+addEventListener("keyup", e => subir(e.key));
+let botoes = false;
+function mostrarTeclas() {
+  if (botoes) return;
+  botoes = true;
+  for (const [nome, k] of [["←", "ArrowLeft"], ["↑", "ArrowUp"], ["↓", "ArrowDown"], ["→", "ArrowRight"], ["Enter", "Enter"], ["Espaço", " "], ["Esc", "Escape"], ["abc", null]]) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = nome;
+    if (k) {
+      b.addEventListener("pointerdown", e => { e.preventDefault(); descer(k); });
+      for (const ev of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(ev, () => subir(k));
+    } else b.addEventListener("click", () => { const t = prompt("Digite as teclas:"); for (const c of t || "") { descer(c); subir(c); } });
+    painel.append(b);
+  }
+  painel.className = "sim";
+  medir();
+}
+function lerLinha() {
+  caixa.className = "sim"; texto.focus(); medir();
+  return new Promise(f => { esperaLinha = f; });
+}
+
+// O sistema que o programa enxerga (WASI) e as funções de console do Windows (compat.h).
+let mem, fimDoPrograma = null;
+const v = () => new DataView(mem.buffer), bytes = (p, n) => new Uint8Array(mem.buffer, p, n);
+class Saiu extends Error { constructor(c) { super("fim"); this.codigo = c; } }
+const args = ["programa"].map(a => codificar.encode(a + "\0"));
+function esperar(ms) {
+  if (espera) return new Promise(f => setTimeout(f, ms));
+  for (const t = performance.now() + Math.min(ms, 30); performance.now() < t;);
+}
+function dorme(ins, outs, n, nout) {
+  const d = v();
+  let ms = 0, k = 0;
+  for (let i = 0; i < n; i++) {
+    const p = ins + i * 48, o = outs + k++ * 32;
+    if (d.getUint8(p + 8) === 0) {
+      let ns = Number(d.getBigUint64(p + 24, true));
+      if (d.getUint16(p + 40, true) & 1) ns -= Date.now() * 1e6;
+      ms = Math.max(ms, ns / 1e6);
+    }
+    d.setBigUint64(o, d.getBigUint64(p, true), true); d.setUint16(o + 8, 0, true); d.setUint8(o + 10, d.getUint8(p + 8));
+  }
+  d.setUint32(nout, k, true);
+  const r = esperar(Math.max(0, ms));
+  return r ? r.then(() => 0) : 0;
+}
+function copiar(iovs, n, nlido) {
+  const d = v();
+  let t = 0;
+  for (let i = 0; i < n && fila.length; i++) {
+    const p = d.getUint32(iovs + i * 8, true), q = Math.min(fila.length, d.getUint32(iovs + i * 8 + 4, true));
+    bytes(p, q).set(fila.splice(0, q)); t += q;
+  }
+  d.setUint32(nlido, t, true);
+  return 0;
+}
+function ler(fd, iovs, n, nlido) {
+  if (fd) return 8;
+  if (fila.length) return copiar(iovs, n, nlido);
+  if (espera) return lerLinha().then(() => copiar(iovs, n, nlido));
+  pintar();
+  const t = prompt("O programa espera uma entrada:");
+  if (t !== null) { escrever(t + "\n"); fila.push(...codificar.encode(t + "\n")); }
+  return copiar(iovs, n, nlido);
+}
+function tecla(esperaUma) {
+  mostrarTeclas();
+  if (teclas.length || !esperaUma) return teclas.length ? teclas.shift() : -1;
+  if (espera) return new Promise(f => { esperaTecla = f; }).then(() => teclas.shift());
+  pintar();
+  return ((prompt("O programa espera uma tecla:") || "\r").charCodeAt(0)) & 255;
+}
+const ESPERAM = {fd_read: ler, poll_oneoff: dorme, tecla, dorme: ms => { const r = esperar(ms); return r ? r.then(() => 0) : 0; }};
+const wasi = {
+  args_sizes_get(n, t) { v().setUint32(n, args.length, true); v().setUint32(t, args.reduce((s, a) => s + a.length, 0), true); return 0; },
+  args_get(p, b) { for (const a of args) { v().setUint32(p, b, true); p += 4; bytes(b, a.length).set(a); b += a.length; } return 0; },
+  environ_sizes_get(n, t) { v().setUint32(n, 0, true); v().setUint32(t, 0, true); return 0; },
+  environ_get: () => 0,
+  clock_res_get(_, p) { v().setBigUint64(p, 1000n, true); return 0; },
+  clock_time_get(id, _, p) { v().setBigUint64(p, BigInt(Math.round((id ? performance.now() : Date.now()) * 1e3)) * 1000n, true); return 0; },
+  random_get(p, n) { for (let i = 0; i < n; i += 65536) crypto.getRandomValues(bytes(p + i, Math.min(65536, n - i))); return 0; },
+  fd_write(fd, iovs, n, nesc) {
+    if (fd !== 1 && fd !== 2) return 8;
+    const d = v();
+    let t = 0;
+    for (let i = 0; i < n; i++) {
+      const p = d.getUint32(iovs + i * 8, true), q = d.getUint32(iovs + i * 8 + 4, true);
+      escrever(decodificar.decode(bytes(p, q).slice(), {stream: true})); t += q;
+    }
+    d.setUint32(nesc, t, true);
+    return 0;
+  },
+  fd_fdstat_get(fd, p) { if (fd > 2) return 8; bytes(p, 24).fill(0); v().setUint8(p, 2); v().setBigUint64(p + 8, ~0n & 0xffffffffffffffffn, true); return 0; },
+  fd_prestat_get: () => 8, fd_prestat_dir_name: () => 8, fd_close: () => 0, fd_seek: () => 70, sched_yield: () => 0, path_open: () => 44,
+  proc_exit(c) { throw new Saiu(c); },
+};
+const trecompi = {apertada: k => { mostrarTeclas(); return apertadas.has(k) ? 1 : 0; }};
+const modulo = base => new Proxy(base, {get: (o, n) => {
+  if (Object.hasOwn(ESPERAM, n)) return espera ? new WebAssembly.Suspending(ESPERAM[n]) : ESPERAM[n];
+  return o[n] || (() => 52);
+}});
+(async () => {
+  const b = Uint8Array.from(atob(window.PROGRAMA), c => c.charCodeAt(0)), m = await WebAssembly.compile(b), importa = {};
+  for (const i of WebAssembly.Module.imports(m)) {
+    (importa[i.module] ||= {})[i.name] = modulo(i.module === "trecompi" ? trecompi : wasi)[i.name];
+  }
+  const inst = await WebAssembly.instantiate(m, importa);
+  mem = inst.exports.memory;
+  let codigo = 0;
+  try {
+    await (espera ? WebAssembly.promising(inst.exports._start) : inst.exports._start)();
+  } catch (e) {
+    codigo = e instanceof Saiu ? e.codigo : -1;
+    if (codigo === -1) escrever("\r\n\x1b[31mO programa parou: " + e.message + "\x1b[0m");
+  }
+  window.CODIGO = codigo;
+  cursor = false;
+  escrever("\r\n\x1b[90m[fim do programa" + (codigo > 0 ? ", código " + codigo : "") + ": toque para rodar de novo]\x1b[0m\r\n");
+  tela.addEventListener("click", () => location.reload());
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,787 @@
+"""O núcleo do motor: ferramentas da bancada, etapas, decisões e relatório."""
+
+import json
+import lzma
+import math
+import os
+import pickle
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.error
+import zipfile
+import zlib
+
+import apk
+import formatos
+import jogos
+import plano
+import provas
+from formatos import seguro
+
+try:
+    import cerebro
+except ImportError:  # sem o cérebro o motor segue na ordem fixa
+    cerebro = None
+
+PROTOCOLO = 3
+ENV_SH = "/opt/workbench/scripts/env.sh"
+HERMES_DEC = os.environ.get("MOTOR_HERMES_DEC", "/opt/workbench/hermes-dec")
+DUMPER7 = os.environ.get("MOTOR_DUMPER7", "/opt/bench/dumper7")
+BANCADA = "Baixar bancada completa"
+COMPLEMENTOS = "Baixar complementos"
+TEMPO_PADRAO = int(os.environ.get("MOTOR_TEMPO_MAX", 4 * 3600))
+
+# Ferramenta: como achar, o botão que instala e para que serve.
+FERRAMENTAS = {
+    "apktool": ("apktool", None, "abrir e reempacotar APK"),
+    "uber-apk-signer": ("uber-apk-signer", None, "assinar APK"),
+    "zipalign": ("@zipalign", BANCADA, "alinhar APK"),
+    "aapt2": ("@aapt2", BANCADA, "reempacotar APK (aapt2 ARM64)"),
+    "jadx": ("jadx", BANCADA, "código Java/Kotlin"),
+    "il2cppdumper": ("il2cppdumper", BANCADA, "dump de jogos Unity IL2CPP"),
+    "cpp2il": ("cpp2il", BANCADA, "C# de jogos Unity IL2CPP"),
+    "assetripper": ("assetripper", BANCADA, "projeto Unity com cenas e recursos"),
+    "ilspycmd": ("ilspycmd", BANCADA, "C# de DLLs .NET e Unity Mono"),
+    "undertalemodcli": ("undertalemodcli", BANCADA, "jogos GameMaker"),
+    "hermes-dec": ("@hermes-dec", BANCADA, "React Native (Hermes)"),
+    "r2": ("r2", BANCADA, "informações de binários"),
+    "ghidra": ("analyzeHeadless", BANCADA, "código nativo em C (Ghidra)"),
+    "ctfak": ("ctfak", COMPLEMENTOS, "jogos Clickteam Fusion"),
+    "ctfak1": ("ctfak1", COMPLEMENTOS, "jogos Clickteam (versão antiga da ferramenta)"),
+    "anaconda-decompile": ("anaconda-decompile", COMPLEMENTOS, "jogos Clickteam antigos"),
+    "gdre-tools": ("gdre-tools", COMPLEMENTOS, "jogos Godot"),
+    "blutter": ("blutter", COMPLEMENTOS, "apps Flutter"),
+    "dumper7": ("@dumper7", COMPLEMENTOS, "SDK de jogos Unreal"),
+    "ruffle-exporter": ("ruffle-exporter", COMPLEMENTOS, "quadros de SWF em PNG"),
+    "ffdec": ("ffdec", COMPLEMENTOS, "ActionScript de SWF"),
+    "unrpyc": ("unrpyc", COMPLEMENTOS, "scripts .rpyc do Ren'Py"),
+    "pycdc": ("pycdc", COMPLEMENTOS, "código Python de .pyc"),
+    "pycdas": ("pycdas", COMPLEMENTOS, "bytecode Python legível"),
+    "bundletool": ("bundletool", COMPLEMENTOS, "AAB em APK"),
+    "juntar-apks": ("juntar-apks", COMPLEMENTOS, "XAPK e APKS num APK só"),
+    "zig": ("zig", COMPLEMENTOS, "compilar C e C++ para Linux, Windows, macOS e WebAssembly"),
+    "javac": ("javac", BANCADA, "compilar Java"),
+    "npm": ("npm", BANCADA, "montar sites (Node.js)"),
+    "gradle": ("gradle", None, "montar projetos Android sem o gradlew"),
+    "ffmpeg": ("ffmpeg", COMPLEMENTOS, "converter vídeo, som e imagem"),
+    "extrair": ("extrair", COMPLEMENTOS, "descompactar com segurança"),
+    "wwd2html": ("wwd2html", COMPLEMENTOS, "níveis WAP32 (.WWD)"),
+    "smk-extract": ("smk-extract", COMPLEMENTOS, "vídeos Smacker"),
+    "repak": ("repak", COMPLEMENTOS, "pacotes .pak do Unreal"),
+    "umodel": ("umodel", COMPLEMENTOS, "modelos e texturas do Unreal (até o 4.27)"),
+    "nxextractor": ("nxextractor", COMPLEMENTOS, "jogos de Switch, com as chaves do seu console"),
+    "repkg": ("repkg", COMPLEMENTOS, "papéis de parede do Wallpaper Engine"),
+    "vgmstream-cli": ("vgmstream-cli", COMPLEMENTOS, "sons nos formatos próprios de jogos"),
+    "binwalk": ("binwalk", COMPLEMENTOS, "firmware, imagens de disco e arquivos escondidos"),
+    "carutil": ("carutil", COMPLEMENTOS, "imagens dos apps da Apple"),
+    "ipa-parser": ("ipa-parser", COMPLEMENTOS, "ficha e ícones de apps de iPhone"),
+    "pbdump": ("pbdump", COMPLEMENTOS, "jogos Clickteam de iPhone"),
+    "kaitai": ("kaitai", COMPLEMENTOS, "a estrutura de 185 formatos de arquivo"),
+    "imhex": ("imhex", COMPLEMENTOS, "os campos do arquivo pelos padrões do ImHex"),
+    "mediainfo": ("mediainfo", COMPLEMENTOS, "ficha técnica de vídeo e som"),
+}
+
+# O que se pode pedir: um destino, e o arquivo final dele em pronto/.
+DESTINOS = {
+    "apk": ("APK para instalar", "um arquivo .apk assinado"),
+    "dumper7": ("APK com o Dumper-7", "o mesmo jogo, que grava o SDK dele ao abrir"),
+    "codigo": ("Código-fonte", "um .zip com o código legível"),
+    "recursos": ("Imagens, sons e textos", "um .zip com os recursos"),
+    "projeto": ("Projeto editável", "um .zip que abre no editor do motor"),
+    "web": ("Página web", "um .zip que abre no navegador"),
+    "linux": ("Programa para Linux", "um .zip para PC e para ARM64"),
+    "windows": ("Programa para Windows", "um .exe de 64 bits"),
+    "macos": ("Programa para macOS", "um .zip para Mac Apple e Intel"),
+    "ios": ("Projeto para iPhone", "um .zip que abre no Xcode"),
+    "wasm": ("WebAssembly", "um módulo .wasm"),
+    "jar": ("Programa Java", "um arquivo .jar"),
+    "mp4": ("Vídeo MP4", "um arquivo .mp4"), "webm": ("Vídeo WebM", "um arquivo .webm"),
+    "mp3": ("Som MP3", "um arquivo .mp3"), "ogg": ("Som OGG", "um arquivo .ogg"), "wav": ("Som WAV", "um arquivo .wav"),
+    "png": ("Imagem PNG", "um arquivo .png"), "jpg": ("Imagem JPEG", "um arquivo .jpg"),
+}
+
+
+def nome_destino(d):
+    return DESTINOS[d][0] if d in DESTINOS else f"Módulo {d.split(':')[1]}"
+
+
+JA_COMPRIMIDO = apk.SEM_COMPRESSAO + (".webp", ".zip", ".apk", ".jar", ".gz", ".xz", ".7z", ".obb", ".unity3d", ".bundle", ".webm")
+
+
+class Falha(Exception):
+    pass
+
+
+class Pulada(Exception):
+    pass
+
+
+# ─── utilidades ─────────────────────────────────────────────────────────────
+
+
+def carregar_env():
+    """Aplica o env.sh da bancada (PATH, JAVA_HOME, APKTOOL_JAR...)."""
+    if os.environ.get("MOTOR_SEM_ENV") or not os.path.isfile(ENV_SH):
+        return
+    try:
+        r = subprocess.run(["bash", "-c", f"set +u; . {ENV_SH} >/dev/null 2>&1; env -0"],
+                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return
+    for item in r.stdout.split(b"\0"):
+        k, sep, v = item.partition(b"=")
+        if sep and k:
+            os.environ[k.decode(errors="replace")] = v.decode(errors="replace")
+
+
+def achar(nome):
+    espec = FERRAMENTAS.get(nome, (nome, None, ""))[0]
+    if espec == "@hermes-dec":
+        p = os.path.join(HERMES_DEC, "hbc-decompiler")
+        return p if os.path.isfile(p) else None
+    if espec == "@dumper7":
+        p = os.path.join(DUMPER7, "android-arm64", "libDumper-7.so")
+        return p if os.path.isfile(p) else None
+    if espec in ("@aapt2", "@zipalign"):
+        return shutil.which(espec[1:]) or do_sdk(espec[1:])
+    return shutil.which(espec)
+
+
+def do_sdk(nome):
+    """NOME nas build-tools mais novas do SDK."""
+    bt = os.path.join(os.environ.get("ANDROID_HOME") or "/opt/android-sdk", "build-tools")
+    try:
+        versoes = sorted(os.listdir(bt), key=chave_versao, reverse=True)
+    except OSError:
+        return None
+    return next((p for v in versoes if os.access(p := os.path.join(bt, v, nome), os.X_OK)), None)
+
+
+def chave_versao(v):
+    return [int(p) if p.isdigit() else -1 for p in v.replace("-", ".").split(".")]
+
+
+def dica_ferramenta(nome):
+    botao = FERRAMENTAS.get(nome, (None, None, ""))[1]
+    if botao:
+        return f'falta {nome}: toque em "{botao}" no app'
+    return f"falta {nome} no Linux local"
+
+
+def python3():
+    return "/opt/venv/bin/python3" if os.access("/opt/venv/bin/python3", os.X_OK) else sys.executable
+
+
+def tamanho_legivel(n):
+    for u in ("B", "KB", "MB", "GB"):
+        if n < 1024 or u == "GB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}".replace(".", ",")
+        n /= 1024
+    return str(n)
+
+
+UM_SO = {"arquivos": "arquivo", "imagens": "imagem", "sons": "som", "pacotes": "pacote", "recursos": "recurso", "quadros": "quadro", "scripts": "script",
+         "passos": "passo", "entradas": "entrada", "APKs": "APK"}
+
+
+def no_singular(texto):
+    """"1 arquivos" vira "1 arquivo"."""
+    return re.sub(rf"(?<![\d.,])1 ({'|'.join(UM_SO)})\b", lambda m: "1 " + UM_SO[m[1]], texto)
+
+
+def pelo(nome):
+    """"o binwalk" vira "pelo binwalk"."""
+    return "pel" + nome if nome[:2] in ("o ", "a ") else "por " + nome
+
+
+def duracao(s):
+    if s < 60:
+        return f"{s:.0f} s"
+    if s < 3600:
+        return f"{s / 60:.0f} min"
+    return f"{s / 3600:.1f} h".replace(".", ",")
+
+
+def contar_arquivos(pasta, sufixo=None, limite=10**9):
+    n = 0
+    for _, _, arqs in os.walk(pasta):
+        for a in arqs:
+            if sufixo is None or a.lower().endswith(sufixo):
+                n += 1
+                if n >= limite:
+                    return n
+    return n
+
+
+def tem_arquivos(pasta, sufixo=None):
+    return os.path.isdir(pasta) and contar_arquivos(pasta, sufixo, 1) > 0
+
+
+def extrair_zip_seguro(arq, pasta, filtro=None, renomear=None):
+    n = 0
+    with zipfile.ZipFile(arq) as z:
+        for info in z.infolist():
+            if info.is_dir() or (filtro and not filtro(info.filename)):
+                continue
+            nome = renomear(info.filename) if renomear else info.filename
+            if not nome:
+                continue
+            dest = seguro(pasta, nome)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with z.open(info) as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            n += 1
+    return n
+
+
+def extrair_tar_seguro(arq, pasta):
+    n = 0
+    with tarfile.open(arq) as t:
+        for m in t:
+            if not m.isfile():
+                continue
+            dest = seguro(pasta, m.name)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with t.extractfile(m) as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            n += 1
+    return n
+
+
+def logito(p):
+    p = min(max(p, 1e-6), 1 - 1e-6)
+    return math.log(p / (1 - p))
+
+
+def sigmoide(z):
+    return 1 / (1 + math.exp(-max(-60.0, min(60.0, z))))
+
+
+def ram_livre_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            return next(int(x.split()[1]) for x in f if x.startswith("MemAvailable:")) // 1024
+    except (OSError, StopIteration, ValueError):
+        return 2048
+
+
+def threads():
+    return max(1, min(os.cpu_count() or 2, ram_livre_mb() // 1024, int(os.environ.get("MOTOR_THREADS", 8))))
+
+
+def porta_livre():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def ler_cabeca(caminho, n=0x8010):
+    with open(caminho, "rb") as f:
+        return f.read(n)
+
+
+def ler_texto(caminho, fim=400000):
+    """O fim de um log."""
+    try:
+        with open(caminho, "rb") as f:
+            f.seek(max(0, os.path.getsize(caminho) - fim))
+            return f.read().decode("utf-8", "replace")
+    except (OSError, TypeError):
+        return ""
+
+
+# Erros que uma etapa do próprio motor pode dar sem ser defeito dele.
+ESPERADOS = (Falha, formatos.Erro, apk.ErroApk, jogos.NaoDa, OSError, ValueError, KeyError, IndexError, EOFError, struct.error,
+             zipfile.BadZipFile, tarfile.TarError, lzma.LZMAError, zlib.error, pickle.UnpicklingError, urllib.error.URLError,
+             RuntimeError, NotImplementedError, subprocess.SubprocessError, UnicodeError)
+
+
+# ─── etapas e rotas ─────────────────────────────────────────────────────────
+
+
+class Etapa:
+    def __init__(self, n, ident, titulo, principal):
+        self.n, self.id, self.titulo, self.principal = n, ident, titulo, principal
+        self.estado, self.resumo, self.segundos, self.saida, self.log, self.rc = None, "", 0.0, None, None, None
+
+    def json(self):
+        return {"n": self.n, "id": self.id, "titulo": self.titulo, "estado": self.estado, "resumo": self.resumo,
+                "segundos": round(self.segundos, 1), "saida": self.saida, "log": self.log, "principal": self.principal}
+
+    @classmethod
+    def de(cls, d):
+        e = cls(d["n"], d["id"], d["titulo"], d.get("principal", False))
+        e.estado, e.resumo, e.segundos, e.saida, e.log = d["estado"], d["resumo"], d["segundos"], d.get("saida"), d.get("log")
+        return e
+
+
+class Rota:
+    """Um jeito de fazer uma coisa. CAUSAS diz que defeitos ela contorna ({causa: quanto});
+    OPINIAO é a chance de partida (0 = metade; 2 = provável; -2 = só se precisar). ULTIMO marca um
+    resultado pior, que quase sempre dá certo: por mais que acerte, não passa na frente dos outros."""
+
+    def __init__(self, ident, nome, fazer, opiniao=0.0, causas=None, serve=True, ultimo=False):
+        self.id, self.nome, self.fazer, self.opiniao = ident, nome, fazer, opiniao
+        self.causas, self.serve, self.ultimo = causas or {}, serve, ultimo
+
+
+class Nucleo:
+    REVISAO = 0
+    MOTORES = {}
+    pedido = False  # o destino foi escolhido por quem usa, e não pelo motor
+    sem_codigo = False  # o APK de origem só tem recursos
+
+    def __init__(self, alvo, saida, completo=False, reempacotar=True, eventos=False, destino=None, memoria=None):
+        self.alvo, self.saida, self.completo, self.reemp, self.eventos = alvo, saida, completo, reempacotar, eventos
+        self.destino = destino
+        self.etapas, self.proximos, self.manuais = [], [], 0
+        self.decisoes, self.rende, self.finais, self.alvos, self.refazer = [], {}, {}, {}, None
+        self.plano, self.origem = None, None
+        self.marca = self._marca()
+        self.filho = None
+        self.ident = None
+        self.inicio = time.time()
+        self.cerebro = cerebro.Cerebro(memoria=memoria) if cerebro and not os.environ.get("MOTOR_SEM_CEREBRO") else None
+        self.digital = None
+        os.makedirs(os.path.join(saida, "logs"), exist_ok=True)
+
+    # ── saída para a tela e para o app ──
+
+    def evento(self, ev, **campos):
+        if self.eventos:
+            print("MOTOR " + json.dumps({"ev": ev, **campos}, ensure_ascii=False), flush=True)
+
+    def dizer(self, texto):
+        print(texto, flush=True)
+
+    def dir(self, rel):
+        p = os.path.join(self.saida, rel)
+        os.makedirs(p, exist_ok=True)
+        return p
+
+    def rel(self, p):
+        return os.path.relpath(p, self.saida)
+
+    def soltar(self, nome):
+        """Uma pasta de trabalho nova; some no fim."""
+        i, base = 1, os.path.join(self.saida, ".trabalho")
+        while os.path.exists(os.path.join(base, f"{nome}-{i}")):
+            i += 1
+        p = os.path.join(base, f"{nome}-{i}")
+        os.makedirs(p)
+        return p
+
+    def proximo(self, texto, manual=False):
+        if texto not in [t for t, _ in self.proximos]:
+            self.proximos.append((texto, manual))
+            if manual:
+                self.manuais += 1
+
+    def manual(self, texto):
+        self.proximo(texto, manual=True)
+
+    # ── o que foi pedido e o que saiu ──
+
+    def quer(self, *destinos):
+        return self.destino is None or self.destino in destinos
+
+    def saiu(self, destino, caminho, alvo=None):
+        """CAMINHO já é o arquivo final de DESTINO: não precisa de zip. ALVO é o processador, se for um programa."""
+        lista = self.finais.setdefault(destino, [])
+        if caminho not in lista:
+            lista.append(caminho)
+        if alvo:
+            self.alvos[caminho] = alvo
+
+    def _marca(self):
+        try:
+            s = os.stat(self.alvo)
+            return s.st_size, s.st_mtime_ns
+        except OSError:
+            return None
+
+    def rendeu(self, destino, *caminhos):
+        """Estes caminhos (da saída) fazem parte do que se pede com DESTINO."""
+        lista = self.rende.setdefault(destino, [])
+        for c in caminhos:
+            c = os.path.join(self.saida, c)
+            if c not in lista:
+                lista.append(c)
+
+    # ── etapas ──
+
+    def abrir(self, ident, titulo, principal):
+        e = Etapa(len(self.etapas) + 1, ident, titulo, principal)
+        e.log = f"logs/{e.n:02d}-{ident}.log"
+        if os.path.exists(os.path.join(self.saida, e.log)):  # de uma recompilação anterior
+            os.remove(os.path.join(self.saida, e.log))
+        self.etapas.append(e)
+        self.evento("etapa", n=e.n, id=ident, titulo=titulo)
+        self.dizer(f"\n[{e.n}] {titulo}")
+        return e
+
+    def fechar(self, e, estado, resumo, t0=None, saida=None):
+        e.estado, e.resumo = estado, resumo = estado, no_singular(resumo)
+        if t0 is not None:
+            e.segundos = time.time() - t0
+        if saida:
+            e.saida = self.rel(saida) if os.path.isabs(saida) else saida
+        if e.log and not os.path.exists(os.path.join(self.saida, e.log)):
+            e.log = None
+        self.evento("etapa_fim", n=e.n, id=e.id, estado=estado, resumo=resumo, segundos=round(e.segundos, 1), saida=e.saida)
+        if t0 is not None:
+            self.dizer(f"    {estado}: {resumo} ({duracao(e.segundos)})")
+        return estado in ("ok", "aviso")
+
+    def faltando(self, precisa):
+        return [p for p in precisa if not achar(p)]
+
+    def externa(self, ident, titulo, argv, *, precisa=(), saida=None, sucesso=None, cwd=None, principal=True,
+                tempo=None, dica_falha=None, resumo_ok=None, aceita_rc=False, ambiente=None):
+        """Roda um comando da bancada; o log vai para logs/NN-ident.log."""
+        e = self.abrir(ident, titulo, principal)
+        t0 = time.time()
+        falta = self.faltando(precisa)
+        if falta:
+            return self.fechar(e, "pulada", "; ".join(dica_ferramenta(f) for f in falta), t0)
+        if saida:
+            os.makedirs(saida, exist_ok=True)
+        argv = [achar(argv[0]) or argv[0]] + [str(a) for a in argv[1:]]
+        e.rc = rc = self.executar(argv, os.path.join(self.saida, e.log), cwd or saida or self.saida, tempo or TEMPO_PADRAO,
+                                  ambiente)
+        ok = sucesso() if sucesso else rc == 0
+        if ok:
+            resumo = resumo_ok() if resumo_ok else "pronto"
+            if rc != 0 and not aceita_rc:
+                return self.fechar(e, "aviso", f"{resumo}; o comando saiu com {rc} (veja o log)", t0, saida)
+            return self.fechar(e, "ok", resumo, t0, saida)
+        causa = self.causa(e)
+        resumo = f"não deu: {causa} (saída {rc}); veja {e.log}" if causa else f"falhou (saída {rc}); veja {e.log}"
+        if dica_falha:
+            resumo += ". " + dica_falha
+        return self.fechar(e, "falhou", resumo, t0, saida)
+
+    def interna(self, ident, titulo, func, *, saida=None, principal=False, precisa=(), com_log=False):
+        """Uma etapa feita pelo próprio motor; func() (ou func(log)) devolve o resumo."""
+        e = self.abrir(ident, titulo, principal)
+        t0 = time.time()
+        falta = self.faltando(precisa)
+        if falta:
+            return self.fechar(e, "pulada", "; ".join(dica_ferramenta(f) for f in falta), t0)
+        try:
+            resumo = func(os.path.join(self.saida, e.log)) if com_log else func()
+            return self.fechar(e, "ok", resumo or "pronto", t0, saida)
+        except (Pulada, jogos.SemModelo) as x:
+            return self.fechar(e, "pulada", str(x), t0)
+        except ESPERADOS as x:
+            texto = str(x) or x.__class__.__name__
+            with open(os.path.join(self.saida, e.log), "a") as f:
+                f.write(f"{x.__class__.__name__}: {texto}\n")
+            return self.fechar(e, "falhou", texto, t0, saida)
+
+    def executar(self, argv, log, cwd, tempo, ambiente=None):
+        os.makedirs(cwd, exist_ok=True)
+        with open(log, "ab") as f:
+            f.write(("$ " + " ".join(argv) + "\n").encode())
+            f.flush()
+            try:
+                p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                     cwd=cwd, start_new_session=True, env={**os.environ, **(ambiente or {})})
+            except OSError as x:
+                f.write(f"não deu para rodar: {x}\n".encode())
+                return 127
+            self.filho = p
+            estourou = threading.Event()
+
+            def parar():
+                estourou.set()
+                self.matar_filho()
+            vigia = threading.Timer(tempo, parar)
+            vigia.daemon = True
+            vigia.start()
+            ultimo = 0.0
+            try:
+                for linha in p.stdout:
+                    f.write(linha)
+                    agora = time.time()
+                    texto = linha.decode(errors="replace").rstrip()
+                    # Para a tela, no máximo umas linhas por segundo; o log tem tudo.
+                    if texto and agora - ultimo > 0.25:
+                        ultimo = agora
+                        self.dizer("    | " + texto[:300])
+                rc = p.wait()
+            finally:
+                vigia.cancel()
+                self.filho = None
+            if estourou.is_set():
+                f.write(f"parado pelo motor: passou de {duracao(tempo)}\n".encode())
+                rc = 124
+        return rc
+
+    def matar_filho(self):
+        p = self.filho
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    # ── o cérebro ──
+
+    def contexto(self):
+        """O que os neurônios sabem da situação."""
+        i = self.ident or {}
+        x = {f"tipo:{i.get('tipo')}": 1.0}
+        if i.get("motor_jogo"):
+            x[f"motor:{i['motor_jogo']}"] = 1.0
+        if ram_livre_mb() < 2500:
+            x["pouca-ram"] = 1.0
+        if os.path.isfile(self.alvo) and os.path.getsize(self.alvo) > 300 << 20:
+            x["arquivo-grande"] = 1.0
+        return x
+
+    def diagnosticar(self, e):
+        """[(causa, chance)] de uma etapa que falhou, pelo log dela."""
+        if not self.cerebro or e.estado == "pulada":
+            return []
+        texto = ler_texto(os.path.join(self.saida, e.log)) if e.log else e.resumo or ""
+        return self.cerebro.diagnosticar(texto, e.id, e.rc if e.rc is not None else 1)
+
+    def causa(self, e):
+        d = self.diagnosticar(e)
+        return cerebro.CAUSAS[d[0][0]] if d and d[0][1] >= 0.45 else ""
+
+    def decidir(self, pergunta, texto, **campos):
+        n = len(self.etapas)  # a decisão vem depois desta etapa
+        self.decisoes.append({"n": n, "pergunta": pergunta, "texto": texto, **campos})
+        self.evento("cerebro", n=n, pergunta=pergunta, texto=texto, **campos)
+        self.dizer(f"    [cérebro] {texto}")
+
+    def resolver(self, pergunta, rotas, limite=6):
+        """Tenta as ROTAS, na ordem que o cérebro achar melhor, até uma dar certo. Devolve o id dela, ou None."""
+        restam = [r for r in rotas if r.serve]
+        x, inicio, diag, vez = self.contexto(), len(self.etapas), [], 0
+        lembrada = self.cerebro.lembrar(self.digital, pergunta) if self.cerebro and self.digital else None
+        while restam and vez < limite:
+            notas = []
+            for i, r in enumerate(restam):
+                p = self.cerebro.chance(f"{pergunta}:{r.id}", x, r.opiniao) if self.cerebro else None
+                z = logito(p) if p is not None else r.opiniao
+                cura = sum(q * r.causas.get(c, 0) for c, q in diag) if vez else 0  # o que o médico achou no log
+                if r.id == lembrada:
+                    z += 4
+                elif r.ultimo and cura < 0.5:
+                    z -= 100
+                notas.append((z + 6 * cura, -i, r))
+            z, _, r = max(notas, key=lambda t: t[:2])
+            restam.remove(r)
+            chance = sigmoide(z + 100 if z < -50 else z)
+            if vez:
+                c = diag[0] if diag and diag[0][1] >= 0.35 else None
+                porque = f"O log diz: {cerebro.CAUSAS[c[0]]} ({c[1] * 100:.0f}%). " if c else ""
+                self.decidir(pergunta, f"{porque}Tento de outro jeito: {r.nome}.", escolha=r.id, chance=round(chance, 2),
+                             causa=c[0] if c else None)
+            elif r.id == lembrada and r is not rotas[0]:
+                self.decidir(pergunta, f"Este arquivo já passou por aqui e deu certo com {r.nome}: começo por aí.", escolha=r.id,
+                             chance=round(chance, 2))
+            elif r is not next(k for k in rotas if k.serve):
+                self.decidir(pergunta, f"Pela experiência aqui, começo {pelo(r.nome)}.", escolha=r.id, chance=round(chance, 2))
+            antes = len(self.etapas)
+            ok = bool(r.fazer())
+            novas = self.etapas[antes:]
+            pulou = not ok and novas and all(e.estado in ("pulada", "ok") for e in novas) and novas[-1].estado == "pulada"
+            if self.cerebro and not pulou and novas:
+                self.cerebro.aprender(pergunta, r.id, x, ok, r.opiniao)
+            if ok:
+                for e in self.etapas[inicio:antes]:
+                    if e.estado in ("falhou", "pulada"):
+                        e.principal = False
+                        if e.estado == "falhou":
+                            self.fechar(e, "aviso", f"{e.resumo.split('; veja')[0]}; resolvido na etapa {novas[-1].n if novas else e.n}",
+                                        saida=e.saida)
+                if self.cerebro and self.digital and (vez or lembrada):
+                    self.cerebro.guardar(self.digital, pergunta, r.id)
+                return r.id
+            if not pulou:
+                vez += 1
+                falhas = [e for e in novas if e.estado == "falhou"]
+                diag = self.diagnosticar(falhas[-1]) if falhas else []
+        return None
+
+    def comparar(self, pergunta, base, propostas, provar, nomes=None):
+        """Mede BASE e as PROPOSTAS (ver provas.comparar) e devolve a melhor variante, ou None.
+
+        Uma variante que já ganhou três vezes nesta situação é usada direto: não se mede de novo.
+        """
+        x = self.contexto()
+        todas = {"base": dict(base), **{k: {**base, **v} for k, v in propostas.items()}}
+        if self.cerebro:
+            for k, v in todas.items():
+                n = self.cerebro.neuronios.get(f"{pergunta}=:{k}")
+                if n and n.certo >= 3 and n.chance(x) >= 0.8:
+                    try:
+                        provar(v)
+                        self.decidir(pergunta, f"Já medi isso antes: uso {(nomes or {}).get(k, k)}.", escolha=k)
+                        return v
+                    except ESPERADOS:
+                        break
+        melhor, medidas = provas.comparar(base, propostas, provar)
+        if melhor is None:
+            return None
+        ganhou = next(p for p in medidas if p.get("escolhida"))
+        if self.cerebro:
+            for p in medidas:
+                if p["nome"] in todas:
+                    self.cerebro.aprender(pergunta + "=", p["nome"], x, p["variante"] == melhor)
+        self.decidir(pergunta, "Medi {}: fico com {}.".format(
+            ", ".join(f"{(nomes or {}).get(p['nome'], p['nome'])} {p['detalhe'] if p['ok'] else 'não passou'}" for p in medidas),
+            (nomes or {}).get(ganhou["nome"], ganhou["nome"])), escolha=ganhou["nome"], medidas=medidas)
+        return melhor
+
+    # ── arquivo final e relatório ──
+
+    def entregar(self):
+        """O arquivo final do que foi pedido, em pronto/, conferido. No modo tudo, todos os que saíram."""
+        d = self.destino
+        prontos = [{"tipo": t, "caminho": self.rel(p), "bytes": os.path.getsize(p)}
+                   for t, ps in self.finais.items() if d in (None, t) for p in ps if os.path.isfile(p)]
+        if d and not prontos and self.rende.get(d):
+            dest = os.path.join(self.dir("pronto"), f"{self.nome_base()}-{d}.zip")
+
+            def compactar():
+                n, so_uma = 0, len(self.rende[d]) == 1 and os.path.isdir(self.rende[d][0])
+                with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as z:
+                    for p in self.rende[d]:
+                        # Uma pasta só entra direto; várias, com o caminho na saída (ou o nome, se for do usuário).
+                        base = p if so_uma else self.saida if p.startswith(self.saida + os.sep) else os.path.dirname(p)
+                        for c in [p] if os.path.isfile(p) else sorted(os.path.join(r, a) for r, _, fs in os.walk(p) for a in fs):
+                            nome = os.path.relpath(c, base)
+                            if os.path.isfile(c) and not os.path.islink(c) and nome not in z.NameToInfo:
+                                z.write(c, nome, zipfile.ZIP_STORED if c.lower().endswith(JA_COMPRIMIDO) else None)
+                                n += 1
+                if not n:
+                    os.remove(dest)
+                    raise Falha("nada saiu para esse destino")
+                return f"{n} arquivos em pronto/{os.path.basename(dest)} ({tamanho_legivel(os.path.getsize(dest))})"
+            if self.interna("pronto", f"Juntar num arquivo só: {nome_destino(d)}", compactar, saida="pronto"):
+                prontos = [{"tipo": d, "caminho": self.rel(dest), "bytes": os.path.getsize(dest)}]
+        return self.conferir(prontos)
+
+    def conferir(self, prontos):
+        """Confere cada arquivo pronto por fora de quem o fez; o que não passa não é entregue."""
+        bons = []
+
+        def olhar():
+            ruins = []
+            for p in prontos:
+                c = os.path.join(self.saida, p["caminho"])
+                try:
+                    p["nome"] = nome_destino(p["tipo"])
+                    p["conferido"] = provas.conferir(c, self.alvos.get(c), self.sem_codigo)
+                    p["sha256"] = provas.sha256(c)
+                    bons.append(p)
+                except provas.ERROS as x:
+                    ruins.append(f"{os.path.basename(c)}: {x}")
+            if self._marca() != self.marca:
+                raise Falha("o arquivo original mudou durante o trabalho: rode de novo")
+            if ruins:
+                raise Falha("não passou na conferência: " + "; ".join(ruins))
+            return "; ".join(f"{os.path.basename(p['caminho'])}: {', '.join(p['conferido'])}" for p in bons)
+        if prontos:
+            self.interna("conferir", "Conferir o arquivo pronto", olhar)
+        return bons
+
+    def nome_base(self):
+        n = os.path.splitext(os.path.basename(self.alvo.rstrip("/")))[0]
+        return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", n)[:80] or "saida"
+
+    def relatorio(self, cancelado=False):
+        for e in self.etapas:
+            if e.estado is None:
+                e.estado, e.resumo = "cancelada", "interrompida"
+        prontos = [] if cancelado else self.entregar()
+        if not cancelado:
+            self.origem = provas.impressao(self.alvo)
+        principais = [e for e in self.etapas if e.principal]
+        oks = [e for e in principais if e.estado in ("ok", "aviso")]
+        if cancelado:
+            resultado = "cancelado"
+        elif self.destino:
+            servem = [p for p in prontos if p["tipo"] == self.destino]
+            inteiro = servem and not self.manuais and not any(e.estado == "falhou" for e in self.etapas)
+            resultado = ("automatico" if inteiro else "semiautomatico" if servem or oks else
+                         "manual" if self.manuais else "falhou")
+        elif not oks:
+            resultado = "manual" if self.ident and self.ident["tipo"] != "desconhecido" else "falhou"
+        elif (any(e.estado == "falhou" for e in self.etapas) or any(e.estado == "pulada" for e in principais)
+              or self.manuais):
+            resultado = "semiautomatico"
+        else:
+            resultado = "automatico"
+        if resultado in ("manual", "falhou") or (self.destino and not prontos and not cancelado):
+            self.interna("plano", "Escrever o plano para o que falta", lambda: plano.escrever(self), saida="plano")
+        nome_resultado = {"automatico": "automático: tudo rodou sozinho",
+                          "semiautomatico": "semiautomático: parte rodou, veja os próximos passos",
+                          "manual": "manual: o motor identificou, o trabalho é com você",
+                          "falhou": "nada rodou", "cancelado": "cancelado"}[resultado]
+        ident = self.ident or {"tipo": "?", "nome": "?", "motor_jogo": None, "evidencias": []}
+        fim = time.time()
+        dados = {"revisao": self.REVISAO, "protocolo": PROTOCOLO, "arquivo": self.alvo, "sha256": self.origem,
+                 "tamanho": os.path.getsize(self.alvo) if os.path.isfile(self.alvo) else None,
+                 "tipo": ident["tipo"], "nome": ident["nome"], "motor_jogo": ident["motor_jogo"],
+                 "motor_nome": ident.get("motor_nome") or self.MOTORES.get(ident["motor_jogo"]), "evidencias": ident["evidencias"],
+                 "completo": self.completo, "destino": self.destino, "etapas": [e.json() for e in self.etapas],
+                 "decisoes": self.decisoes, "pronto": prontos, "refazer": self.refazer,
+                 "paridade": "pendente" if prontos else None, "plano": self.plano,
+                 "proximos": [{"texto": t, "manual": m} for t, m in self.proximos], "resultado": resultado,
+                 "inicio": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.inicio)),
+                 "segundos": round(fim - self.inicio, 1)}
+        with open(os.path.join(self.saida, "relatorio.json"), "w") as f:
+            json.dump(dados, f, ensure_ascii=False, indent=1)
+        L = [f"Motor da bancada do Trecompi (revisão {self.REVISAO}), "
+             f"{time.strftime('%d/%m/%Y %H:%M', time.localtime(self.inicio))}",
+             "", f"Arquivo: {self.alvo}" + (f" ({tamanho_legivel(dados['tamanho'])})" if dados["tamanho"] else ""),
+             f"Tipo: {ident['nome']}" + (f" · {dados['motor_nome']}" if dados["motor_nome"] else "")]
+        if self.destino:
+            L.append(f"Pedido: {nome_destino(self.destino)}")
+        if ident["evidencias"]:
+            L.append("Como identifiquei: " + "; ".join(ident["evidencias"]))
+        L += [f"Resultado: {nome_resultado}", f"Tempo: {duracao(fim - self.inicio)}"
+              + (" (modo completo)" if self.completo else "")]
+        if prontos:
+            L += ["", "Pronto:"]
+            for p in prontos:
+                L.append(f"  {p['caminho']} ({tamanho_legivel(p['bytes'])})")
+                L.append(f"      conferido: {', '.join(p['conferido'])}")
+                L.append(f"      SHA-256 {p['sha256']}")
+            L.append("  A conferência é do arquivo. Se ele se comporta igual ao original, só testando no aparelho.")
+        L += ["", "Etapas:"]
+        for e in self.etapas:
+            onde = f"  -> {e.saida}" if e.saida and e.estado in ("ok", "aviso") else ""
+            L.append(f"  {e.n:2d}. {e.estado:<7} {e.titulo} ({duracao(e.segundos)}){onde}")
+            if e.resumo and e.resumo != "pronto":
+                L.append(f"      {e.resumo}")
+        if self.decisoes:
+            L += ["", "O que o cérebro decidiu:"] + [f"  - {d['texto']}" for d in self.decisoes]
+        if self.proximos:
+            L += ["", "Próximos passos:"]
+            L += [f"  - {'[manual] ' if m else ''}{t}" for t, m in self.proximos]
+        L += ["", "Os logs de cada etapa estão em logs/. O terminal da Mesa abre nesta pasta."]
+        with open(os.path.join(self.saida, "RELATORIO.txt"), "w") as f:
+            f.write("\n".join(L) + "\n")
+        shutil.rmtree(os.path.join(self.saida, ".trabalho"), ignore_errors=True)
+        if self.cerebro and not cancelado:
+            self.cerebro.trabalhos += 1
+            self.cerebro.salvar()
+        self.dizer("\n" + "\n".join(L))
+        self.evento("fim", resultado=resultado, relatorio=os.path.join(self.saida, "RELATORIO.txt"), pronto=prontos,
+                    segundos=dados["segundos"])
+        return 0

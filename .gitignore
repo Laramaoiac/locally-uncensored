@@ -102,6 +102,8 @@ SETUP_REPORT.md
 /.android-env.sh
 LU_*_arm64.apk
 *.apk
+# O molde de 17 KB que o motor da Mesa usa para fazer APK de página web.
+!src-tauri/trecompi/rootfs/modelo-web.apk
 *.aab
 *.ipa
 key.properties

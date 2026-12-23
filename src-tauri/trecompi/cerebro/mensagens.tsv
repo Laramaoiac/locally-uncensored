@@ -1,0 +1,647 @@
+# causa	etapas	mensagem (\n separa linhas). O treino varia caminhos, números e o que há em volta.
+# De onde vêm: umas saíram do código das ferramentas, outras foram escritas de memória no formato delas;
+# as do bloco final são de erros provocados de propósito nas ferramentas, copiadas do log.
+memoria	jadx,apktool,apktool-b,assinar,bundletool,ghidra	Exception in thread "main" java.lang.OutOfMemoryError: Java heap space
+memoria	jadx,apktool-b,gradle	java.lang.OutOfMemoryError: GC overhead limit exceeded
+memoria	jadx,gradle	java.lang.OutOfMemoryError: Metaspace
+memoria	jadx,apktool,ghidra	java.lang.OutOfMemoryError: unable to create native thread: possibly out of memory or process/resource limits reached
+memoria	apktool,assinar,ghidra,jadx	There is insufficient memory for the Java Runtime Environment to continue.\nNative memory allocation (mmap) failed to map 268435456 bytes for committing reserved memory.
+memoria	apktool,jadx,assinar	Error occurred during initialization of VM\nCould not reserve enough space for 4194304KB object heap
+memoria	jadx	ERROR - Java heap space: failed to decompile class, increase memory with JAVA_OPTS
+memoria	jadx	ERROR - OutOfMemoryError in thread pool-2-thread-3, jadx will exit
+memoria	*	Killed
+memoria	*	/opt/bin/tool: line 3: 18231 Killed                  "$@"
+memoria	*	Out of memory: Killed process 4121 (java) total-vm:6123412kB, anon-rss:3124124kB
+memoria	*	signal: killed
+memoria	il2cppdumper,ilspy,assetripper,cpp2il,undertalemodcli,ctfak	Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown.
+memoria	ilspy,assetripper,cpp2il,undertalemodcli	System.InsufficientMemoryException: Insufficient memory to continue the execution of the program.
+memoria	il2cppdumper,assetripper,ctfak	Failed to create CoreCLR, HRESULT: 0x8007000E
+memoria	il2cppdumper,ilspy,assetripper	GC heap initialization failed with error 0x8007000E
+memoria	il2cppdumper,cpp2il	GC: failed to allocate memory for the heap. Out of memory.
+memoria	hermes-dec,unrpyc,blutter,extrair	MemoryError
+memoria	blutter	numpy.core._exceptions._ArrayMemoryError: Unable to allocate 1.20 GiB for an array
+memoria	gdre,pycdc,r2,blutter	terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc
+memoria	npm-build,npm	FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+memoria	npm-build	FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory
+memoria	*	fork: retry: Resource temporarily unavailable\nfork: Cannot allocate memory
+memoria	hermes-dec,extrair,blutter	OSError: [Errno 12] Cannot allocate memory
+memoria	compilar,blutter	LLVM ERROR: out of memory\nAllocation failed
+memoria	compilar	error: OutOfMemory
+memoria	ffmpeg,r2,ghidra	mmap failed: Cannot allocate memory
+memoria	ffmpeg	Error while opening encoder: Cannot allocate memory
+memoria	apktool-b,apktool	Exception in thread "main" java.lang.StackOverflowError\n	at java.util.regex.Pattern$GroupHead.match(Pattern.java:4789)
+memoria	jadx	ERROR - Method generation error: java.lang.StackOverflowError
+memoria	gdre	ERROR: Out of memory.\n   at: alloc_static (core/os/memory.cpp:103)
+memoria	ghidra	ERROR Decompiler process ran out of memory (DecompInterface)
+memoria	gradle	The Daemon will expire after the build after running out of JVM heap space.\nExpiring Daemon because JVM heap space is exhausted
+memoria	gradle	Execution failed for task ':app:mergeDexDebug'.\n> java.lang.OutOfMemoryError (no error message)
+memoria	ffdec	java.lang.OutOfMemoryError: Requested array size exceeds VM limit
+memoria	assetripper	Array dimensions exceeded supported range. Out of memory while loading resource collection
+disco	apktool,apktool-b,jadx	java.io.IOException: No space left on device
+disco	jadx,apktool,ghidra	java.io.IOException: write failed: ENOSPC (No space left on device)
+disco	extrair,rpa,separar,hermes-dec	OSError: [Errno 28] No space left on device: '/workspace/jobs/3/saida/recursos/audio.ogg'
+disco	assetripper,ilspy,cpp2il	System.IO.IOException: No space left on device : '/workspace/saida/Assets/texture.png'
+disco	npm,npm-build	npm error code ENOSPC\nnpm error nospc ENOSPC: no space left on device, write
+disco	ffmpeg	av_interleaved_write_frame(): No space left on device\nError writing trailer of saida.mp4: No space left on device
+disco	*	cp: error writing 'classes.dex': No space left on device
+disco	extrair	tar: assets/bin/data.unity3d: Cannot write: No space left on device
+disco	extrair	unzip: write error (disk full?). Continue? (y/n/^C)
+disco	extrair	ERROR: Can not write to disk. There is not enough space on the disk
+disco	*	Disk quota exceeded
+disco	compilar	ld.lld: error: failed to write output 'programa': No space left on device
+disco	compilar	error: unable to write file: NoSpaceLeft
+disco	apktool-b	brut.common.BrutException: java.io.IOException: No space left on device
+disco	gradle	Could not add entry to cache fileHashes.bin. > java.io.IOException: No space left on device
+disco	gdre	ERROR: Cannot save file, disk full.
+disco	ghidra	ERROR Abort due to Headless analyzer error: No space left on device (HeadlessAnalyzer)
+disco	aapt2	error: failed to write to archive: No space left on device
+disco	blutter,npm	fatal: write error: No space left on device\nfatal: fetch-pack: invalid index-pack output
+recurso_cifrao	apktool-b	W: /workspace/saida/apktool/res/values/public.xml:532: error: resource 'drawable/$ic_launcher_foreground__0' has invalid entry name '$ic_launcher_foreground__0. Invalid character '$'.
+recurso_cifrao	apktool-b	W: error: resource 'drawable/$avd_hide_password__0' has invalid entry name '$avd_hide_password__0. Invalid character '$'.
+recurso_cifrao	apktool-b	W: /res/drawable/$ic_launcher_background__0.xml: error: invalid file path '/res/drawable/$ic_launcher_background__0.xml'.
+recurso_cifrao	apktool-b,aapt2	res/drawable-v24/$splash__1.xml: error: resource name '$splash__1' contains invalid character '$'
+recurso_cifrao	apktool-b	error: invalid resource name 'interpolator/$btn_checkbox_checked_mtrl_animation_interpolator_0' in public.xml
+recurso_cifrao	apktool-b	W: res/values/public.xml:88: error: invalid symbol '$ic_menu__0' for <public> resource
+recurso_cifrao	apktool-b	W: invalid resource directory name or file name: res/anim/$fade__0.xml: Invalid file name: must contain only [a-z0-9_.]
+recurso_invalido	apktool-b	W: res/values/attrs.xml:21: error: resource 'attr/barrierDirection' has a conflicting value for configuration ()
+recurso_invalido	apktool-b	W: res/layout/main.xml:7: error: attribute android:roundIcon not found.\nW: error: failed linking file resources.
+recurso_invalido	apktool-b	W: res/values/styles.xml:112: error: style attribute 'attr/colorPrimary (aka com.app:attr/colorPrimary)' not found.\nW: error: failed linking references.
+recurso_invalido	apktool-b,aapt2	res/layout/activity.xml:12: error: '1' is incompatible with attribute layout_constraintEnd (attr) enum [parent=0].
+recurso_invalido	apktool-b	W: res/raw/../../poc: error: resource 'raw/../../poc' has invalid entry name '../../poc. Invalid character '.'.
+recurso_invalido	apktool-b	W: res/drawable-xhdpi/empty.9.png: error: failed to read PNG signature: file does not start with PNG signature.\nerror: file failed to compile.
+recurso_invalido	apktool-b,aapt2	W: res/drawable/button.9.png: error: 9-patch image is malformed: no marked region found along edge
+recurso_invalido	apktool-b,aapt2	ERROR: 9-patch image res/drawable-hdpi/box.9.png malformed.\nFrame pixels must be either solid or transparent (not intermediate alphas).
+recurso_invalido	apktool-b,aapt2	res/values/strings.xml:210: error: multiple substitutions specified in non-positional format of string resource string/greet. Did you mean to add the formatted="false" attribute?
+recurso_invalido	apktool-b,aapt2	res/values/strings.xml:33: error: failed to parse string: unescaped apostrophe or unterminated quote in string
+recurso_invalido	apktool-b,aapt2	res/xml/config.xml:4: error: not well-formed (invalid token).
+recurso_invalido	apktool-b,aapt2	AndroidManifest.xml:29: error: unexpected element <property> found in <manifest><application>.\nerror: failed processing manifest.
+recurso_invalido	apktool-b,aapt2	AndroidManifest.xml:12: error: resource string/app_name (aka com.app:string/app_name) not found.
+recurso_invalido	apktool-b	W: res/values/dimens.xml:5: error: duplicate value for resource 'dimen/pad' with config ''.\nerror: resource previously defined here.
+recurso_invalido	apktool-b	W: invalid resource directory name: /res navigation
+recurso_invalido	apktool-b	W: res/values-v31/styles.xml:9: error: resource android:color/system_accent1_100 is private
+recurso_invalido	apktool-b	W: Error: No resource found that matches the given name: attr 'android:keyboardNavigationCluster'.
+recurso_invalido	apktool-b	W: aapt: error: Error retrieving parent for item: No resource found that matches the given name '@style/Theme.Material'
+recurso_invalido	apktool-b,aapt2	error: expected color but got (raw string) @null
+recurso_invalido	aapt2,apktool-b	res/mipmap-anydpi-v26/icon.xml: error: resource mipmap/ic_foreground not found in <adaptive-icon>
+recurso_invalido	gradle	> Task :app:processDebugResources FAILED\nAAPT: error: resource style/AppTheme not found
+recurso_invalido	gradle	Execution failed for task ':app:mergeDebugResources'.\n> Android resource compilation failed
+framework	apktool,apktool-b	Exception in thread "main" brut.androlib.exceptions.CantFindFrameworkResException: Can't find framework resources for package of id: 2. You must install proper framework files, see project website for more info.
+framework	apktool	brut.androlib.err.CantFindFrameworkResException: 3
+framework	apktool	S: Could not find framework resources for package id 127. You must install framework files
+framework	apktool	brut.androlib.exceptions.AndrolibException: Framework package not found: id=0x02
+framework	apktool-b	W: error: failed to open APK: /root/.local/share/apktool/framework/2.apk
+framework	apktool-b	W: res/values/styles.xml:20: error: resource com.htc:style/Theme.Common not found: vendor framework missing
+framework	apktool-b	error: No resource found that matches the given name (at 'theme' with value '@*com.miui:style/Theme.DayNight').
+framework	apktool-b	W: res/values/styles.xml:45: error: style attribute 'com.samsung:attr/listDivider' not found in framework
+framework	apktool	S: Unknown package id 0x7: Library package not found: id=0x07, install the shared library framework
+framework	apktool	brut.androlib.exceptions.AndrolibException: Could not decode framework file 1.apk: bad framework tag, run empty-framework-dir --force
+framework	apktool-b	W: invalid framework file: /root/.local/share/apktool/framework/1.apk is not a valid apk, please reinstall the framework
+framework	apktool-b	error: failed to load include path /root/.local/share/apktool/framework/1.apk
+recurso_corrompido	apktool	Exception in thread "main" brut.androlib.exceptions.AndrolibException: Could not decode arsc file\nCaused by: java.io.IOException: Expected: 0x001c0001, got: 0x00000000
+recurso_corrompido	jadx	ERROR - Load failed\nCaused by: java.io.IOException: Not a table chunk, expected: 0x2, actual: 0xffff, offset: 0x2
+recurso_corrompido	apktool	java.lang.ArrayIndexOutOfBoundsException: Index 7340033 out of bounds for length 2210\n	at brut.androlib.res.decoder.StringBlock.decodeString(StringBlock.java:210)
+recurso_corrompido	apktool	brut.androlib.exceptions.AndrolibException: No packages in resources.arsc in file.
+recurso_corrompido	apktool	brut.androlib.exceptions.AndrolibException: Missing key string pool.
+recurso_corrompido	apktool	brut.androlib.exceptions.AndrolibException: Unexpected chunk: type=0x4321, headerSize=0
+recurso_corrompido	apktool	Invalid chunk header: type=0x0000, headerSize=65535, size=12
+recurso_corrompido	apktool	java.io.EOFException: Unexpected EOF while skipping chunk\n	at brut.androlib.res.decoder.ARSCDecoder.readTable(ARSCDecoder.java:91)
+recurso_corrompido	apktool	brut.androlib.exceptions.RawXmlEncounteredException: Could not decode XML
+recurso_corrompido	apktool	S: Could not decode file res/xml/a.xml: org.xmlpull.v1.XmlPullParserException: Binary XML file: bad string pool in chunk
+recurso_corrompido	apktool	java.lang.IllegalArgumentException: bufferSize <= 0 in StringBlock while reading resource table
+recurso_corrompido	aapt2,bundletool	error: failed to load resource table: ResTable_type entry data extends beyond chunk
+recurso_corrompido	aapt2	W/ResourceType: Bad string block: malformed block dimensions\nerror: corrupt resources.arsc
+recurso_corrompido	apktool	AndroidManifest.xml: org.xmlpull.v1.XmlPullParserException: attribute name is not in namespace, protected manifest
+recurso_corrompido	jadx	WARN - Unknown chunk type 51 encountered at offset 9176\nERROR - Error decode resources.arsc
+recurso_corrompido	apktool	Input file (AndroidManifest.xml) is obfuscated: magic number 0x00080001 is not RES_XML_TYPE
+recurso_corrompido	apktool	java.lang.NegativeArraySizeException: -1431655766\n	at brut.androlib.res.decoder.StringBlock.read(StringBlock.java:61)
+recurso_corrompido	aapt2	error: failed to deserialize resources.pb: corrupt resource table proto
+limite_metodos	apktool-b	brut.androlib.exceptions.AndrolibException: Could not smali folder: smali\nCaused by: com.android.tools.smali.util.ExceptionWithContext: Exception occurred while writing code_item for method\nCaused by: Unsigned short value out of range: 65536
+limite_metodos	apktool-b	org.jf.util.ExceptionWithContext: Unsigned short value out of range: 65541
+limite_metodos	apktool-b,d8	trouble writing output: Too many method references: 70234; max is 65536.\nYou may try using --multi-dex option.
+limite_metodos	d8,gradle	Error: Cannot fit requested classes in a single dex file (# methods: 66720 > 65536)
+limite_metodos	gradle	The number of method references in a .dex file cannot exceed 64K.\nLearn how to resolve this issue at https://developer.android.com/tools/building/multidex.html
+limite_metodos	gradle,d8	com.android.dex.DexIndexOverflowException: method ID not in [0, 0xffff]: 65536
+limite_metodos	d8	Error: The number of field references in a .dex file cannot exceed 65536 (# fields: 68112 > 65536)
+limite_metodos	d8,apktool-b	com.android.dex.DexException: Too many classes in --main-dex-list, main dex capacity exceeded
+limite_metodos	apktool-b	Exception in thread "main" java.lang.RuntimeException: method index is too large for a dex file: 65539
+limite_metodos	apktool-b	Error writing dex: too many type references, max is 65536; split the smali folder
+smali	apktool-b	/workspace/saida/apktool/smali/com/app/Main.smali[123,4] missing END_METHOD_DIRECTIVE at '<EOF>'\nCould not smali file: com/app/Main.smali
+smali	apktool-b	smali_classes2/a/b/c.smali[17,0] no viable alternative at input 'invoke-virtual'
+smali	apktool-b	smali/a/a.smali[88,21] mismatched input 'v3' expecting CLOSE_BRACE
+smali	apktool-b	smali/x/y.smali[34,4] Invalid register: v17. Must be between v0 and v15, inclusive.
+smali	apktool-b	smali/x/y.smali[12,0] extraneous input '}' expecting REGISTER
+smali	apktool-b	brut.androlib.exceptions.AndrolibException: Could not smali folder: smali_classes2\nCaused by: brut.androlib.exceptions.AndrolibException: Could not smali file: p/Q.smali
+smali	apktool-b	Error for input '99999999999': Literal value out of range: 99999999999
+smali	apktool-b	smali/a/D.smali[45,4] Label ":cond_0" is not defined.
+smali	apktool-b	com.android.tools.smali.util.ExceptionWithContext: Error while adding instructions to method: Class La/b; has already been interned
+smali	apktool-b	smali/a/b.smali[1,0] Error: missing .class directive\nI: smali failed for smali/
+smali	apktool-b	org.antlr.runtime.MismatchedTokenException in smali file com/x/Y.smali
+smali	apktool	Could not baksmali file: classes3.dex: com.android.tools.smali.dexlib2.dexbacked.raw: Invalid opcode 0x73 in method
+smali	apktool	S: Could not baksmali: error while disassembling class Lcom/a/B;: Invalid debug item offset
+smali	apktool	com.android.tools.smali.dexlib2.util.InstructionOffsetMap$InvalidInstructionOffset: No instruction at offset 1043
+smali	apktool-b	Exception in thread "main" com.android.tools.smali.smali.SemanticException: There is already a method with this signature
+zip_ruim	apktool,jadx	brut.directory.DirectoryException: java.util.zip.ZipException: error in opening zip file
+zip_ruim	apktool,assinar,jadx	java.util.zip.ZipException: zip END header not found
+zip_ruim	apktool,jadx,assinar	java.util.zip.ZipException: invalid CEN header (bad signature)
+zip_ruim	apktool,jadx	java.util.zip.ZipException: invalid LOC header (bad signature)
+zip_ruim	apktool,jadx,limpar	java.util.zip.ZipException: invalid CEN header (encrypted entry)
+zip_ruim	apktool,jadx	java.util.zip.ZipException: invalid CEN header (bad compression method: 28417)
+zip_ruim	apktool,jadx	java.util.zip.ZipException: invalid distance too far back
+zip_ruim	apktool,jadx	java.util.zip.ZipException: only DEFLATED entries can have EXT descriptor
+zip_ruim	jadx	ERROR - Can't load file: Unknown compression method in entry AndroidManifest.xml, tampered zip
+zip_ruim	extrair,separar,rpa	zipfile.BadZipFile: File is not a zip file
+zip_ruim	extrair,separar	zipfile.BadZipFile: Bad magic number for central directory
+zip_ruim	extrair,separar	zipfile.BadZipFile: Bad CRC-32 for file 'classes.dex'
+zip_ruim	extrair,separar	zipfile.BadZipFile: File name in directory 'AndroidManifest.xml' and header b'x' differ.
+zip_ruim	extrair,separar	NotImplementedError: That compression method is not supported
+zip_ruim	extrair	End-of-central-directory signature not found.  Either this file is not a zipfile, or it constitutes one disk of a multi-part archive.\nunzip:  cannot find zipfile directory
+zip_ruim	extrair	ERROR: Unexpected end of archive\nCan not open the file as archive
+zip_ruim	extrair	Headers Error\nArchives with Errors: 1
+zip_ruim	extrair	ERROR: CRC Failed : data/arte.pak\nSub items Errors: 1
+zip_ruim	extrair	ERROR: Data Error : jogo/data.win
+zip_ruim	extrair	tar: Unexpected EOF in archive\ntar: Error is not recoverable: exiting now
+zip_ruim	extrair	gzip: stdin: unexpected end of file
+zip_ruim	extrair	gzip: invalid compressed data--crc error
+zip_ruim	extrair,rpa,pyinstaller	zlib.error: Error -3 while decompressing data: incorrect header check
+zip_ruim	extrair,rpa	zlib.error: Error -5 while decompressing data: incomplete or truncated stream
+zip_ruim	extrair	tarfile.ReadError: unexpected end of data
+zip_ruim	extrair	xz: (stdin): Compressed data is corrupt
+zip_ruim	extrair	Corrupt file or wrong password? no: Checksum error in the encrypted... unrar: Unexpected end of archive
+zip_ruim	extrair	lzma.LZMAError: Corrupt input data
+zip_ruim	assinar,apktool	com.android.apksig.zip.ZipFormatException: ZIP End of Central Directory record not found
+zip_ruim	assinar	com.android.apksig.apk.ApkFormatException: Malformed APK: not a ZIP archive
+zip_ruim	apktool,assinar	java.util.zip.ZipException: duplicate entry: AndroidManifest.xml
+zip_ruim	il2cppdumper,cpp2il,assetripper	System.IO.InvalidDataException: End of Central Directory record could not be found.
+zip_ruim	cpp2il,assetripper	System.IO.InvalidDataException: A local file header is corrupt.
+zip_ruim	aapt2	error: failed opening zip: Invalid file. W/ziparchive: Unable to open: entry has mismatched local file header
+zip_ruim	extrair	py7zr.exceptions.Bad7zFile: not a 7z file
+senha	extrair	RuntimeError: File 'jogo.exe' is encrypted, password required for extraction
+senha	extrair	RuntimeError: Bad password for file 'jogo.exe'
+senha	extrair	Enter password (will not be echoed):\nERROR: Wrong password : jogo/data.pak
+senha	extrair	ERROR: jogo.7z : Can not open encrypted archive. Wrong password?
+senha	extrair	   skipping: leia.txt             unable to get password
+senha	extrair	   skipping: leia.txt             incorrect password
+senha	extrair	The specified password is incorrect.
+senha	extrair	rarfile.PasswordRequired: Archive.setpassword() needed, header encrypted
+senha	extrair	py7zr.exceptions.PasswordRequired: Password is required for extracting given archive.
+senha	extrair	net.lingala.zip4j.exception.ZipException: empty or null password provided for AES decryption
+senha	extrair	unar: This archive requires a password to unpack. Use the -password option to provide one.
+senha	gdre,pck	ERROR: Can't open encrypted pack directory.\n   at: try_open_pack (core/io/file_access_pack.cpp:181)
+senha	gdre	Encryption error detected, please check your encryption key and try again.
+senha	gdre	The MD5 sum of the decrypted file does not match the expected value. It could be that the file is corrupt, or the encryption key is wrong
+senha	gdre	ERROR: Pack is encrypted but no script encryption key was provided. Use --key=<KEY>
+senha	cocos	XXTEA: decryption key not found in the library
+senha	extrair	innoextract: archive is encrypted, password needed. Use --password to specify one.
+senha	extrair	Warning: Setup contains encrypted files. Use the --password option to extract them
+metadata_cifrado	il2cppdumper	ERROR: Metadata file supplied is not valid metadata file.
+metadata_cifrado	il2cppdumper	ERROR: Metadata file not found or encrypted.
+metadata_cifrado	cpp2il	Unhandled exception. System.FormatException: Invalid or corrupt metadata (magic number check failed)
+metadata_cifrado	cpp2il	Failed to read metadata, even after attempted fixup.
+metadata_cifrado	cpp2il	Metadata fixup function returned null, cannot proceed with metadata loading. Original exception follows.
+metadata_cifrado	il2cppdumper	Initializing metadata...\nSystem.IO.InvalidDataException: ERROR: Metadata file supplied is not valid metadata file. global-metadata.dat
+metadata_cifrado	il2cppdumper	Initializing metadata...\nERROR: Metadata file supplied is not a supported version[-1482184792].
+metadata_cifrado	cpp2il	Unsupported metadata version found! We support 23-108, got 1936287828. Is global-metadata.dat encrypted?
+metadata_cifrado	metadata	o metadata está cifrado e não é uma cifra simples
+metadata_cifrado	assetripper	Failed to initialize Cpp2IL: global-metadata.dat sanity check failed, magic mismatch
+versao	il2cppdumper	Initializing metadata...\nERROR: Metadata file supplied is not a supported version[39].
+versao	il2cppdumper	System.NotSupportedException: ERROR: Metadata file supplied is not a supported version[106].
+versao	il2cppdumper	WARNING: This il2cpp version [31.1] does not support generating .h files\nERROR: il2cpp version not supported
+versao	cpp2il	Unsupported metadata version found! We support 23-108, got 112
+versao	hermes-dec	Exception: This file uses the bytecode version 98 of Hermes, which is not supported (max is 96)
+versao	hermes-dec	AssertionError: unsupported Hermes bytecode version 99
+versao	javac,jadx,assinar,gradle	java.lang.UnsupportedClassVersionError: com/x/Main has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0
+versao	gradle	General error during conversion: Unsupported class file major version 67
+versao	d8,jadx	com.android.tools.r8: Unsupported class file major version 69
+versao	javac	error: invalid source release: 25\nerror: release version 25 not supported
+versao	javac	App.java:12: error: text blocks are not supported in -source 8\n  (use -source 15 or higher to enable text blocks)
+versao	javac	App.java:7: error: records are not supported in -source 11 (use -source 16 or higher to enable records)
+versao	javac	App.java:9: error: patterns in switch statements are a preview feature and are disabled by default.
+versao	javac	error: as of release 9, '_' is a keyword, and may not be used as an identifier
+versao	javac	error: as of release 5, 'enum' is a keyword, and may not be used as an identifier
+versao	apktool,jadx	com.android.tools.smali.dexlib2.util.DexUtil$UnsupportedFile: Dex version 041 is not supported
+versao	jadx	JadxRuntimeException: Unsupported dex version: 041
+versao	pycdc	Bad MAGIC!\nCould not load file modulo.pyc
+versao	pycdc	Unsupported opcode: JUMP_BACKWARD_NO_INTERRUPT (134)\nWARNING: Decompyle incomplete
+versao	pycdc	Unsupported Python version 3.14
+versao	pyc,unrpyc,extrair	ImportError: bad magic number in 'game': b'\\xcb\\r\\r\\n'
+versao	undertalemodcli	Error occurred when loading data file: UndertaleModLib.UndertaleIOException: Bytecode version 18 is unsupported, this GameMaker version is newer than what UndertaleModTool knows
+versao	undertalemodcli	This game was made with an unknown version of GameMaker (2025.12), some chunks may not load
+versao	gdre	ERROR: Unsupported bytecode version: 104. Could not find a matching GDScript revision
+versao	gdre,pck	ERROR: Pack version unsupported: 4.\n   at: try_open_pack (core/io/file_access_pack.cpp:142)
+versao	gdre,pck	ERROR: Pack created with a newer version of the engine: 4.7.
+versao	gdre	WARNING: Unsupported version of Godot engine 5.0, export may fail
+versao	assetripper	System.NotSupportedException: Unity version 6000.4.0a1 is not supported
+versao	assetripper	Unknown serialized file version 23, the format of this Unity release is newer than supported
+versao	ilspy	ICSharpCode.Decompiler.Metadata.MetadataFileNotSupportedException: Unsupported metadata version v5.0
+versao	blutter	Dart version: 3.11.0-93.1.beta, Snapshot: 8ee4ef7a67df9845fba331734198a953, Target: android arm64\nException: Cannot find the Dart version of this snapshot hash
+versao	unrpyc	Unable to unpickle: this .rpyc was made by a newer version of Ren'Py than unrpyc supports
+versao	unrpyc	AttributeError: module 'renpy.ast' has no attribute 'RPY': unsupported version of Ren'Py
+versao	renpy	Ren'Py requires Python 3.12 scripts: The .rpyc file was compiled by an incompatible version of Ren'Py
+versao	ctfak,ctfak1	Unknown Build Type: 294\nError: unsupported Clickteam Fusion build
+versao	gradle	Minimum supported Gradle version is 8.9. Current version is 7.4.2.
+versao	gradle	The project is using an incompatible version (AGP 8.9.0) of the Android Gradle plugin. Latest supported version is AGP 8.5.0
+versao	gradle	Android Gradle plugin requires Java 17 to run. You are currently using Java 11.
+versao	npm,npm-build	npm error code EBADENGINE\nnpm error engine Unsupported engine: wanted: {"node":">=24"} (current: {"node":"22.1.0"})
+versao	npm-build	Vite requires Node.js version 20.19+ or 22.12+. Please upgrade your Node.js version.
+versao	compilar	error: invalid value 'gnu++26' in '-std=gnu++26'
+versao	bundletool	com.android.tools.build.bundletool.model.exceptions.InvalidVersionCodeException: bundle was built with a newer version of bundletool
+versao	aapt2	error: failed to load android.jar: resource table version is newer than this aapt2
+versao	ffdec	Unsupported SWF version 51: unknown tags
+nao_achou	cpp2il,il2cppdumper	Could not find libil2cpp.so inside the apk.
+nao_achou	cpp2il	Could not find global-metadata.dat inside the main APK
+nao_achou	cpp2il	Could not find globalgamemanagers or data.unity3d inside the apk
+nao_achou	cpp2il	Failed to locate any executable in the provided game directory. Make sure the path is correct
+nao_achou	cpp2il	Invalid game-path or exe-name specified. Failed to find one of the following:
+nao_achou	cpp2il	Failed to determine unity version. If you're not running on windows, I need a globalgamemanagers file or a data.unity3d file, or you need to use the force options.
+nao_achou	il2cppdumper	Searching...\nERROR: Can't use auto mode to process file, try manual mode.
+nao_achou	il2cppdumper	ERROR: No symbol is detected\nInput CodeRegistration:
+nao_achou	cpp2il	Failed to find pCodegenModules, could not find code registration in the binary
+nao_achou	gdre	Could not find project config!\nERROR: project config not loaded!
+nao_achou	assinar	No apks found.\nno apk files found in given paths
+nao_achou	undertalemodcli	Failed to find data file: data.win does not exist
+nao_achou	undertalemodcli,ctfak,hermes-dec	System.IO.FileNotFoundException: Could not find file '/workspace/saida/game.droid'.
+nao_achou	assetripper,ilspy,cpp2il	System.IO.DirectoryNotFoundException: Could not find a part of the path '/workspace/jogo/Managed'.
+nao_achou	extrair,rpa,hermes-dec,unrpyc	FileNotFoundError: [Errno 2] No such file or directory: 'game/script.rpyc'
+nao_achou	apktool,jadx,ffdec	java.io.FileNotFoundException: /workspace/saida/base.apk (No such file or directory)
+nao_achou	apktool	Input file (jogo.apk) was not found or was not readable.
+nao_achou	apktool-b	brut.directory.PathNotExist: apktool.yml
+nao_achou	compilar	main.c:3:10: fatal error: 'SDL.h' file not found
+nao_achou	compilar	src/app.cpp:1:10: fatal error: boost/asio.hpp: No such file or directory
+nao_achou	compilar	ld.lld: error: undefined symbol: glfwInit\n>>> referenced by main.c:12
+nao_achou	compilar	error: unable to find dynamic system library 'SDL2' using strategy 'paths_first'
+nao_achou	compilar	undefined reference to `curl_easy_init'\ncollect2: error: ld returned 1 exit status
+nao_achou	compilar	wasm-ld: error: main.o: undefined symbol: pthread_create
+nao_achou	javac	App.java:3: error: package org.json does not exist\nimport org.json.JSONObject;
+nao_achou	javac	App.java:21: error: cannot find symbol\n  symbol:   class Gson\n  location: class App
+nao_achou	npm-build	Module not found: Error: Can't resolve './componentes/Botao' in '/src'
+nao_achou	npm-build	[vite]: Rollup failed to resolve import "axios" from "src/main.ts".
+nao_achou	npm,npm-build	npm error Missing script: "build"
+nao_achou	npm	npm error enoent Could not read package.json: Error: ENOENT: no such file or directory, open 'package.json'
+nao_achou	gradle	Could not find com.exemplo:biblioteca:1.2.3.\nSearched in the following locations:
+nao_achou	gradle	Plugin [id: 'com.android.application', version: '8.1.0'] was not found in any of the following sources
+nao_achou	ghidra	REPORT: Import failed for file: No such file or directory
+nao_achou	ghidra	REPORT: Could not find -scriptPath entry, skipping
+nao_achou	r2	ERROR: [r2] Cannot open 'libgame.so'
+nao_achou	ffmpeg	saida/video.avi: No such file or directory
+nao_achou	ctfak,ctfak1	ERROR: File not found
+nao_achou	unrpyc	No script files to decompile. Input path/file not found
+nao_achou	ilspy	Could not resolve assembly 'UnityEngine.CoreModule, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'
+nao_achou	*	nada saiu: 0 files extracted, output folder is empty
+protegido	il2cppdumper	ERROR: This file may be protected.
+protegido	il2cppdumper,ghidra	ERROR: This Mach-O executable is encrypted and cannot be processed.
+protegido	il2cppdumper	WARNING: find .init_proc\nERROR: This file may be protected.
+protegido	il2cppdumper	Detected this may be a dump file.\nInput il2cpp dump address or input 0 to force continue:
+protegido	ilspy	ICSharpCode.Decompiler.DecompilerException: Error decompiling @06000123 a.b::c\n ---> System.BadImageFormatException: Invalid method body, obfuscated
+protegido	ilspy	System.BadImageFormatException: Read out of bounds. Possible protection by ConfuserEx
+protegido	ilspy	PEFileNotSupportedException: PE file does not contain any managed metadata. (packed)
+protegido	ilspy	Method body was removed by an obfuscator: anti-tamper detected
+protegido	jadx	WARN - Found packer: com.secneo.apkwrapper; code is encrypted in assets
+protegido	jadx	ERROR - All classes are encrypted: detected Jiagu (com.qihoo.util.StubApp)
+protegido	jadx	WARN - Protected by DexGuard, strings are encrypted
+protegido	undertalemodcli	This game uses YYC (YoYo Compiler), which means the code is embedded into the game's executable. Code dumping is not available.
+protegido	undertalemodcli	Cannot dump code of a YYC game, code is null
+protegido	pycdc,pyinstaller	Module is protected by PyArmor: from pyarmor_runtime import __pyarmor__
+protegido	pyinstaller	Encrypted PYZ entry: crypto key needed (pyimod00_crypto_key)
+protegido	apktool	brut.androlib.exceptions.AndrolibException: dex is packed: Bangcle SecShell detected
+protegido	hermes-dec	Bundle is encrypted: first bytes are random, app decrypts it at runtime
+protegido	ghidra,r2	Warning: the file is packed with UPX and sections are compressed
+protegido	assetripper	The bundle is encrypted (UnityCN): cannot read blocks
+protegido	assetripper	System.IO.InvalidDataException: Unknown compression 7 in encrypted bundle, this file might be protected
+rede	gradle	Exception in thread "main" java.net.UnknownHostException: services.gradle.org
+rede	gradle	Could not GET 'https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/8.5.0/gradle-8.5.0.pom'.\n> dl.google.com: Temporary failure in name resolution
+rede	gradle	Could not resolve all files for configuration ':classpath'.\n> Connect to repo.maven.apache.org:443 failed: Connection timed out
+rede	blutter,npm	fatal: unable to access 'https://github.com/dart-lang/sdk/': Could not resolve host: github.com
+rede	blutter	fatal: the remote end hung up unexpectedly\nfatal: early EOF
+rede	blutter	error: RPC failed; curl 56 GnuTLS recv error (-54): Error in the pull function.
+rede	*	curl: (6) Could not resolve host: storage.googleapis.com
+rede	*	curl: (7) Failed to connect to github.com port 443 after 2 ms: Connection refused
+rede	*	curl: (28) Operation timed out after 30001 milliseconds with 0 bytes received
+rede	*	curl: (22) The requested URL returned error: 404
+rede	*	curl: (22) The requested URL returned error: 403
+rede	*	curl: (35) error:0A000126:SSL routines::unexpected eof while reading
+rede	*	wget: unable to resolve host address 'github.com'
+rede	npm	npm error code ENOTFOUND\nnpm error network request to https://registry.npmjs.org/vite failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org
+rede	npm	npm error code ECONNREFUSED\nnpm error network This is a problem related to network connectivity.
+rede	npm	npm error errno EAI_AGAIN\nnpm error request to https://registry.npmjs.org/react failed, reason: getaddrinfo EAI_AGAIN
+rede	npm	npm error code ETIMEDOUT\nnpm error network If you are behind a proxy, please make sure that the 'proxy' config is set properly.
+rede	blutter,apk	urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>
+rede	apk,blutter	urllib.error.HTTPError: HTTP Error 403: Forbidden
+rede	apk,blutter	urllib.error.HTTPError: HTTP Error 404: Not Found
+rede	apk,blutter	urllib.error.HTTPError: HTTP Error 503: Service Unavailable
+rede	blutter	requests.exceptions.ConnectionError: HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded with url
+rede	apk,blutter	ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed
+rede	gradle	javax.net.ssl.SSLHandshakeException: PKIX path building failed: unable to find valid certification path to requested target
+rede	ilspy,assetripper	System.Net.Http.HttpRequestException: Name or service not known (api.nuget.org:443)
+rede	ilspy	error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json.
+rede	*	Network is unreachable
+rede	*	ssh: connect to host github.com port 22: Connection timed out
+rede	gdre	ERROR: : no cached releases, failing...\nERROR: Request failed, could not connect to host
+rede	blutter	Downloading Dart SDK source failed: connection reset by peer
+permissao	apktool,apktool-b,jadx	java.io.FileNotFoundException: /sdcard/Download/saida/apktool.yml (Permission denied)
+permissao	jadx,ghidra,apktool	java.nio.file.AccessDeniedException: /workspace/saida/java
+permissao	extrair,rpa,hermes-dec	PermissionError: [Errno 13] Permission denied: '/workspace/saida/codigo'
+permissao	extrair	PermissionError: [Errno 1] Operation not permitted: '/sdcard/jogo/a.txt'
+permissao	npm	npm error code EACCES\nnpm error syscall mkdir\nnpm error errno -13 permission denied, mkdir '/usr/lib/node_modules'
+permissao	ilspy,assetripper,cpp2il,undertalemodcli	System.UnauthorizedAccessException: Access to the path '/workspace/saida/dump.cs' is denied.
+permissao	*	mkdir: cannot create directory '/opt/saida': Permission denied
+permissao	*	cp: cannot create regular file 'classes.dex': Read-only file system
+permissao	*	chmod: changing permissions of 'x': Operation not permitted
+permissao	*	bash: ./gradlew: Permission denied
+permissao	apktool	brut.androlib.exceptions.AndrolibException: Could not create framework directory: /root/.local/share/apktool/framework
+permissao	apktool	W: Could not write to (/root/.local/share/apktool/framework), using /tmp instead...\nPlease be aware this is a volatile directory
+permissao	compilar	error: AccessDenied
+permissao	compilar	ld.lld: error: cannot open output file programa: Permission denied
+permissao	ffmpeg	saida.mp4: Permission denied
+permissao	gradle	java.io.IOException: Unable to delete directory '/workspace/app/build'. Operation not permitted
+permissao	npm	npm error code EPERM\nnpm error EPERM: operation not permitted, symlink
+permissao	ghidra	ERROR Abort due to Headless analyzer error: ghidra.util.NotOwnerException: Project is owned by another user, access denied
+permissao	gdre	ERROR: Failed to create output directory: permission denied
+tempo	*	subprocess.TimeoutExpired: Command '['jadx']' timed out after 1800 seconds
+tempo	ghidra	REPORT: Analysis timed out at 600 seconds. Processing not completed for file: libgame.so
+tempo	*	timeout: sending signal TERM to command 'ilspycmd'
+tempo	*	passou do tempo máximo e foi parado
+tempo	gdre	Task is taking an unusually long time to complete, cancelling in 5 seconds...
+tempo	ilspy,assetripper,ctfak	System.TimeoutException: The operation has timed out.
+tempo	jadx	ERROR - Decompilation timeout, process was interrupted after 10 minutes
+tempo	jadx,ghidra	java.util.concurrent.TimeoutException: null at FutureTask.get, giving up waiting
+tempo	ghidra	Decompile timed out for function FUN_0010a3c4 after 30 seconds
+tempo	*	Terminated: took too long
+ferramenta	*	/lib/ld-linux-x86-64.so.2: No such file or directory
+ferramenta	*	qemu-x86_64: Could not open '/lib64/ld-linux-x86-64.so.2': No such file or directory
+ferramenta	*	bash: /opt/bin/tool: cannot execute binary file: Exec format error
+ferramenta	apktool-b	java.io.IOException: Cannot run program "/tmp/brut_util_Jar_aapt2.tmp": error=8, Exec format error
+ferramenta	apktool-b	brut.common.BrutException: brut.androlib.exceptions.AndrolibException: Could not execute aapt binary: aapt2
+ferramenta	apktool-b	Could not identify aapt binary version: /tmp/brut_util/aapt2
+ferramenta	*	error while loading shared libraries: libicui18n.so.74: cannot open shared object file: No such file or directory
+ferramenta	*	/lib/aarch64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found (required by tool)
+ferramenta	*	/lib/aarch64-linux-gnu/libstdc++.so.6: version `GLIBCXX_3.4.32' not found
+ferramenta	*	bash: ilspycmd: command not found
+ferramenta	*	/opt/bin/motor: 3: exec: java: not found
+ferramenta	*	/usr/bin/env: 'python3': No such file or directory
+ferramenta	apktool,assinar	Error: Unable to access jarfile /opt/tools/apktool.jar
+ferramenta	apktool,ffdec	Error: Could not find or load main class brut.apktool.Main\nCaused by: java.lang.ClassNotFoundException: brut.apktool.Main
+ferramenta	hermes-dec,blutter,unrpyc,extrair	ModuleNotFoundError: No module named 'pyelftools'
+ferramenta	blutter	ImportError: /usr/lib/python3/dist-packages/capstone.so: undefined symbol: cs_open
+ferramenta	il2cppdumper,ilspy,ctfak	You must install .NET to run this application.\nApp: /opt/bench/il2cppdumper\nArchitecture: arm64
+ferramenta	il2cppdumper,ilspy,ctfak	You must install or update .NET to run this application.\nFramework: 'Microsoft.NETCore.App', version '6.0.0' (arm64)\nThe following frameworks were found:
+ferramenta	ilspy,assetripper	Process terminated. Couldn't find a valid ICU package installed on the system.
+ferramenta	ilspy,ctfak	Failed to load libhostfxr.so, error: cannot open shared object file
+ferramenta	*	Illegal instruction (core dumped)
+ferramenta	*	Bad system call
+ferramenta	*	Function not implemented
+ferramenta	gradle	ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.
+ferramenta	gradle	SDK location not found. Define a valid SDK location with an ANDROID_HOME environment variable or by setting the sdk.dir path
+ferramenta	gradle	AAPT2 aapt2-8.5.0-linux Daemon #0: Daemon startup failed\nThis should not happen under normal circumstances, please file an issue
+ferramenta	gradle	Failed to install the following Android SDK packages as some licences have not been accepted.
+ferramenta	assinar	could not find zipalign - either skip it or provide a proper location
+ferramenta	assinar	Could not find location for zipalign. Try to set it in PATH or use the --zipAlignPath argument.
+ferramenta	ctfak1	Cannot open assembly '/opt/bench/ctfak1/CTFAK.exe': No such file or directory.
+ferramenta	ctfak1	System.TypeInitializationException: The type initializer for 'Gdip' threw an exception. ---> System.DllNotFoundException: libgdiplus.so
+ferramenta	assetripper,undertalemodcli	System.DllNotFoundException: Unable to load shared library 'TextureDecoder' or one of its dependencies.
+ferramenta	gdre,ffdec	ERROR: Can't open display: \njava.awt.HeadlessException: No X11 DISPLAY variable was set
+ferramenta	ghidra	Unsupported platform: decompiler executable not found for linux_arm_64 (os/linux_arm_64/decompile)
+ferramenta	npm,npm-build	sh: 1: vite: not found
+ferramenta	npm-build	Error: The package "@esbuild/linux-arm64" could not be found, and is needed by esbuild.
+ferramenta	ffmpeg	Unknown encoder 'libx264'
+ferramenta	ffmpeg	Unrecognized option 'row-mt'.\nError splitting the argument list: Option not found
+ferramenta	compilar	error: unable to find zig installation directory: FileNotFound
+ferramenta	renpy	renpy.sh: 12: /opt/bench/renpy-sdk/lib/py3-linux-aarch64/renpy: not found
+assinatura	assinar	java.io.IOException: Keystore was tampered with, or password was incorrect
+assinatura	assinar	java.security.UnrecoverableKeyException: Password verification failed
+assinatura	assinar	could not sign /workspace/saida/jogo.apk: Failed to load signer "signer #1"
+assinatura	assinar	DOES NOT VERIFY\nERROR: APK Signature Scheme v2 signer #1: APK integrity check failed. CHUNKED_SHA256 digest mismatch.
+assinatura	assinar	DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF
+assinatura	assinar	could not load embedded debug keystore: java.security.KeyStoreException: Unrecognized keystore format
+assinatura	assinar	passed keystore does not exist: /root/minha.jks
+assinatura	assinar	java.security.InvalidKeyException: Supplied key is not a RSAPrivateKey instance
+assinatura	assinar	jarsigner error: java.lang.RuntimeException: keystore load: Invalid keystore format
+assinatura	assinar	jarsigner: Certificate chain not found for: alias. alias must reference a valid KeyStore key entry containing a private key
+assinatura	assinar	java.security.SignatureException: Failed to verify APK Signature Scheme v3 signer
+assinatura	assinar	could not verify jogo-aligned-debugSigned.apk: no certs info found in verify result
+assinatura	assinar	Certificate expired on Mon Jan 01 2024: java.security.cert.CertificateExpiredException
+assinatura	gradle	Execution failed for task ':app:validateSigningRelease'.\n> Keystore file '/app/release.jks' not found for signing config 'release'.
+assinatura	gradle	> SigningConfig "release" is missing required property "storePassword".
+entrada	jadx	ERROR - Load failed! No classes for decompile!
+entrada	jadx	ERROR - Input files not found or unsupported format
+entrada	jadx,apktool	com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile$NotADexFile: Not a valid dex magic value: 00 00 00 00 00 00 00 00
+entrada	jadx	jadx.core.utils.exceptions.JadxRuntimeException: Bad checksum in dex file, file is truncated
+entrada	il2cppdumper	ERROR: Invalid PE file
+entrada	il2cppdumper	ERROR: il2cpp file not supported.
+entrada	il2cppdumper	System.InvalidOperationException: The file is not a valid ELF, PE, Mach-O or NSO executable
+entrada	cpp2il	ERROR: Magic number mismatch. Unsupported machine.
+entrada	undertalemodcli	Error occurred when loading data file: System.IO.IOException: Root chunk is HTML not FORM
+entrada	undertalemodcli	UndertaleModLib.Util.UndertaleSerializationException: Reading out of bounds, FORM length mismatch
+entrada	undertalemodcli	System.IO.EndOfStreamException: Unable to read beyond the end of the stream.
+entrada	ctfak,ctfak1	Invalid executable signature
+entrada	ctfak,ctfak1	Error: Invalid game header, this is not a Clickteam Fusion game
+entrada	gdre,pck	ERROR: Not a Godot pack: magic is not GDPC
+entrada	hermes-dec	AssertionError: magic is not 0x1F1903C103BC1FC6, not a Hermes bytecode file
+entrada	hermes-dec	struct.error: unpack_from requires a buffer of at least 128 bytes
+entrada	ffmpeg	filme.avi: Invalid data found when processing input
+entrada	ffmpeg	[mov,mp4,m4a,3gp,3g2,mj2 @ 0x5581] moov atom not found
+entrada	ffmpeg	Could not find codec parameters for stream 0 (Video: none): unknown codec\nOutput file does not contain any stream
+entrada	ffmpeg	Decoder (codec none) not found for input stream #0:0
+entrada	ffdec	java.io.IOException: Invalid SWF file, wrong signature.
+entrada	ghidra	REPORT: Import failed for file: dados.bin\nNo load spec found for import file
+entrada	r2	Cannot determine the file format, use -b to set bits
+entrada	ilspy	ICSharpCode.Decompiler.Metadata.PEFileNotSupportedException: PE file does not contain any managed metadata.
+entrada	assetripper	No files found: the file is not a Unity asset bundle, header signature is not UnityFS
+entrada	unrpyc	unrpyc: this is not a rpyc file: header RENPY RPC2 missing
+entrada	pycdc	Error loading file modulo.pyc: not a Python bytecode file
+entrada	bundletool	The archive doesn't seem to be an App Bundle, it is missing required file 'BundleConfig.pb'.
+entrada	aapt2	error: could not identify format of APK
+entrada	aapt2,apktool	error: AndroidManifest.xml not found in APK
+entrada	blutter	AssertionError: libapp.so not found kDartIsolateSnapshotData, this is not a release Flutter app
+entrada	compilar	main.c:14:3: error: expected ';' after expression
+entrada	compilar	main.c:9:5: error: use of undeclared identifier 'contador'
+entrada	compilar	main.cpp:21:12: error: no matching function for call to 'soma'
+entrada	compilar	prog.c:2:1: error: unknown type name 'inteiro'
+entrada	compilar	a.cpp:30:1: error: extraneous closing brace ('}')
+entrada	compilar	ld.lld: error: undefined symbol: main\n>>> referenced by crt1.c
+entrada	javac	App.java:15: error: class, interface, enum, or record expected
+entrada	javac	App.java:8: error: ';' expected
+entrada	javac	App.java:4: error: unmappable character (0xE7) for encoding UTF-8
+entrada	javac	App.java:19: error: incompatible types: String cannot be converted to int
+entrada	javac	App.java:30: error: reached end of file while parsing
+entrada	npm-build	src/main.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.
+entrada	npm-build	SyntaxError: Unexpected token '<' (3:10)
+entrada	npm	npm error code EJSONPARSE\nnpm error JSON.parse Failed to parse package.json: Expected ',' or '}' after property value
+entrada	npm	npm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.
+entrada	gradle	A problem occurred evaluating project ':app'.\n> Could not find method implementation() for arguments
+entrada	gradle	Execution failed for task ':app:compileDebugJavaWithJavac'.\n> Compilation failed; see the compiler error output for details.
+entrada	gradle	e: file:///app/src/main/java/Main.kt:12:5 Unresolved reference: botao
+entrada	pyc,extrair,unrpyc	SyntaxError: invalid syntax (jogo.py, line 12)
+entrada	pyinstaller	Missing cookie, unsupported pyinstaller version or not a pyinstaller archive
+entrada	extrair	Unknown archive format: cannot detect type of file
+entrada	extrair	file format not recognized, not a tar archive
+interno	jadx	ERROR - finished with errors, count: 1200\njava.lang.NullPointerException: Cannot invoke "jadx.core.dex.nodes.BlockNode.getSuccessors()" because "block" is null
+interno	jadx	jadx.core.utils.exceptions.JadxRuntimeException: Unreachable block: B:41:0x00f5
+interno	jadx	jadx.core.utils.exceptions.CodegenException: Error generate insn: 0x0012
+interno	apktool,apktool-b	Exception in thread "main" java.lang.NullPointerException\n	at brut.androlib.res.xml.ResXmlPatcher.loadDocument(ResXmlPatcher.java:512)
+interno	assinar,bundletool	java.lang.IllegalStateException: Expected value to be present, this is a bug
+interno	ghidra	ERROR REPORT SCRIPT ERROR: java.lang.NullPointerException (HeadlessAnalyzer)
+interno	ghidra	java.lang.ClassCastException: class A cannot be cast to class B
+interno	ffdec	java.lang.IndexOutOfBoundsException: Index 5 out of bounds for length 5\n	at com.jpexs.decompiler.flash.abc.avm2.AVM2Code.toSource(AVM2Code.java)
+interno	bundletool	java.util.NoSuchElementException: No value present
+interno	il2cppdumper,ctfak,cpp2il	Unhandled exception. System.NullReferenceException: Object reference not set to an instance of an object.
+interno	il2cppdumper,ctfak	System.IndexOutOfRangeException: Index was outside the bounds of the array.
+interno	il2cppdumper,cpp2il	System.ArgumentOutOfRangeException: Index was out of range. Must be non-negative and less than the size of the collection.
+interno	il2cppdumper	ERROR: Some errors in dumping\nERROR: An error occurred while processing.
+interno	ilspy	System.NotImplementedException: The method or operation is not implemented.
+interno	ilspy	ICSharpCode.Decompiler.DecompilerException: Error decompiling type\n ---> System.InvalidCastException: Unable to cast object
+interno	assetripper	System.Collections.Generic.KeyNotFoundException: The given key '123' was not present in the dictionary.
+interno	undertalemodcli	Underanalyzer.Decompiler.DecompilerException: Stack empty, failed to decompile script
+interno	cpp2il	Assertion failed! Child method context has no parent
+interno	hermes-dec,unrpyc,blutter	KeyError: 'SwitchImm'
+interno	hermes-dec,unrpyc,blutter	AttributeError: 'NoneType' object has no attribute 'group'
+interno	hermes-dec,extrair	TypeError: unsupported operand type(s) for +: 'int' and 'str'
+interno	hermes-dec,extrair	IndexError: list index out of range
+interno	hermes-dec,unrpyc	RecursionError: maximum recursion depth exceeded in comparison
+interno	unrpyc	Error while decompiling script.rpyc: Exception: Unknown AST node: <class 'store.X'>
+interno	*	Segmentation fault (core dumped)
+interno	*	/opt/bin/tool: line 2: 4123 Segmentation fault      "$@"
+interno	*	Aborted (core dumped)
+interno	*	double free or corruption (!prev)
+interno	gdre	handle_crash: Program crashed with signal 11\nDumping the backtrace. Please include this when reporting the bug
+interno	pycdc	pycdc: ASTree.cpp:345: Assertion `stack.size() > 0' failed.
+interno	r2	ERROR: core dumped while running aaa analysis
+interno	compilar	PLEASE submit a bug report to https://github.com/llvm/llvm-project/issues/ and include the crash backtrace.
+interno	compilar	thread 1234 panic: reached unreachable code
+interno	javac	An exception has occurred in the compiler (21.0.4). Please file a bug against the Java compiler via the Java bug reporting page
+interno	*	thread 'main' panicked at src/main.rs:41:10: called `Option::unwrap()` on a `None` value
+interno	npm-build	TypeError: Cannot read properties of undefined (reading 'split')\n    at Object.build (node_modules/webpack/lib/index.js:42:11)
+interno	aapt2	aapt2 F 12-22 res.cpp:120] Check failed: result != nullptr
+interno	*	Internal error, please report this to the developers
+# --- erros provocados de propósito ---
+memoria	jadx	Error occurred during initialization of VM\nInitial heap size set to a larger value than the maximum heap size
+memoria	apktool	I: Loading resource table from file: /root/.local/share/apktool/framework/1.apk\nException in thread "main" java.lang.OutOfMemoryError: Java heap space
+memoria	npm-build	[12361:0x39d35000]       41 ms: Scavenge 10.4 (15.4) -> 10.1 (26.9) MB, pooled: 0 MB, 1.42 / 0.00 ms  (average mu = 1.000, current mu = 1.000) allocation failure;\n[12361:0x39d35000]       63 ms: Mark-Compact (reduce) 17.5 (26.9) -> 16.9 (19.9) MB, pooled: 0 MB, 12.10 / 0.00 ms  (+ 1.5 ms in 0 steps since start of marking, biggest step 0.0 ms, walltime since start of marking 22 ms) (average mu = 0.777, current mu =\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n----- Native stack trace -----
+memoria	hermes-dec	    x=bytearray(10**9)\nMemoryError
+memoria	compilar	clang: error while loading shared libraries: libLLVM.so.18.1: failed to map segment from shared object
+disco	apktool	Error occurred while closing file /workspace/saida/mini1/a/smali/com/example/testapp/testapp/R$attr.smali\njava.io.IOException: No space left on device\nError occurred while closing file /workspace/saida/mini1/a/smali/com/example/testapp/testapp/BuildConfig.smali\nException in thread "main" brut.androlib.exceptions.AndrolibException: Could not generate: res/values/dimens.xml\nCaused by: java.io.IOException: No space left on device\n ... 3 more
+disco	extrair	mini2/b/res/mipmap-xxhdpi-v4/ic_launcher.png:  write error (disk full?).  Continue? (y/n/^C)\nwarning:  mini2/b/res/mipmap-xxhdpi-v4/ic_launcher.png is probably truncated
+disco	extrair	    open("mini3/z","wb").write(b"1"*10**7)\nOSError: [Errno 28] No space left on device
+disco	ffmpeg	[out#0/avi @ 0x557330f95300] Error writing trailer: No space left on device\n[out#0/avi @ 0x557330f95300] Error closing file: No space left on device\n[out#0/avi @ 0x557330f95300] video:92KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown\nframe=   50 fps=0.0 q=2.0 Lsize=      40KiB time=00:00:02.00 bitrate= 163.8kbits/s speed=  14x elapsed=0:00:00.14\nConversion failed!
+disco	compilar	/usr/bin/ld: final link failed: No space left on device\ncollect2: error: ld returned 1 exit status
+recurso_cifrao	aapt2	p1/res/values/zz.xml:1: error: resource 'string/$a__0' has invalid entry name '$a__0.\np1/res/values/zz.xml: error: file failed to compile.
+recurso_invalido	apktool-b	W: p2/res/drawable/zz.png: error: failed to read PNG signature: file does not start with PNG signature.\nW: p2/res/drawable/zz.png: error: file failed to compile.\nException in thread "main" brut.androlib.exceptions.AndrolibException: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_86780016828871276782654534513844421613.tmp, compile, --dir, p2/res, --legacy, -o, p2/build/resources.zip]\nCaused by: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_86780016828871276782654534513844421613.tmp, compile, --dir, p2/res, --legacy, -o, p2/build/resources.zip]\n ... 2 more
+recurso_invalido	apktool-b	W: p3/res/layout/zz.xml:1: error: attribute android:naoexiste not found.\nW: error: failed linking file resources.\nException in thread "main" brut.androlib.exceptions.AndrolibException: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_19619023521477424553977086380699363688.tmp, link, -o, /tmp/APKTOOL6138691218244359404.tmp, --manifest, p3/AndroidMan\nCaused by: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_19619023521477424553977086380699363688.tmp, link, -o, /tmp/APKTOOL6138691218244359404.tmp, --manifest, p3/AndroidManifest.xml, --min-sdk-version, 21, --target-sdk-version, 24, \n ... 2 more
+recurso_invalido	apktool-b	W: p4/res/values/zz.xml:0: error: xml parser error: mismatched tag.\nW: p4/res/values/zz.xml: error: file failed to compile.\nException in thread "main" brut.androlib.exceptions.AndrolibException: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_174624202523951671685474887211711036571.tmp, compile, --dir, p4/res, --legacy, -o, p4/build/resources.zip]\nCaused by: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_174624202523951671685474887211711036571.tmp, compile, --dir, p4/res, --legacy, -o, p4/build/resources.zip]\n ... 2 more
+smali	apktool-b	p5/smali/com/example/testapp/testapp/ZZ.smali[5,2] mismatched input 'inventado' expecting END_METHOD_DIRECTIVE\nException in thread "main" brut.androlib.exceptions.AndrolibException: Could not smali file: p5/smali/com/example/testapp/testapp/ZZ.smali
+framework	apktool-b	Exception in thread "main" brut.androlib.exceptions.FrameworkNotFoundException: Could not find framework resources for package ID 77.\nYou must install proper framework files, see project website for more info.
+recurso_corrompido	apktool	I: Loading resource table...\nException in thread "main" brut.androlib.exceptions.AndrolibException: Unexpected chunk: 0x1313 (expected: RES_TABLE_TYPE)
+recurso_corrompido	apktool	Exception in thread "main" brut.androlib.exceptions.RawXmlEncounteredException: Could not decode XML.\nCaused by: org.xmlpull.v1.XmlPullParserException: Could not initialize parser. (position:XML line #-1) caused by: java.io.IOException: Unexpected chunk: 0x1313 (expected: RES_XML_TYPE)\n ... 4 more
+zip_ruim	apktool	Exception in thread "main" com.android.tools.smali.dexlib2.dexbacked.ZipDexContainer$NotAZipFileException
+zip_ruim	extrair	  End-of-central-directory signature not found.  Either this file is not\n  a zipfile, or it constitutes one disk of a multi-part archive.  In the\nunzip:  cannot find zipfile directory in one of cortado.apk or\n        cortado.apk.zip, and cannot find cortado.apk.ZIP, period.
+zip_ruim	extrair	    import zipfile;zipfile.ZipFile("cortado.apk")\n    self._RealGetContents()\nzipfile.BadZipFile: File is not a zip file
+zip_ruim	extrair	ERRORS:\nUnexpected end of archive\nERRORS:\nArchives with Errors: 1\nOpen Errors: 1\nSub items Errors: 1
+zip_ruim	extrair	gzip: c.gz: unexpected end of file
+entrada	jadx	ERROR - Failed to read zip entry: classes.dex\njadx.plugins.input.dex.DexException: Bad dex file checksum: 0x12841561, expected: 0x13131313, file: classes.dex\nINFO  - processing ...\nINFO  - progress: 0 of 12 (0%)\nINFO  - done
+entrada	jadx	INFO  - loading ...\nWARN  - No classes to decompile; decoding resources only\nINFO  - processing ...\nINFO  - progress: 0 of 0 (0%)\nINFO  - done
+entrada	ffmpeg	[in#0/bin @ 0x5561b67270c0] Error during demuxing: Invalid data found when processing input\n[libx264 @ 0x5561b672a8c0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2 AVX FMA3 BMI2 AVX2 AVX512\n[libx264 @ 0x5561b672a8c0] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu: 45% 23% 14%  4%  3%  2%  3%  3%  3%\n[libx264 @ 0x5561b672a8c0] kb/s:869832.25
+entrada	hermes-dec	    )\nValueError: This file does not have the magic header for a Hermes bytecode file.
+ferramenta	hermes-dec	/usr/local/bin/python3: Error while finding module specification for 'hermes_dec.parsers.hbc_file_parser' (ModuleNotFoundError: No module named 'hermes_dec')
+senha	extrair	ERROR: cof.7z\nCannot open encrypted archive. Wrong password?\nERRORS:\nFiles: 0\nSize:       0\nCompressed: 0
+senha	extrair	Archive:  cof.zip\n   skipping: texto.txt               incorrect password
+senha	extrair	                       "required for extraction" % name)\nRuntimeError: File <ZipInfo filename='texto.txt' filemode='-rw-r--r--' file_size=3 compress_size=15> is encrypted, password required for extraction
+versao	pycdc	Bad MAGIC!\nCould not load file m.pyc
+versao	pyc	    import importlib.util as u;s=u.spec_from_file_location("m","m.pyc");s.loader.exec_module(u.module_from_spec(s))\nImportError: bad magic number in 'm': b'x99x99rn'
+versao	javac	A.java:1: error: records are not supported in -source 11\nclass A{ record P(int a){} }\nA.java:1: warning: 'record' may become a restricted type name in a future release and may be unusable for type declarations or as the element type of an array\nclass A{ record P(int a){} }\n1 error\n1 warning
+versao	hermes-dec	    == file_data[-SHA1_NUM_BYTES:]\nAssertionError
+versao	extrair	Error: LinkageError occurred while loading main class V\n java.lang.UnsupportedClassVersionError: V has been compiled by a more recent version of the Java Runtime (class file version 99.0), this version of the Java Runtime only recognizes class file versions up to 65.0
+nao_achou	javac	B.java:1: error: package org.json does not exist\nimport org.json.JSONObject; class B{ JSONObject j; }\nB.java:1: error: cannot find symbol\nimport org.json.JSONObject; class B{ JSONObject j; }\n  location: class B\n2 errors
+nao_achou	compilar	sdl.c:1:10: fatal error: SDL.h: No such file or directory\n    1 | #include <SDL.h>\n      |          ^~~~~~~\ncompilation terminated.
+nao_achou	compilar	sdl.c:1:10: fatal error: 'SDL.h' file not found\n    1 | #include <SDL.h>\n      |          ^~~~~~~\n1 error generated.
+nao_achou	compilar	/usr/bin/ld: cannot find -lnaoexiste: No such file or directory\ncollect2: error: ld returned 1 exit status
+nao_achou	apktool	Input file (sumiu.apk) was not found or was not readable.
+nao_achou	jadx	ERROR - Incorrect arguments: File not found /workspace/saida/sumiu.apk
+nao_achou	ffmpeg	[in#0 @ 0x562100a9c0c0] Error opening input: No such file or directory\nError opening input file sumiu.mp4.\nError opening input files: No such file or directory
+nao_achou	npm-build	Error: Cannot find module 'axios'\nRequire stack:\n}\nNode.js v22.23.5
+ferramenta	npm-build	> vite build\nsh: 1: vite: not found
+nao_achou	compilar	falta.c:(.text+0xe): undefined reference to `soma'\ncollect2: error: ld returned 1 exit status
+entrada	compilar	sint.c:1:21: error: incompatible pointer to integer conversion initializing 'int' with an expression of type 'char[2]' [-Wint-conversion]\n    1 | int main(void){ int a = "x" return 0; }\nsint.c:1:28: error: expected ';' at end of declaration\n    1 | int main(void){ int a = "x" return 0; }\n      |                            ;\n2 errors generated.
+nao_achou	compilar	ld.lld: error: undefined symbol: soma\n>>> referenced by falta.c:1\n>>>               /opt/bench/zig/cache/o/475759261fcd4e9dc7e90b88fc7aef0a/falta.o:(main)
+entrada	javac	C.java:1: error: incompatible types: String cannot be converted to int\nclass C{ int a="x"; }\n1 error
+entrada	javac	D.java:1: error: illegal start of type\nclass D{ void a( { }\nD.java:1: error: reached end of file while parsing\nclass D{ void a( { }\n2 errors
+rede	npm	npm error code ENOTFOUND\nnpm error syscall getaddrinfo\nnpm error errno ENOTFOUND\nnpm error network If you are behind a proxy, please make sure that the\nnpm error network 'proxy' config is set properly.  See: 'npm help config'\nnpm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-23T01_21_17_058Z-debug-0.log
+rede	extrair	curl: (6) Could not resolve host: nao-existe.invalid
+rede	blutter	Cloning into 'a'...\nfatal: unable to access 'https://nao-existe.invalid/a.git/': Could not resolve host: nao-existe.invalid
+rede	blutter	socket.gaierror: [Errno -2] Name or service not known\nDuring handling of the above exception, another exception occurred:\n    import urllib.request;urllib.request.urlopen("https://nao-existe.invalid/")\n    return opener.open(url, data, timeout)\n                        context=self._context)\nurllib.error.URLError: <urlopen error [Errno -2] Name or service not known>
+rede	extrair	--2026-12-23 01:21:17--  https://nao-existe.invalid/a.zip\nResolving nao-existe.invalid (nao-existe.invalid)... failed: Name or service not known.\nwget: unable to resolve host address 'nao-existe.invalid'
+ferramenta	extrair	./prec: error while loading shared libraries: libx1.so: cannot open shared object file: No such file or directory
+ferramenta	extrair	                        start_new_session, process_group)\nOSError: [Errno 8] Exec format error: './lixo'
+ferramenta	extrair	bash: line 1: comando-que-nao-existe: command not found
+permissao	extrair	bash: line 1: ./sem.sh: Permission denied
+permissao	extrair	    open("/etc/x1","w")\nPermissionError: [Errno 13] Permission denied: '/etc/x1'
+permissao	extrair	mkdir: cannot create directory '/opt/novo': Permission denied
+permissao	apktool	Exception in thread "main" brut.androlib.exceptions.AndrolibException: brut.directory.DirectoryException: file must be a directory: /opt/xx\nCaused by: brut.directory.DirectoryException: file must be a directory: /opt/xx\n ... 2 more
+assinatura	assinar	Failed to load signer "signer #1"\njava.io.IOException: keystore password was incorrect\nCaused by: java.security.UnrecoverableKeyException: failed to decrypt safe contents entry: javax.crypto.BadPaddingException: Given final block not properly padded. Such issues can arise if a bad key is used during decryption.\n ... 9 more
+assinatura	assinar	DOES NOT VERIFY\nERROR: APK Signature Scheme v2 signer #1: APK integrity check failed. CHUNKED_SHA256 digest mismatch. Expected: <83503fb575b0248db19d0888a7be73f4cebc7762b326c501e88107506d0bf2a9>, actual: <5d6834a541567d68eeed8721c0fe8e053f0b76a285e66609576d43f0119a584a>
+assinatura	assinar	Failed to load signer "signer #1"\njava.io.FileNotFoundException: sumiu.jks (No such file or directory)
+interno	hermes-dec	    x=None; x.group(1)\nAttributeError: 'NoneType' object has no attribute 'group'
+interno	npm-build	TypeError: Cannot read properties of undefined (reading 'b')\n    at [eval]:1:22\n    at node:internal/main/eval_string:74:3\nNode.js v22.23.5
+limite_metodos	d8	Error: Cannot fit requested classes in a single dex file (# methods: 70015 > 65536). Try supplying a main-dex list\nCompilation failed\nException in thread "main" java.lang.RuntimeException: com.android.tools.r8.CompilationFailedException: Compilation failed to complete, position: null\n ... 1 more\nCaused by: com.android.tools.r8.internal.g: Cannot fit requested classes in a single dex file (# methods: 70015 > 65536)\n ... 6 more
+recurso_invalido	apktool-b	Exception in thread "main" brut.androlib.exceptions.AndrolibException: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_497818083167278392874275351135784089.tmp, compile, --dir, p4/res, --legacy, -o, p4/build/resources.zip]\nCaused by: brut.common.BrutException: Execution failed (exit code = 1): [/tmp/aapt2_497818083167278392874275351135784089.tmp, compile, --dir, p4/res, --legacy, -o, p4/build/resources.zip]\n ... 2 more\nW: p4/res/values/zz.xml:0: error: xml parser error: mismatched tag.\nW: p4/res/values/zz.xml: error: file failed to compile.
+entrada	bundletool	[BT:1.18.3] Error: The archive doesn't seem to be an App Bundle, it is missing required file 'BundleConfig.pb'.\ncom.android.tools.build.bundletool.model.exceptions.InvalidBundleException: The archive doesn't seem to be an App Bundle, it is missing required file 'BundleConfig.pb'.
+memoria	extrair	xz: m.xz: Memory usage limit reached\nxz: 1 MiB of memory is required. The limit is 1 MiB.
+memoria	extrair	    import resource;resource.setrlimit(resource.RLIMIT_AS,(300<<20,)*2);b=[bytes(50<<20) for _ in range(20)]\nMemoryError
+memoria	ilspy	GC heap initialization failed with error 0x8007000E\nFailed to create CoreCLR, HRESULT: 0x8007000E\nHost:\nLearn more:\nDownload .NET:\n  https://aka.ms/dotnet/download
+disco	extrair	cp: error writing 'mini2/make': No space left on device
+disco	extrair	Archives with Errors: 1\nSystem ERROR:\nerrno=28 : No space left on device
+disco	extrair	zstd: error 70 : Write error : cannot write block : No space left on device
+disco	assinar	java.nio.file.FileSystemException: /tmp/a.jar12855125737845359538.jar -> mini5/a.jar: No space left on device
+zip_ruim	extrair	xz: cortado.xz: Unexpected end of input
+zip_ruim	extrair	cortado.zst : Read error (39) : premature end
+zip_ruim	bundletool	[BT:1.18.3] Error: The App Bundle is not a valid zip file.\ncom.android.tools.build.bundletool.model.exceptions.InvalidBundleException: The App Bundle is not a valid zip file.\nCaused by: java.util.zip.ZipException: zip END header not found\n ... 2 more
+zip_ruim	assinar	Exception in thread "main" com.android.apksig.apk.ApkFormatException: Malformed APK: not a ZIP archive\nCaused by: com.android.apksig.zip.ZipFormatException: ZIP End of Central Directory record not found\n ... 3 more
+recurso_invalido	aapt2	error: resource style/NaoTem (aka a.b:style/NaoTem) not found.\nr1/values/v.xml:1: error: style attribute 'attr/corNova (aka a.b:attr/corNova)' not found.\nerror: failed linking references.
+recurso_invalido	aapt2	AndroidManifest.xml:1: error: resource string/sumiu (aka a.b:string/sumiu) not found.\nerror: failed processing manifest.
+recurso_invalido	aapt2	r2/drawable/a.9.png: error: failed to read PNG signature: file does not start with PNG signature.\nr2/drawable/a.9.png: error: file failed to compile.
+recurso_corrompido	aapt2	12-23 01:24:02.518 15369 15369 W ResourceType: Bad string block: last string is not 0-terminated\narsc2.apk: error: corrupt string pool in ResTable: -2147483647.
+rede	compilar	go: downloading github.com/fatih/color v1.16.0\nm.go:2:8: github.com/fatih/color@v1.16.0: Get "https://proxy.invalid/github.com/fatih/color/@v/v1.16.0.zip": dial tcp: lookup proxy.invalid on 203.0.113.53:53: no such host
+rede	extrair	Looking in indexes: https://pypi.invalid/simple\nERROR: Could not find a version that satisfies the requirement requests (from versions: none)\nERROR: No matching distribution found for requests
+rede	npm	npm error code ENOTFOUND\nnpm error syscall getaddrinfo\nnpm error errno ENOTFOUND\nnpm error network If you are behind a proxy, please make sure that the\nnpm error network 'proxy' config is set properly.  See: 'npm help config'\nnpm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-23T01_24_03_821Z-debug-0.log
+rede	blutter	fatal: unable to access 'https://servidor.invalid/a.git/': Could not resolve host: servidor.invalid
+versao	compilar	error: failed to parse manifest at `/workspace/saida/cr2/Cargo.toml`\nCaused by:\n  rust-version 9.99 is incompatible with the version (1.56.0) required by the specified edition (2021)
+versao	compilar	go: go.mod requires go >= 9.99 (running go 1.24.7; GOTOOLCHAIN=local)
+versao	compilar	CMake Error at CMakeLists.txt:1 (cmake_minimum_required):\n  CMake 99.0 or higher is required.  You are running version 3.28.3\n-- Configuring incomplete, errors occurred!
+versao	npm	npm error code EBADENGINE\nnpm error engine Unsupported engine\nnpm error engine Not compatible with your version of node/npm: x@1.0.0\nnpm error notsup Required: {"node":">=99"}\nnpm error notsup Actual:   {"npm":"10.9.9","node":"v22.23.5"}\nnpm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-23T01_24_04_529Z-debug-0.log
+versao	javac	error: release version 99 not supported\nUsage: javac <options> <source files>\nuse --help for a list of possible options
+nao_achou	compilar	CMake Error at CMakeLists.txt:3 (find_package):\n  By not providing "FindSDL9.cmake" in CMAKE_MODULE_PATH this project has\n  Could not find a package configuration file provided by "SDL9" with any of\n  the following names:\n  installed.\n-- Configuring incomplete, errors occurred!
+nao_achou	compilar	error[E0583]: file not found for module `sumiu`\n --> src/main.rs:1:1\nFor more information about this error, try `rustc --explain E0583`.\nerror: could not compile `c` (bin "c") due to 1 previous error
+nao_achou	compilar	m.go:2:8: package z/sumiu is not in std (/usr/local/go1.24.7/src/z/sumiu)
+nao_achou	compilar	make: Entering directory '/workspace/saida/mk'\nmake: *** No rule to make target 'b.c', needed by 'a'.  Stop.\nmake: Leaving directory '/workspace/saida/mk'
+nao_achou	assinar	Unable to open 'sumiu.apk' as zip archive: No such file or directory
+nao_achou	bundletool	[BT:1.18.3] Error: File 'sumiu.aab' was not found.\njava.lang.IllegalArgumentException: File 'sumiu.aab' was not found.
+nao_achou	extrair	tar: sumiu.tar: Cannot open: No such file or directory\ntar: Error is not recoverable: exiting now
+nao_achou	npm-build	Error: Cannot find module '/workspace/saida/sumiu.js'\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n}\nNode.js v22.23.5
+entrada	compilar	error[E0308]: mismatched types\n --> src/main.rs:1:25\nFor more information about this error, try `rustc --explain E0308`.\nerror: could not compile `d` (bin "d") due to 1 previous error
+entrada	npm-build	SyntaxError: Unexpected token ';'\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\nNode.js v22.23.5
+entrada	extrair	    def a(:\nSyntaxError: invalid syntax
+entrada	compilar	CMake Error at CMakeLists.txt:1:\n  Parse error.  Function missing ending ")".  End of file reached.\n-- Configuring incomplete, errors occurred!
+entrada	compilar	./g.go:2:18: declared and not used: a\n./g.go:2:26: cannot use "x" (untyped string constant) as int value in variable declaration
+entrada	extrair	Error:\ntrying version V11 failed: got 39, which is not a boolean\ntrying version V10 failed: got 39, which is not a boolean\ntrying version V1 failed: found magic of 0x4063dc54 instead of 0x5a6f12e1\ntrying version V0 failed: found magic of 0x4063dc54 instead of 0x5a6f12e1\nversion unsupported or is encrypted (possibly missing --aes-key?)
+entrada	extrair	[WARN] prod.keys does not exist.\nError: PFS0 is corrupt!
+entrada	extrair	failed opening acaso.bin
+entrada	extrair	[WARNING] Failed to load "prod.keys" keyfile.Maybe specify it with "-k <path>"?\n[WARNING] Failed to load "title.keys" keyfile.\n[WARNING] Failed to load NCA Header Key.\n[nstool::SettingsInitializer ERROR] Input file type was undetermined.
+entrada	ffdec	SEVERE: Failed to open swf: t.txt\ncom.jpexs.decompiler.flash.SwfOpenException: SWF header is too short.\nExport finished. Total export time: 00:00.176\nOK
+entrada	extrair	tar: Skipping to next header\ntar: Exiting with failure status due to previous errors
+entrada	extrair	xz: t.txt: File format not recognized
+entrada	pycdc	Bad MAGIC!\nCould not load file t.txt
+nao_achou	extrair	tar (child): /usr/share/doc/naotem.tgz: Cannot open: No such file or directory\ntar (child): Error is not recoverable: exiting now\ntar: Child returned status 2\ntar: Error is not recoverable: exiting now
+permissao	extrair	cp: cannot create regular file '/opt/make2': Permission denied
+permissao	ffmpeg	[out#0/avi @ 0x56303ed25300] Error opening output /opt/a.avi: Permission denied\nError opening output file /opt/a.avi.\nError opening output files: Permission denied
+ferramenta	extrair	timeout: failed to run command './semint.sh': No such file or directory
+ferramenta	extrair	Error: Could not find or load main class br.NaoTem\nCaused by: java.lang.ClassNotFoundException: br.NaoTem
+ferramenta	extrair	    import modulo_que_nao_existe\nModuleNotFoundError: No module named 'modulo_que_nao_existe'
+ferramenta	ilspy	Could not execute because the specified command or file was not found.\nPossible reasons for this include:\n  * You intended to execute a .NET program, but dotnet-sumiu.dll does not exist.\n  * You intended to run a global tool, but a dotnet-prefixed executable with this name could not be found on the PATH.
+assinatura	assinar	DOES NOT VERIFY\nERROR: No JAR signatures
+assinatura	assinar	DOES NOT VERIFY\nERROR: APK Signature Scheme v2 signer #1: APK integrity check failed. CHUNKED_SHA256 digest mismatch. Expected: <22d924d16e3518dc1dbf4db9f26ba1279eb52ba75942bb3898f4f1907055db87>, actual: <a2522d457e74e1a274a95585bb8cad03bc1cded68c985fd04cbb74cb80448ef1>
+assinatura	assinar	keytool error: java.io.IOException: keystore password was incorrect
+senha	extrair	ERROR: Wrong password : o.txt\nSub items Errors: 1\nArchives with Errors: 1\nSub items Errors: 1
+senha	extrair	                       "required for extraction" % name)\nRuntimeError: File 'o.txt' is encrypted, password required for extraction
+interno	extrair	thread 'main' (16785) panicked at p.rs:1:54:\nindex out of bounds: the len is 0 but the index is 1\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+interno	ipsw	panic: runtime error: invalid memory address or nil pointer dereference\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x468ff0]\ngoroutine 1 [running]:\n /workspace/saida/nilgo.go:3 +0x10\nexit status 2
+interno	jadx	Exception in thread "main" java.lang.NullPointerException: Cannot invoke "String.length()" because "<local1>" is null
+interno	pycdc	asrt: as.c:2: main: Assertion `c>5' failed.
+interno	unrpyc	    {}["chave"]\nKeyError: 'chave'
