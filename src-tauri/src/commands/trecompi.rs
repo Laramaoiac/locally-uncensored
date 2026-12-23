@@ -21,7 +21,7 @@ use tokio::sync::broadcast;
 
 use crate::bench_local::{BenchLocal, BenchMode, BenchStatus, BenchSummary};
 use crate::colab_power::{ColabConfig, ColabError, ColabPhase, ColabPower, ColabUsage};
-use crate::mesa::{Mesa, MesaReport, MesaStatus};
+use crate::mesa::{Mesa, MesaReport, MesaStatus, MesaWork};
 use crate::pbdump_native::{Pbdump, PbdumpResult};
 use crate::profile_router::{FailReason, KeySource, Mode, ProfileRouter, ProfileStatus, ProfilesFile, RouteError, RoutedReply};
 use crate::proot_bridge::{CloudShell, ProotBridge, RootfsExec, ShellRequest, ShellResult, ToolTarget};
@@ -712,12 +712,25 @@ fn mesa_import_error(e: &str) -> String {
     }
 }
 
-/// Roda o motor no arquivo do trabalho. As etapas chegam por
-/// `trecompi://mesa`; volta com o resultado (automatico, semiautomatico,
-/// manual, falhou ou cancelado).
+/// O que o arquivo do trabalho é e em que dá para converter.
 #[tauri::command]
-pub async fn mesa_run(state: State<'_, Trecompi>, job: String, completo: Option<bool>, reempacotar: Option<bool>) -> Result<String, String> {
-    state.mesa.run(&job, completo.unwrap_or(false), reempacotar.unwrap_or(true)).await
+pub async fn mesa_options(state: State<'_, Trecompi>, job: String) -> Result<Value, String> {
+    state.mesa.options(&job).await
+}
+
+/// Roda o motor no arquivo do trabalho; com `para`, converte só para esse
+/// destino. As etapas chegam por `trecompi://mesa`; volta com o resultado
+/// (automatico, semiautomatico, manual, falhou ou cancelado).
+#[tauri::command]
+pub async fn mesa_run(state: State<'_, Trecompi>, job: String, completo: Option<bool>, reempacotar: Option<bool>, para: Option<String>) -> Result<String, String> {
+    let work = MesaWork::Run { completo: completo.unwrap_or(false), reempacotar: reempacotar.unwrap_or(true), para };
+    state.mesa.run(&job, work).await
+}
+
+/// Monta e assina de novo o APK do trabalho, com o que a pessoa editou.
+#[tauri::command]
+pub async fn mesa_rebuild(state: State<'_, Trecompi>, job: String) -> Result<String, String> {
+    state.mesa.run(&job, MesaWork::Rebuild).await
 }
 
 #[tauri::command]
@@ -761,15 +774,19 @@ pub async fn mesa_export(app: AppHandle, state: State<'_, Trecompi>, job: String
     }
 }
 
-/// Salva um arquivo do resultado (o APK reempacotado, por exemplo) onde a
-/// pessoa escolher. `path` é o caminho no Linux local, dentro do trabalho.
+/// Salva um arquivo pronto (o APK, o .exe, o .zip da página) onde a pessoa
+/// escolher. `path` é o caminho no Linux local, dentro do trabalho.
 #[tauri::command]
 pub async fn mesa_save_file(app: AppHandle, state: State<'_, Trecompi>, job: String, path: String) -> Result<Option<String>, String> {
     let src = state.mesa.output_file(&job, &path)?;
     let file_name = src.file_name().and_then(|n| n.to_str()).unwrap_or("arquivo").to_string();
     #[cfg(mobile)]
     {
-        let mime = if file_name.to_ascii_lowercase().ends_with(".apk") { "application/vnd.android.package-archive" } else { "application/octet-stream" };
+        let mime = match src.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("apk") => "application/vnd.android.package-archive",
+            Some("zip") => "application/zip",
+            _ => "application/octet-stream",
+        };
         let saved = crate::commands::mobile_native::save_with_picker(&app, &file_name, Some(mime), move |dest| {
             std::fs::copy(&src, dest).map_err(|e| format!("não consegui copiar: {e}"))
         })

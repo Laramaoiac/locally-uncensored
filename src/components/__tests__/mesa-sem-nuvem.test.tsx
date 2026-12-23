@@ -5,18 +5,25 @@
  * abre um arquivo no Linux local, roda o motor da bancada (`mesa_run`),
  * mostra cada etapa do evento `trecompi://mesa`, segura o app enquanto roda e
  * entrega o relatório, o APK assinado e o .zip do resultado.
+ *
+ * Trecompi (23.12.2026): "apenas apresentando um arquivo, convertendo em
+ * outro". A tela mostra em que o arquivo pode virar (`mesa_options`), converte
+ * só para o destino escolhido, conta o que o cérebro decidiu, entrega cada
+ * arquivo pronto e monta de novo um APK editado (`mesa_rebuild`).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
   applyMotorEvent,
   duration,
+  newRun,
   resultText,
   runBlocker,
   size,
   terminalDir,
   type MesaEvent,
   type MesaJob,
+  type MesaOptions,
   type MesaReport,
   type MesaRun,
   type MesaStatus,
@@ -92,16 +99,38 @@ const REPORT: MesaReport = {
       { n: 1, id: 'apktool', titulo: 'Recursos e manifesto (apktool)', estado: 'ok', resumo: 'pronto' },
       { n: 2, id: 'il2cpp', titulo: 'Dump do IL2CPP', estado: 'pulada', resumo: 'il2cppdumper não está instalado' },
     ],
+    decisoes: [{ n: 1, texto: 'Pela experiência aqui, começo pelo Il2CppDumper.' }],
+    refazer: { pasta: 'apktool' },
     proximos: [{ texto: 'Instale a bancada completa para o Il2CppDumper', manual: false }],
   },
   files: [{ name: 'reempacotado', dir: true, bytes: 2048 }],
-  products: [{ name: 'jogo-assinado.apk', guestPath: `${JOB.guestOutput}/reempacotado/jogo-assinado.apk`, bytes: 2048 }],
+  products: [
+    {
+      name: 'jogo-assinado.apk',
+      guestPath: `${JOB.guestOutput}/reempacotado/jogo-assinado.apk`,
+      bytes: 2048,
+      label: 'APK para instalar',
+      checks: ['assinatura v2', 'alinhado'],
+    },
+  ],
+}
+
+const OPTIONS: MesaOptions = {
+  tipo: 'apk',
+  nome: 'APK Android',
+  motor_nome: 'Unity (IL2CPP)',
+  destinos: [
+    { id: 'codigo', nome: 'Código-fonte', descricao: 'um .zip com o código legível', estado: 'pronto', motivo: null },
+    { id: 'apk', nome: 'APK para instalar', descricao: 'um arquivo .apk assinado', estado: 'pronto', motivo: null },
+    { id: 'projeto', nome: 'Projeto editável', descricao: 'um .zip que abre no editor do motor', estado: 'falta', motivo: 'falta o AssetRipper' },
+  ],
 }
 
 let status: MesaStatus
 const calls: Array<[string, Record<string, unknown> | undefined]> = []
 let finishRun: ((r: string) => void) | null = null
 let finishImport: ((j: MesaJob | null) => void) | null = null
+let optionsReply: () => Promise<MesaOptions> = () => Promise.resolve(structuredClone(OPTIONS))
 
 function fakeInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   calls.push([cmd, args])
@@ -114,6 +143,9 @@ function fakeInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknow
       return new Promise((resolve) => {
         finishImport = resolve as (j: MesaJob | null) => void
       })
+    case 'mesa_options':
+      return optionsReply()
+    case 'mesa_rebuild':
     case 'mesa_run':
       return new Promise((resolve) => {
         finishRun = resolve as (r: string) => void
@@ -160,6 +192,7 @@ beforeEach(() => {
   native.cancelled = 0
   native.android = true
   finishRun = finishImport = null
+  optionsReply = () => Promise.resolve(structuredClone(OPTIONS))
   ;(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke: fakeInvoke, transformCallback: () => 0 }
 })
 
@@ -191,7 +224,7 @@ describe('a aba Mesa', () => {
     fireEvent.click(screen.getByTestId('m-mesa-reempacotar'))
     fireEvent.click(screen.getByTestId('m-mesa-completo'))
     await act(async () => fireEvent.click(screen.getByTestId('m-mesa-run')))
-    expect(calls.find(([c]) => c === 'mesa_run')?.[1]).toEqual({ job: JOB.id, completo: false, reempacotar: false })
+    expect(calls.find(([c]) => c === 'mesa_run')?.[1]).toEqual({ job: JOB.id, completo: false, reempacotar: false, para: null })
     expect(screen.getByTestId('m-mesa-run').textContent).toBe('Motor rodando…')
     expect(native.watch.at(-1)).toEqual({ on: true, key: 'mesa' })
 
@@ -200,14 +233,18 @@ describe('a aba Mesa', () => {
     emit({ kind: 'motor', job: JOB.id, event: { ev: 'etapa', n: 1, id: 'apktool', titulo: 'Recursos e manifesto (apktool)' } })
     emit({ kind: 'log', job: JOB.id, line: 'I: Decoding AndroidManifest.xml' })
     let progress = screen.getByTestId('m-mesa-progress').textContent ?? ''
-    expect(progress).toContain('APK Android · Unity (IL2CPP)')
+    expect(screen.getByTestId('m-mesa-kind').textContent).toBe('APK Android · Unity (IL2CPP)')
     expect(progress).toContain('rodando Recursos e manifesto (apktool)')
     expect(progress).toContain('I: Decoding AndroidManifest.xml')
     emit({ kind: 'motor', job: JOB.id, event: { ev: 'etapa_fim', n: 1, id: 'apktool', estado: 'ok', resumo: 'pronto', segundos: 3, saida: null } })
+    emit({ kind: 'motor', job: JOB.id, event: { ev: 'cerebro', n: 1, texto: 'O log diz: faltou memória (81%). Tento de outro jeito: jadx com menos linhas.' } })
     emit({ kind: 'motor', job: JOB.id, event: { ev: 'etapa', n: 2, id: 'jadx', titulo: 'Código Java (jadx)' } })
     progress = screen.getByTestId('m-mesa-progress').textContent ?? ''
     expect(progress).toContain('ok Recursos e manifesto (apktool) (3 s)')
     expect(progress).toContain('rodando Código Java (jadx)')
+    // A decisão aparece entre a etapa que falhou e a que veio depois dela.
+    expect(progress.indexOf('faltou memória')).toBeGreaterThan(progress.indexOf('Recursos e manifesto'))
+    expect(progress.indexOf('faltou memória')).toBeLessThan(progress.indexOf('Código Java'))
 
     await act(async () => fireEvent.click(screen.getByTestId('m-mesa-cancel')))
     expect(calls.some(([c]) => c === 'mesa_cancel')).toBe(true)
@@ -221,6 +258,9 @@ describe('a aba Mesa', () => {
     expect(report).toContain('Semiautomático')
     expect(report).toContain('1 min 23 s')
     expect(report).toContain('pulada Dump do IL2CPP')
+    expect(report).toContain('Pela experiência aqui, começo pelo Il2CppDumper.')
+    expect(report).toContain('APK para instalar · 2,0 KB')
+    expect(report).toContain('Conferido: assinatura v2, alinhado')
     expect(report).toContain('Instale a bancada completa para o Il2CppDumper')
     expect(screen.getByTestId('m-mesa-run').textContent).toBe('Rodar de novo')
 
@@ -232,6 +272,61 @@ describe('a aba Mesa', () => {
 
     fireEvent.click(screen.getByTestId('m-mesa-text-toggle'))
     expect(screen.getByText(/Resultado: semiautomático/)).toBeTruthy()
+  })
+
+  it('mostra em que o arquivo pode virar e converte só para o destino escolhido', async () => {
+    status = { ...BASE, jobs: [JOB] }
+    await mount()
+    expect(calls.filter(([c]) => c === 'mesa_options')).toEqual([['mesa_options', { job: JOB.id }]])
+    expect(screen.getByTestId('m-mesa-kind').textContent).toBe('APK Android · Unity (IL2CPP)')
+    expect((screen.getByTestId('m-mesa-para-tudo') as HTMLInputElement).checked).toBe(true)
+    const missing = screen.getByTestId('m-mesa-para-projeto') as HTMLInputElement
+    expect(missing.disabled).toBe(true)
+    expect(screen.getByTestId('m-mesa-options').textContent).toContain('falta o AssetRipper')
+
+    fireEvent.click(screen.getByTestId('m-mesa-para-codigo'))
+    expect(screen.getByTestId('m-mesa-run').textContent).toBe('Converter: Código-fonte')
+    expect(screen.queryByTestId('m-mesa-reempacotar')).toBeNull()
+    await act(async () => fireEvent.click(screen.getByTestId('m-mesa-run')))
+    expect(calls.find(([c]) => c === 'mesa_run')?.[1]).toMatchObject({ job: JOB.id, para: 'codigo' })
+    await act(async () => finishRun?.('automatico'))
+    await flush()
+    // A lista não é pedida de novo a cada execução.
+    expect(calls.filter(([c]) => c === 'mesa_options')).toHaveLength(1)
+  })
+
+  it('só oferece reempacotar quando o arquivo é um APK', async () => {
+    optionsReply = () => Promise.resolve({ ...OPTIONS, tipo: 'ipa', nome: 'App de iPhone (IPA)' })
+    status = { ...BASE, jobs: [JOB] }
+    await mount()
+    expect(screen.getByTestId('m-mesa-completo')).toBeTruthy()
+    expect(screen.queryByTestId('m-mesa-reempacotar')).toBeNull()
+  })
+
+  it('sem a lista de destinos ainda dá para rodar tudo', async () => {
+    optionsReply = () => Promise.reject(new Error('o motor não reconheceu o arquivo'))
+    status = { ...BASE, jobs: [JOB] }
+    await mount()
+    expect(screen.queryByTestId('m-mesa-options')).toBeNull()
+    expect(screen.getByTestId('m-mesa-job').textContent).toContain('o motor não reconheceu o arquivo')
+    expect((screen.getByTestId('m-mesa-run') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('monta de novo o APK editado sem apagar o que a pessoa mudou', async () => {
+    status = { ...BASE, jobs: [{ ...JOB, result: 'automatico' }] }
+    await mount()
+    fireEvent.click(screen.getByTestId('m-mesa-edit'))
+    await flush()
+    expect(screen.getByTestId('terminal').dataset.cwd).toBe(`${JOB.guestOutput}/apktool`)
+    fireEvent.click(screen.getByTestId('terminal'))
+
+    await act(async () => fireEvent.click(screen.getByTestId('m-mesa-rebuild')))
+    expect(calls.find(([c]) => c === 'mesa_rebuild')?.[1]).toEqual({ job: JOB.id })
+    expect(calls.some(([c]) => c === 'mesa_run')).toBe(false)
+    expect(screen.getByTestId('m-mesa-run').textContent).toBe('Motor rodando…')
+    await act(async () => finishRun?.('automatico'))
+    await flush()
+    expect(screen.getByTestId('m-mesa-products')).toBeTruthy()
   })
 
   it('abre o terminal na pasta do resultado e apaga só com a confirmação', async () => {
@@ -281,7 +376,7 @@ describe('a aba Mesa', () => {
 
 describe('o que a tela calcula', () => {
   it('aplica os eventos do motor na ordem das etapas', () => {
-    let run: MesaRun = { job: 'j', kind: null, steps: [], line: 'velha' }
+    let run: MesaRun = { ...newRun('j'), line: 'velha' }
     run = applyMotorEvent(run, { ev: 'etapa', n: 2, id: 'b', titulo: 'B' })
     run = applyMotorEvent(run, { ev: 'etapa', n: 1, id: 'a', titulo: 'A' })
     expect(run.steps.map((s) => s.n)).toEqual([1, 2])
@@ -291,7 +386,9 @@ describe('o que a tela calcula', () => {
     expect(run.steps[0]).toMatchObject({ titulo: 'A', estado: 'aviso', resumo: 'renomeei 40 recursos' })
     run = applyMotorEvent(run, { ev: 'etapa_fim', n: 3, id: 'c', estado: 'ok', resumo: 'pronto', segundos: 1, saida: null })
     expect(run.steps.map((s) => s.id)).toEqual(['a', 'b', 'c'])
-    expect(applyMotorEvent(run, { ev: 'inicio', revisao: 2, arquivo: 'x', saida: 'y', completo: false }).steps).toEqual([])
+    run = applyMotorEvent(run, { ev: 'cerebro', n: 2, texto: 'Tento de outro jeito.' })
+    expect(run.decisions).toEqual([{ n: 2, texto: 'Tento de outro jeito.' }])
+    expect(applyMotorEvent(run, { ev: 'inicio', revisao: 2, arquivo: 'x', saida: 'y', completo: false })).toMatchObject({ steps: [], decisions: [] })
   })
 
   it('textos de tempo, tamanho e resultado', () => {

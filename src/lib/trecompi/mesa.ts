@@ -41,12 +41,19 @@ export interface MesaStep {
   saida?: string | null
 }
 
+/** O que o cérebro decidiu, e depois de qual etapa. */
+export interface MesaDecision {
+  n: number
+  texto: string
+}
+
 /** Uma linha `MOTOR {json}` do motor. */
 export type MotorEvent =
-  | { ev: 'inicio'; revisao: number; arquivo: string; saida: string; completo: boolean }
+  | { ev: 'inicio'; revisao: number; arquivo: string; saida: string; completo: boolean; destino?: string | null }
   | { ev: 'tipo'; tipo: string; nome: string; motor_jogo: string | null; motor_nome: string | null; evidencias: string[] }
   | { ev: 'etapa'; n: number; id: string; titulo: string }
   | { ev: 'etapa_fim'; n: number; id: string; estado: StepState; resumo: string; segundos: number; saida: string | null }
+  | ({ ev: 'cerebro' } & MesaDecision)
   | { ev: 'fim'; resultado: MesaResult; relatorio: string; segundos: number }
 
 export type MesaEvent =
@@ -61,10 +68,30 @@ export interface MesaEntry {
   bytes: number
 }
 
+/** Um arquivo pronto, já conferido pelo motor. */
 export interface MesaProduct {
   name: string
   guestPath: string
   bytes: number
+  label: string | null
+  checks: string[]
+}
+
+/** Uma conversão que serve para o arquivo (`motor destinos --json`). */
+export interface MesaOption {
+  id: string
+  nome: string
+  descricao: string
+  /** `baixa`: dá certo, mas busca algo na internet na primeira vez. */
+  estado: 'pronto' | 'baixa' | 'falta'
+  motivo: string | null
+}
+
+export interface MesaOptions {
+  tipo: string
+  nome: string
+  motor_nome: string | null
+  destinos: MesaOption[]
 }
 
 export interface MesaReportData {
@@ -73,7 +100,10 @@ export interface MesaReportData {
   motor_nome?: string | null
   evidencias?: string[]
   etapas?: MesaStep[]
+  decisoes?: MesaDecision[]
   proximos?: { texto: string; manual: boolean }[]
+  /** O APK está aberto nesta pasta de `saida/` e dá para montar de novo. */
+  refazer?: { pasta: string } | null
   resultado?: MesaResult
   segundos?: number
   completo?: boolean
@@ -91,7 +121,12 @@ export interface MesaRun {
   job: string
   kind: string | null
   steps: MesaStep[]
+  decisions: MesaDecision[]
   line: string
+}
+
+export function newRun(job: string): MesaRun {
+  return { job, kind: null, steps: [], decisions: [], line: '' }
 }
 
 export const RESULT_TEXT: Record<MesaResult, string> = {
@@ -120,7 +155,7 @@ export function resultText(result: string | null | undefined): string {
 export function applyMotorEvent(run: MesaRun, event: MotorEvent): MesaRun {
   switch (event.ev) {
     case 'inicio':
-      return { ...run, steps: [], kind: null }
+      return { ...run, steps: [], decisions: [], kind: null }
     case 'tipo':
       return { ...run, kind: event.motor_nome ? `${event.nome} · ${event.motor_nome}` : event.nome }
     case 'etapa': {
@@ -134,7 +169,9 @@ export function applyMotorEvent(run: MesaRun, event: MotorEvent): MesaRun {
       const steps = known ? run.steps.map((s) => (s.n === event.n ? { ...done, titulo: s.titulo } : s)) : [...run.steps, done]
       return { ...run, steps: steps.sort((a, b) => a.n - b.n) }
     }
-    case 'fim':
+    case 'cerebro':
+      return { ...run, decisions: [...run.decisions, { n: event.n, texto: event.texto }] }
+    default:
       return run
   }
 }
@@ -174,6 +211,12 @@ export function runBlocker(status: MesaStatus | null, job: MesaJob): string | nu
   if (!job.guestInput) return 'O arquivo não terminou de copiar: abra de novo'
   if (status.running && status.running !== job.id) return 'O motor está rodando outro arquivo'
   return null
+}
+
+/** O texto do botão principal. */
+export function runLabel(job: MesaJob, option: MesaOption | null): string {
+  if (option) return `Converter: ${option.nome}`
+  return job.result ? 'Rodar de novo' : 'Rodar o motor'
 }
 
 /** A pasta onde o terminal abre: o resultado, se já existe, senão o trabalho. */

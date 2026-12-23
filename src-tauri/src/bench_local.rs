@@ -242,9 +242,9 @@ impl BenchLocal {
     }
 }
 
-pub(crate) fn write_exec(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_exec(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
+    std::fs::write(&tmp, content)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -345,9 +345,12 @@ impl Run {
 // O que falta
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Repositórios da bancada: (públicos, privados), na ordem do repos.sh.
+/// Repositórios da bancada: (públicos, privados), na ordem do repos.sh. Os de
+/// MESA_SO_PRONTOS ficam de fora: vêm compilados nos complementos.
 pub fn repo_lists() -> (Vec<String>, Vec<String>) {
-    let public = bash_array(REPOS_SH, "FULL_REPOS");
+    let ready = bash_array(REPOS_SH, "MESA_SO_PRONTOS");
+    let mut public = bash_array(REPOS_SH, "FULL_REPOS");
+    public.extend(bash_array(REPOS_SH, "MESA_REPOS").into_iter().filter(|r| !ready.contains(r)));
     let mut private = bash_array(REPOS_SH, "FULL_PRIVATE");
     private.extend(bash_array(REPOS_SH, "EXTRA_PRIVATE"));
     (public, private)
@@ -381,10 +384,21 @@ fn bash_array(src: &str, name: &str) -> Vec<String> {
     out
 }
 
+/// Os privados cujos nomes só aparecem numa lista de um repositório também
+/// privado (o repos.sh é público). Vazia enquanto ele não foi baixado.
+fn listed_private(workbench: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(workbench.join("bancada-workbench-apk/repositorios-privados.txt")).unwrap_or_default();
+    let valid = |n: &&str| {
+        n.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    text.lines().map(|l| l.split('#').next().unwrap_or_default().trim()).filter(valid).map(String::from).collect()
+}
+
 /// O que falta no rootfs em `rootfs` (caminho do Android).
 fn scan(rootfs: &Path) -> BenchStatus {
     let workbench = rootfs.join("opt/workbench");
-    let (public, private) = repo_lists();
+    let (public, mut private) = repo_lists();
+    private.extend(listed_private(&workbench));
     let missing = |names: &[String]| -> Vec<String> {
         names.iter().filter(|n| std::fs::symlink_metadata(workbench.join(n)).is_err()).cloned().collect()
     };
@@ -442,10 +456,17 @@ mod tests {
     fn lists_come_from_repos_sh() {
         let (public, private) = repo_lists();
         assert!(public.len() >= 50, "{public:?}");
-        for r in ["Anaconda", "ghidra", "radare2", "locally-uncensored", "claude-skills", "python-for-android"] {
+        for r in ["Anaconda", "ghidra", "radare2", "locally-uncensored", "claude-skills", "python-for-android", "binwalk", "UEViewer"] {
             assert!(public.iter().any(|p| p == r), "falta {r}");
         }
-        assert_eq!(private, ["pbdump.cpp", "zorbie-engine-kt", "android-compose-template", "antigravity-workbench-backup", "bancada-workbench-apk"]);
+        for r in ["scummvm", "ImHex", "FFmpeg"] {
+            assert!(!public.iter().any(|p| p == r), "{r} vem pronto nos complementos");
+        }
+        let mut unique = public.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), public.len(), "repositório repetido");
+        assert_eq!(private, ["zorbie-engine-kt", "android-compose-template", "antigravity-workbench-backup", "bancada-workbench-apk"]);
         assert!(public.iter().all(|r| !private.contains(r)));
     }
 
@@ -473,17 +494,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bench-local-{}", std::process::id()));
         let wb = dir.join("opt/workbench");
         std::fs::create_dir_all(wb.join("ghidra")).unwrap();
-        std::fs::create_dir_all(wb.join("pbdump.cpp")).unwrap();
+        std::fs::create_dir_all(wb.join("zorbie-engine-kt")).unwrap();
         std::fs::write(wb.join("STATUS.txt"), "# x\nok      apt (10s)\nFALHOU  jdk25 (saída 1, 3s): erro\nok      jadx (2s)\ncodigo  FEX: nao\n").unwrap();
         let s = scan(&dir);
         assert!(!s.missing_public.contains(&"ghidra".to_string()));
         assert!(s.missing_public.contains(&"radare2".to_string()));
-        assert!(!s.missing_private.contains(&"pbdump.cpp".to_string()));
-        assert!(s.missing_private.contains(&"zorbie-engine-kt".to_string()));
+        assert!(!s.missing_private.contains(&"zorbie-engine-kt".to_string()));
+        assert!(s.missing_private.contains(&"android-compose-template".to_string()));
         assert_eq!(s.steps_ok, ["apt", "jadx"]);
         assert_eq!(s.steps_failed, ["jdk25"]);
         assert!(s.steps_pending.contains(&"ghidra".to_string()) && !s.steps_pending.contains(&"apt".to_string()));
         assert_eq!(s.repos_total, s.missing_public.len() + s.missing_private.len() + 2);
+
+        std::fs::create_dir_all(wb.join("bancada-workbench-apk")).unwrap();
+        std::fs::write(wb.join("bancada-workbench-apk/repositorios-privados.txt"), "# nomes\num-privado  # nota\n\n../fora\noutro.privado\n").unwrap();
+        let s = scan(&dir);
+        assert!(["um-privado", "outro.privado"].iter().all(|r| s.missing_private.contains(&r.to_string())), "{:?}", s.missing_private);
+        assert!(!s.missing_private.iter().any(|r| r.contains('/')));
+        assert_eq!(s.repos_total, s.missing_public.len() + s.missing_private.len() + 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -495,14 +523,14 @@ mod tests {
             [BenchEvent::Progress { phase: "repos".into(), index: 2, total: 7, name: "radare2".into() }]
         );
         assert!(run.feed("TRECOMPI_LOCAL repo_ok radare2").is_empty());
-        run.feed("TRECOMPI_LOCAL repo_private pbdump.cpp");
+        run.feed("TRECOMPI_LOCAL repo_private zorbie-engine-kt");
         run.feed("TRECOMPI_LOCAL step_fail ghidra");
         assert_eq!(run.feed("[bancada] radare2 (2/7): ok"), [BenchEvent::Log { line: "[bancada] radare2 (2/7): ok".into() }]);
         assert!(run.feed("Cloning into ...").is_empty());
         run.feed("TRECOMPI_LOCAL done");
         let s = run.finish(true, Some(0)).unwrap();
         assert_eq!(s.repos_ok, ["radare2"]);
-        assert_eq!(s.repos_private, ["pbdump.cpp"]);
+        assert_eq!(s.repos_private, ["zorbie-engine-kt"]);
         assert_eq!(s.steps_failed, ["ghidra"]);
 
         let mut run = Run::default();

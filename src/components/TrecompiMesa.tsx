@@ -3,14 +3,14 @@
  * máquina da nuvem e sem IA.
  *
  * "Abrir arquivo" copia o arquivo escolhido para um trabalho novo em
- * /workspace/mesa no Linux local. "Rodar o motor" passa o arquivo pelo motor
- * da bancada (motor.py): identifica o formato e o motor do jogo, extrai,
- * descompila ou faz o dump, reempacota e assina quando é APK, e escreve um
- * relatório dizendo o que saiu sozinho e o que fica com a pessoa. Cada etapa
- * aparece aqui enquanto roda (evento `trecompi://mesa`).
+ * /workspace/mesa no Linux local. O motor da bancada (motor.py) reconhece o
+ * arquivo e diz em que dá para converter (`mesa_options`); a pessoa escolhe um
+ * destino ou deixa "tudo o que der". Cada etapa, e cada decisão do cérebro do
+ * motor, aparece aqui enquanto roda (evento `trecompi://mesa`).
  *
- * O resultado sai como .zip (ou o APK assinado sozinho) para onde a pessoa
- * escolher, e o terminal abre na pasta do trabalho para continuar à mão.
+ * No fim saem os arquivos prontos, já conferidos, para salvar onde a pessoa
+ * escolher; o relatório diz o que ficou por fazer. Um APK aberto pode ser
+ * editado pelo terminal e montado de novo, e o resultado inteiro sai num .zip.
  *
  * Os botões da bancada (completa, o que falta, complementos) são os mesmos da
  * barra do chat; a conferência automática dos complementos fica só lá.
@@ -24,16 +24,21 @@ import {
   duration,
   logLine,
   MESA_EVENT,
+  newRun,
   resultText,
   runBlocker,
+  runLabel,
   size,
   STEP_TEXT,
   terminalDir,
+  type MesaDecision,
   type MesaEvent,
   type MesaJob,
+  type MesaOptions,
   type MesaReport,
   type MesaRun,
   type MesaStatus,
+  type MesaStep,
 } from '../lib/trecompi/mesa'
 import { TrecompiBenchLocal } from './TrecompiBenchLocal'
 import { TrecompiFullBench } from './TrecompiFullBench'
@@ -55,6 +60,32 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   return invoke<T>(cmd, args)
 }
 
+/** As etapas em ordem, com o que o cérebro decidiu depois de cada uma. */
+function Steps({ steps, decisions }: { steps: MesaStep[]; decisions: MesaDecision[] }) {
+  const after = (n: number) =>
+    decisions
+      .filter((d) => d.n === n)
+      .map((d, i) => (
+        <li key={`d${n}-${i}`} className="m-mesa-brain">
+          {d.texto}
+        </li>
+      ))
+  const first = steps[0]?.n ?? 1
+  return (
+    <ol className="m-mesa-steps">
+      {after(first - 1)}
+      {steps.flatMap((s) => [
+        <li key={s.n} value={s.n} className={`m-mesa-step is-${s.estado}`}>
+          <span className="m-mesa-step-state">{STEP_TEXT[s.estado] ?? s.estado}</span> {s.titulo}
+          {s.segundos !== undefined ? <span className="m-mesa-muted"> ({duration(s.segundos)})</span> : null}
+          {s.resumo && s.resumo !== 'pronto' && s.estado !== 'rodando' ? <div className="m-mesa-muted">{s.resumo}</div> : null}
+        </li>,
+        ...after(s.n),
+      ])}
+    </ol>
+  )
+}
+
 export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
   const [status, setStatus] = useState<MesaStatus | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
@@ -62,6 +93,9 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
   const [report, setReport] = useState<MesaReport | null>(null)
   const [completo, setCompleto] = useState(false)
   const [reempacotar, setReempacotar] = useState(true)
+  /** O destino escolhido; vazio é tudo o que der. */
+  const [para, setPara] = useState('')
+  const [options, setOptions] = useState<Record<string, MesaOptions | string>>({})
   const [importing, setImporting] = useState<ModelImportProgress | null>(null)
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -105,7 +139,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
       const u = await listen<MesaEvent>(MESA_EVENT, ({ payload }) => {
         if (payload.kind === 'motor') {
-          setRun((r) => applyMotorEvent(r && r.job === payload.job ? r : { job: payload.job, kind: null, steps: [], line: '' }, payload.event))
+          setRun((r) => applyMotorEvent(r && r.job === payload.job ? r : newRun(payload.job), payload.event))
         } else if (payload.kind === 'log') {
           const line = logLine(payload.line)
           setRun((r) => (r && r.job === payload.job ? { ...r, line } : r))
@@ -132,11 +166,33 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
     }
     setArmedDelete(false)
     setShowText(false)
+    setPara('')
     void loadReport(selected)
   }, [selected, loadReport])
 
   const running = status?.running ?? null
   const active = busy || Boolean(running)
+  const usable = Boolean(status?.ready && !status.blocked)
+  const job = status?.jobs.find((j) => j.id === selected) ?? null
+  const known = job ? options[job.id] : undefined
+
+  // Os complementos trazem ferramentas novas: o que faltava pode não faltar mais.
+  useEffect(() => {
+    if (!usable) setOptions({})
+  }, [usable])
+
+  const asked = job?.guestInput && usable && !active && known === undefined ? job.id : null
+  useEffect(() => {
+    if (!asked) return
+    let alive = true
+    call<MesaOptions>('mesa_options', { job: asked }).then(
+      (o) => alive && setOptions((all) => ({ ...all, [asked]: o })),
+      (e) => alive && setOptions((all) => ({ ...all, [asked]: String(e) })),
+    )
+    return () => {
+      alive = false
+    }
+  }, [asked])
   const watching = useRef(false)
 
   useEffect(() => {
@@ -192,14 +248,16 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
     }
   }
 
-  const start = async (job: MesaJob) => {
+  const start = async (job: MesaJob, rebuild = false) => {
     setBusy(true)
     setFailure('')
-    setRun({ job: job.id, kind: null, steps: [], line: '' })
+    setRun(newRun(job.id))
     setReport(null)
     setStatus((s) => (s ? { ...s, running: job.id } : s))
     try {
-      const result = await call<string>('mesa_run', { job: job.id, completo, reempacotar })
+      const result = rebuild
+        ? await call<string>('mesa_rebuild', { job: job.id })
+        : await call<string>('mesa_run', { job: job.id, completo, reempacotar, para: option?.id ?? null })
       onNotice(`${job.name ?? 'Mesa'}: ${resultText(result)}`)
     } catch (e) {
       const text = `Mesa: ${String(e)}`
@@ -270,11 +328,15 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
     )
   }
 
-  const job = status?.jobs.find((j) => j.id === selected) ?? null
   const jobRunning = Boolean(job && running === job.id)
   const shownRun = run && job && run.job === job.id && (jobRunning || busy) ? run : null
   const blocker = job ? runBlocker(status, job) : null
   const data = report?.data ?? null
+  const choices = typeof known === 'object' ? known : null
+  const option = choices?.destinos.find((d) => d.id === para) ?? null
+  const isApk = !choices || ['apk', 'xapk', 'apks'].includes(choices.tipo)
+  const about = data?.nome ? data : choices
+  const kind = shownRun?.kind ?? (about?.nome ? [about.nome, about.motor_nome].filter(Boolean).join(' · ') : null)
 
   return (
     <div className="m-tcb m-mesa" data-testid="m-mesa">
@@ -337,7 +399,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
               className="m-tcb-bench m-mesa-primary"
               onClick={() => void openFile()}
               disabled={!status?.ready}
-              title="Copia um APK, jogo, executável, pacote ou pasta compactada para a Mesa"
+              title="Copia um APK, jogo, programa, código, página, som, vídeo ou pasta compactada para a Mesa"
               data-testid="m-mesa-open"
             >
               Abrir arquivo
@@ -369,8 +431,8 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
           </ul>
         ) : status ? (
           <p className="m-mesa-note" data-testid="m-mesa-empty">
-            Nenhum arquivo ainda. Abra um APK, XAPK, IPA, jogo (Unity, Godot, GameMaker, Ren&apos;Py, Clickteam, Flash), executável ou
-            pacote: o motor identifica e faz o que der sozinho.
+            Nenhum arquivo ainda. Abra um APK, IPA, jogo (Unity, Unreal, Godot, GameMaker, Ren&apos;Py, LÖVE, RPG Maker, Clickteam,
+            Flash), programa, código-fonte, página, som ou vídeo: o motor reconhece, mostra em que dá para converter e faz sozinho.
           </p>
         ) : null}
       </section>
@@ -378,10 +440,9 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
       {job ? (
         <section className="m-mesa-block" aria-label={job.name ?? 'Trabalho'} data-testid="m-mesa-job">
           <div className="m-mesa-title">{job.name ?? 'Cópia incompleta'}</div>
-          {data?.nome ? (
-            <div className="m-mesa-muted">
-              {data.nome}
-              {data.motor_nome ? ` · ${data.motor_nome}` : ''}
+          {kind ? (
+            <div className="m-mesa-muted" data-testid="m-mesa-kind">
+              {kind}
             </div>
           ) : null}
 
@@ -396,24 +457,58 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
             </div>
           ) : (
             <>
+              {choices && choices.destinos.length > 0 ? (
+                <fieldset className="m-mesa-options" data-testid="m-mesa-options">
+                  <legend>O que fazer com ele</legend>
+                  <label className="m-mesa-check">
+                    <input type="radio" name="m-mesa-para" checked={para === ''} onChange={() => setPara('')} data-testid="m-mesa-para-tudo" />
+                    <span>
+                      Tudo o que der
+                      <span className="m-mesa-muted m-mesa-option-text">abre, descompila e, se for APK, reempacota</span>
+                    </span>
+                  </label>
+                  {choices.destinos.map((d) => (
+                    <label key={d.id} className={`m-mesa-check${d.estado === 'falta' ? ' is-off' : ''}`}>
+                      <input
+                        type="radio"
+                        name="m-mesa-para"
+                        checked={para === d.id}
+                        disabled={d.estado === 'falta'}
+                        onChange={() => setPara(d.id)}
+                        data-testid={`m-mesa-para-${d.id}`}
+                      />
+                      <span>
+                        {d.nome}
+                        <span className="m-mesa-muted m-mesa-option-text">{d.motivo ? `${d.descricao}; ${d.motivo}` : d.descricao}</span>
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+              ) : asked ? (
+                <div className="m-mesa-muted">Vendo em que dá para converter…</div>
+              ) : typeof known === 'string' ? (
+                <div className="m-mesa-muted">{known}</div>
+              ) : null}
               <label className="m-mesa-check">
                 <input type="checkbox" checked={completo} onChange={(e) => setCompleto(e.target.checked)} data-testid="m-mesa-completo" />
                 <span>Completo: inclui Cpp2IL, AssetRipper, blutter e Anaconda (bem mais lento)</span>
               </label>
-              <label className="m-mesa-check">
-                <input type="checkbox" checked={reempacotar} onChange={(e) => setReempacotar(e.target.checked)} data-testid="m-mesa-reempacotar" />
-                <span>Reempacotar e assinar quando for APK</span>
-              </label>
+              {option || !isApk ? null : (
+                <label className="m-mesa-check">
+                  <input type="checkbox" checked={reempacotar} onChange={(e) => setReempacotar(e.target.checked)} data-testid="m-mesa-reempacotar" />
+                  <span>Reempacotar e assinar quando for APK</span>
+                </label>
+              )}
               <div className="m-tcb-row">
                 <button
                   type="button"
                   className="m-tcb-bench m-mesa-primary"
                   onClick={() => void start(job)}
                   disabled={Boolean(blocker)}
-                  title={blocker ?? (job.result ? 'Roda de novo; o resultado anterior é substituído' : 'Identifica, extrai, descompila e reempacota')}
+                  title={blocker ?? (job.result ? 'Roda de novo; o resultado anterior é substituído' : 'O motor faz sozinho e mostra cada etapa')}
                   data-testid="m-mesa-run"
                 >
-                  {job.result ? 'Rodar de novo' : 'Rodar o motor'}
+                  {runLabel(job, option)}
                 </button>
                 <button
                   type="button"
@@ -434,16 +529,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
 
           {shownRun ? (
             <div className="m-mesa-run" aria-live="polite" data-testid="m-mesa-progress">
-              {shownRun.kind ? <div className="m-mesa-muted">{shownRun.kind}</div> : null}
-              <ol className="m-mesa-steps">
-                {shownRun.steps.map((s) => (
-                  <li key={s.n} className={`m-mesa-step is-${s.estado}`}>
-                    <span className="m-mesa-step-state">{STEP_TEXT[s.estado]}</span> {s.titulo}
-                    {s.segundos !== undefined ? <span className="m-mesa-muted"> ({duration(s.segundos)})</span> : null}
-                    {s.resumo && s.estado !== 'rodando' ? <div className="m-mesa-muted">{s.resumo}</div> : null}
-                  </li>
-                ))}
-              </ol>
+              <Steps steps={shownRun.steps} decisions={shownRun.decisions} />
               <div className="m-tcb-line">{shownRun.line || (shownRun.steps.length ? '' : 'Abrindo o Linux local…')}</div>
             </div>
           ) : null}
@@ -457,16 +543,34 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                   {data.completo ? ' · modo completo' : ''}
                 </div>
               ) : null}
-              {data.etapas?.length ? (
-                <ol className="m-mesa-steps">
-                  {data.etapas.map((s) => (
-                    <li key={s.n} className={`m-mesa-step is-${s.estado}`}>
-                      <span className="m-mesa-step-state">{STEP_TEXT[s.estado] ?? s.estado}</span> {s.titulo}
-                      {s.resumo && s.resumo !== 'pronto' ? <div className="m-mesa-muted">{s.resumo}</div> : null}
-                    </li>
-                  ))}
-                </ol>
+              {report?.products.length ? (
+                <>
+                  <ul className="m-mesa-products" data-testid="m-mesa-products">
+                    {report.products.map((p) => (
+                      <li key={p.guestPath} className="m-mesa-product">
+                        <div className="m-mesa-product-text">
+                          <div className="m-mesa-job-name">{p.name}</div>
+                          <div className="m-mesa-muted">{p.label ? `${p.label} · ${size(p.bytes)}` : size(p.bytes)}</div>
+                          {p.checks.length ? <div className="m-mesa-muted">Conferido: {p.checks.join(', ')}</div> : null}
+                        </div>
+                        <button
+                          type="button"
+                          className="m-tcb-bench"
+                          onClick={() => void saveFile(job, p.guestPath, p.name)}
+                          disabled={saving}
+                          aria-label={`Salvar ${p.name}`}
+                          title="Salva onde você escolher"
+                          data-testid="m-mesa-save-apk"
+                        >
+                          Salvar
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="m-mesa-muted">O motor confere o arquivo por dentro. Falta abrir e testar no aparelho.</div>
+                </>
               ) : null}
+              {data.etapas?.length ? <Steps steps={data.etapas} decisions={data.decisoes ?? []} /> : null}
               {data.proximos?.length ? (
                 <>
                   <div className="m-mesa-sub">Próximos passos</div>
@@ -480,20 +584,28 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                   </ul>
                 </>
               ) : null}
+              {data.refazer ? (
+                <>
+                  <div className="m-mesa-sub">Editar e montar de novo</div>
+                  <div className="m-mesa-muted">
+                    O APK está aberto em saida/{data.refazer.pasta}. Mude o que quiser pelo terminal e monte de novo: sai outro APK assinado.
+                  </div>
+                  <div className="m-tcb-row">
+                    <button
+                      type="button"
+                      onClick={() => setTerminal(`${job.guestOutput}/${data.refazer?.pasta ?? ''}`)}
+                      disabled={!status?.ready}
+                      data-testid="m-mesa-edit"
+                    >
+                      Editar no terminal
+                    </button>
+                    <button type="button" className="m-tcb-bench" onClick={() => void start(job, true)} disabled={Boolean(blocker)} data-testid="m-mesa-rebuild">
+                      Montar de novo
+                    </button>
+                  </div>
+                </>
+              ) : null}
               <div className="m-tcb-row">
-                {report?.products.map((p) => (
-                  <button
-                    key={p.guestPath}
-                    type="button"
-                    className="m-tcb-bench"
-                    onClick={() => void saveFile(job, p.guestPath, p.name)}
-                    disabled={saving}
-                    title={`Salva ${p.name} (${size(p.bytes)}) onde você escolher, para instalar`}
-                    data-testid="m-mesa-save-apk"
-                  >
-                    Salvar {p.name}
-                  </button>
-                ))}
                 <button type="button" onClick={() => void exportZip(job)} disabled={saving} data-testid="m-mesa-export">
                   {saving ? 'Salvando…' : 'Exportar resultado (.zip)'}
                 </button>

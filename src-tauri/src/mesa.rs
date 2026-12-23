@@ -6,9 +6,9 @@
 //! logs de cada etapa, o que saiu de cada ferramenta). `/workspace` fica fora
 //! do rootfs, então reextrair o Debian numa atualização não apaga nada.
 //!
-//! O `motor.py` vai dentro do APK. Se o rootfs não tem o motor, ou tem um
-//! mais velho que o do APK, este grava o do APK por cima; um mais novo, vindo
-//! dos complementos, fica.
+//! O motor (`motor.py` e as peças dele) vai dentro do APK. Se o rootfs não tem
+//! o motor, ou tem um mais velho que o do APK, este grava o do APK por cima;
+//! um mais novo, vindo dos complementos, fica.
 //!
 //! O motor imprime cada passo numa linha `MOTOR {json}`; elas viram eventos
 //! `trecompi://mesa` para a página. Para cancelar, o motor recebe SIGTERM: ele
@@ -29,8 +29,40 @@ use crate::colab_power::strip_ansi;
 use crate::proot_bridge::RootfsExec;
 use crate::ram_guard;
 
-pub const MOTOR_PY: &str = include_str!("../trecompi/rootfs/motor.py");
+const MOTOR_PY: &str = include_str!("../trecompi/rootfs/motor.py");
 
+macro_rules! motor_files {
+    ($($name:literal),+ $(,)?) => {
+        &[$(($name, include_bytes!(concat!("../trecompi/rootfs/", $name)) as &[u8])),+]
+    };
+}
+
+/// Tudo o que o motor precisa ao lado dele: as peças em Python, a rede do
+/// cérebro e os modelos de APK. O `motor.py` é o último a ser gravado porque é
+/// dele que sai a revisão: uma cópia que parou no meio é refeita.
+const MOTOR_FILES: &[(&str, &[u8])] = motor_files![
+    "nucleo.py",
+    "identidade.py",
+    "receitas.py",
+    "pacotes.py",
+    "fontes.py",
+    "destinos.py",
+    "modulos.py",
+    "provas.py",
+    "plano.py",
+    "formatos.py",
+    "apk.py",
+    "jogos.py",
+    "cerebro.py",
+    "cerebro.pesos",
+    "compat.h",
+    "console.html",
+    "modelo-web.apk",
+    "injetor.dex",
+    "motor.py",
+];
+
+const GUEST_MOTOR_DIR: &str = "/opt/bench/motor";
 const GUEST_MOTOR: &str = "/opt/bench/motor/motor.py";
 const GUEST_WRAPPER: &str = "/opt/bin/motor";
 pub const GUEST_MESA: &str = "/workspace/mesa";
@@ -38,7 +70,10 @@ const VENV_PYTHON: &str = "/opt/venv/bin/python3";
 const SYSTEM_PYTHON: &str = "/usr/bin/python3";
 
 const MARK: &str = "MOTOR ";
+const NOT_COPIED: &str = "o arquivo deste trabalho não terminou de copiar: abra de novo";
 const DEADLINE: Duration = Duration::from_secs(6 * 60 * 60);
+/// Reconhecer um arquivo lê só o começo dele e a lista do pacote.
+const LOOK_DEADLINE: Duration = Duration::from_secs(3 * 60);
 /// Depois do SIGTERM o motor ainda grava o relatório; passado isso, cai.
 const GRACE: Duration = Duration::from_secs(20);
 
@@ -47,7 +82,7 @@ const GRACE: Duration = Duration::from_secs(20);
 pub enum MesaEvent {
     Log { job: String, line: String },
     /// Uma linha `MOTOR {json}` como veio (`ev`: inicio, tipo, etapa,
-    /// etapa_fim, fim).
+    /// etapa_fim, cerebro, fim).
     Motor { job: String, event: Value },
     Finished { job: String, result: String },
     Failed { job: String, error: String },
@@ -93,8 +128,8 @@ pub struct MesaReport {
     pub text: Option<String>,
     pub data: Option<Value>,
     pub files: Vec<MesaEntry>,
-    /// O que dá para instalar ou salvar direto: os APKs de `reempacotado/`,
-    /// com o caminho no Linux local.
+    /// Os arquivos prontos, já conferidos pelo motor, com o caminho no Linux
+    /// local.
     pub products: Vec<MesaProduct>,
 }
 
@@ -104,6 +139,20 @@ pub struct MesaProduct {
     pub name: String,
     pub guest_path: String,
     pub bytes: u64,
+    /// O que é, em português ("APK para instalar").
+    pub label: Option<String>,
+    /// O que o motor conferiu nele ("assinatura v2", "CRC de 12 arquivos").
+    pub checks: Vec<String>,
+}
+
+/// O que pedir ao motor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MesaWork {
+    /// Passar o arquivo pelo motor. Com `para`, só o que leva a esse destino
+    /// (`motor destinos` diz quais servem).
+    Run { completo: bool, reempacotar: bool, para: Option<String> },
+    /// Remontar e assinar o APK com o que a pessoa mudou em `saida/apktool`.
+    Rebuild,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +170,7 @@ pub struct Mesa {
     current: std::sync::Mutex<Option<String>>,
     pid: AtomicU32,
     cancel: Notify,
+    installing: std::sync::Mutex<()>,
     events: broadcast::Sender<MesaEvent>,
 }
 
@@ -134,6 +184,7 @@ impl Mesa {
             current: std::sync::Mutex::new(None),
             pid: AtomicU32::new(0),
             cancel: Notify::new(),
+            installing: std::sync::Mutex::new(()),
             events,
         }
     }
@@ -243,20 +294,42 @@ impl Mesa {
             })
             .unwrap_or_default();
         files.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.cmp(&b.name)));
-        let mut products: Vec<MesaProduct> = std::fs::read_dir(saida.join("reempacotado"))
-            .map(|d| {
-                d.flatten()
-                    .filter_map(|e| {
-                        let meta = std::fs::symlink_metadata(e.path()).ok()?;
-                        let name = e.file_name().to_str()?.to_string();
-                        let apk = name.to_ascii_lowercase().ends_with(".apk");
-                        (meta.is_file() && apk).then(|| MesaProduct { guest_path: format!("{GUEST_MESA}/{id}/saida/reempacotado/{name}"), name, bytes: meta.len() })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        products.sort_by(|a, b| a.name.cmp(&b.name));
+        let products = match data.as_ref().and_then(|d: &Value| d["pronto"].as_array()) {
+            Some(ready) => ready.iter().filter_map(|p| self.product(id, p)).collect(),
+            None => self.repacked_apks(id, &saida),
+        };
         Ok(MesaReport { text, data, files, products })
+    }
+
+    /// Um item de `pronto` do relatório, se o arquivo ainda está lá.
+    fn product(&self, id: &str, item: &Value) -> Option<MesaProduct> {
+        let guest_path = format!("{GUEST_MESA}/{id}/saida/{}", item["caminho"].as_str()?);
+        let path = self.output_file(id, &guest_path).ok()?;
+        let checks = item["conferido"].as_array().map(|c| c.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        Some(MesaProduct {
+            name: path.file_name()?.to_str()?.to_string(),
+            guest_path,
+            bytes: std::fs::metadata(&path).ok()?.len(),
+            label: item["nome"].as_str().map(str::to_string),
+            checks,
+        })
+    }
+
+    /// Os relatórios do motor até a revisão 2 não têm `pronto`.
+    fn repacked_apks(&self, id: &str, saida: &Path) -> Vec<MesaProduct> {
+        let mut apks: Vec<MesaProduct> = std::fs::read_dir(saida.join("reempacotado"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let meta = std::fs::symlink_metadata(e.path()).ok()?;
+                let name = e.file_name().to_str()?.to_string();
+                let apk = meta.is_file() && name.to_ascii_lowercase().ends_with(".apk");
+                apk.then(|| MesaProduct { guest_path: format!("{GUEST_MESA}/{id}/saida/reempacotado/{name}"), name, bytes: meta.len(), label: None, checks: Vec::new() })
+            })
+            .collect();
+        apks.sort_by(|a, b| a.name.cmp(&b.name));
+        apks
     }
 
     /// O arquivo do Android para um caminho do convidado dentro do trabalho
@@ -295,10 +368,38 @@ impl Mesa {
         }
     }
 
-    /// Roda o motor no arquivo do trabalho. O que havia em `saida/` sai antes.
-    /// Volta com o resultado do relatório (também `cancelado`).
-    pub async fn run(&self, id: &str, completo: bool, reempacotar: bool) -> Result<String, String> {
-        let result = self.run_inner(id, completo, reempacotar).await;
+    /// O que o arquivo do trabalho é e em que dá para converter, como o
+    /// `motor destinos --json` diz. Não muda nada no trabalho.
+    pub async fn options(&self, id: &str) -> Result<Value, String> {
+        self.usable()?;
+        self.job_dir(id)?;
+        let job = self.job(id);
+        let input = job.guest_input.clone().ok_or(NOT_COPIED)?;
+        self.install_motor().map_err(|e| format!("não consegui gravar o motor no Linux local: {e}"))?;
+        let argv = [self.python(), "-I", GUEST_MOTOR, "destinos", input.as_str(), "--json"];
+        let (mut cmd, _) = self.exec.command_limited(&argv, &[], &job.guest_dir);
+        let out = tokio::time::timeout(LOOK_DEADLINE, cmd.output())
+            .await
+            .map_err(|_| "o motor demorou demais para reconhecer o arquivo".to_string())?
+            .map_err(|e| format!("não consegui abrir o Linux local: {e}"))?;
+        parse_options(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
+            let why = String::from_utf8_lossy(&out.stderr);
+            format!("o motor não reconheceu o arquivo: {}", strip_ansi(why.trim().lines().last().unwrap_or("sem resposta")))
+        })
+    }
+
+    fn usable(&self) -> Result<(), String> {
+        if !self.exec.ready() {
+            return Err("o Linux local ainda não está pronto: espere a preparação terminar".into());
+        }
+        self.exec.blocked().map_or(Ok(()), Err)
+    }
+
+    /// Faz o trabalho pedido. Rodar de novo apaga o que havia em `saida/`;
+    /// remontar aproveita. Volta com o resultado do relatório (também
+    /// `cancelado`).
+    pub async fn run(&self, id: &str, work: MesaWork) -> Result<String, String> {
+        let result = self.run_inner(id, work).await;
         let _ = self.events.send(match &result {
             Ok(r) => MesaEvent::Finished { job: id.to_string(), result: r.clone() },
             Err(error) => MesaEvent::Failed { job: id.to_string(), error: error.clone() },
@@ -306,31 +407,24 @@ impl Mesa {
         result
     }
 
-    async fn run_inner(&self, id: &str, completo: bool, reempacotar: bool) -> Result<String, String> {
+    async fn run_inner(&self, id: &str, work: MesaWork) -> Result<String, String> {
         let _guard = self.lock.try_lock().map_err(|_| "o motor já está rodando outro arquivo; espere ou cancele".to_string())?;
-        if !self.exec.ready() {
-            return Err("o Linux local ainda não está pronto: espere a preparação terminar".into());
-        }
-        if let Some(why) = self.exec.blocked() {
-            return Err(why);
-        }
-        let dir = self.job_dir(id)?;
+        self.usable()?;
+        let saida = self.job_dir(id)?.join("saida");
         let job = self.job(id);
-        let input = job.guest_input.clone().ok_or("o arquivo deste trabalho não terminou de copiar: abra de novo")?;
-        let saida = dir.join("saida");
-        if saida.exists() {
+        let args = motor_args(&job, &work)?;
+        if work == MesaWork::Rebuild {
+            let report = std::fs::read_to_string(saida.join("relatorio.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+            if !report.is_some_and(|r| r["refazer"].is_object()) {
+                return Err("este trabalho não abriu um APK para editar: rode o motor nele primeiro".into());
+            }
+        } else if saida.exists() {
             std::fs::remove_dir_all(&saida).map_err(|e| format!("não consegui limpar o resultado anterior: {e}"))?;
         }
         self.install_motor().map_err(|e| format!("não consegui gravar o motor no Linux local: {e}"))?;
 
-        let python = self.python();
-        let mut argv = vec![python, "-I", GUEST_MOTOR, input.as_str(), "--saida", job.guest_output.as_str(), "--eventos"];
-        if completo {
-            argv.push("--completo");
-        }
-        if !reempacotar {
-            argv.push("--sem-reempacotar");
-        }
+        let mut argv = vec![self.python(), "-I", GUEST_MOTOR];
+        argv.extend(args.iter().map(String::as_str));
         let (mut cmd, budget) = self.exec.command_limited(&argv, &[("PYTHONUNBUFFERED", "1")], &job.guest_dir);
         cmd.stdin(Stdio::null());
         let mut child = cmd.spawn().map_err(|e| format!("não consegui abrir o Linux local: {e}"))?;
@@ -417,17 +511,17 @@ impl Mesa {
         signal_term(pid)
     }
 
-    /// Grava o `motor.py` do APK no rootfs se lá não há motor ou o de lá é de
-    /// uma revisão igual ou mais velha e diferente. E o comando `motor` para o
+    /// Grava o motor do APK no rootfs se lá não há motor ou o de lá é de uma
+    /// revisão igual ou mais velha e diferente. E o comando `motor` para o
     /// terminal, se faltar.
     pub fn install_motor(&self) -> std::io::Result<()> {
-        let path = self.exec.host_path(GUEST_MOTOR);
-        let installed = std::fs::read_to_string(&path).ok();
-        if needs_install(installed.as_deref()) {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+        let _one = self.installing.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.exec.host_path(GUEST_MOTOR_DIR);
+        if needs_install(&dir) {
+            std::fs::create_dir_all(&dir)?;
+            for (name, content) in MOTOR_FILES {
+                write_exec(&dir.join(name), content)?;
             }
-            write_exec(&path, MOTOR_PY)?;
         }
         let wrapper = self.exec.host_path(GUEST_WRAPPER);
         if std::fs::symlink_metadata(&wrapper).is_err() {
@@ -543,11 +637,42 @@ pub fn bundled_revision() -> u32 {
 
 /// Um motor mais novo vindo dos complementos fica; os demais dão lugar ao
 /// do APK.
-fn needs_install(installed: Option<&str>) -> bool {
-    match installed {
-        None => true,
-        Some(text) => text != MOTOR_PY && revision(text).unwrap_or(0) <= bundled_revision(),
+fn needs_install(dir: &Path) -> bool {
+    let installed = std::fs::read_to_string(dir.join("motor.py")).ok().and_then(|t| revision(&t)).unwrap_or(0);
+    installed <= bundled_revision() && MOTOR_FILES.iter().any(|(name, content)| std::fs::read(dir.join(name)).map_or(true, |there| there != *content))
+}
+
+/// O que vai na linha de comando do motor depois do `motor.py`.
+fn motor_args(job: &MesaJob, work: &MesaWork) -> Result<Vec<String>, String> {
+    let text = |t: &str| t.to_string();
+    let MesaWork::Run { completo, reempacotar, para } = work else {
+        return Ok(vec![text("recompilar"), job.guest_output.clone(), text("--eventos")]);
+    };
+    let input = job.guest_input.clone().ok_or(NOT_COPIED)?;
+    let mut args = vec![input, text("--saida"), job.guest_output.clone(), text("--eventos")];
+    if *completo {
+        args.push(text("--completo"));
     }
+    if !*reempacotar {
+        args.push(text("--sem-reempacotar"));
+    }
+    if let Some(para) = para {
+        if !valid_target(para) {
+            return Err("destino inválido".into());
+        }
+        args.push(format!("--para={para}"));
+    }
+    Ok(args)
+}
+
+/// `apk`, `windows`... ou `modulo:nome:rota:alvo`.
+fn valid_target(para: &str) -> bool {
+    (1..=160).contains(&para.len()) && para.starts_with(|c: char| c.is_ascii_lowercase()) && para.chars().all(|c| c.is_ascii_alphanumeric() || ":_-.".contains(c))
+}
+
+/// O JSON do `motor destinos`, no meio do que mais tiver saído.
+fn parse_options(stdout: &str) -> Option<Value> {
+    stdout.lines().rev().filter(|l| l.starts_with('{')).find_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["destinos"].is_array())
 }
 
 /// `20261216-143012-a1b2-jogo`: ordena pela data e mostra o nome.
@@ -651,15 +776,74 @@ mod tests {
         assert_eq!(revision("nada"), None);
     }
 
+    fn motor_with_revision(n: u32) -> String {
+        MOTOR_PY.replacen(&format!("MOTOR_REVISAO = {}", bundled_revision()), &format!("MOTOR_REVISAO = {n}"), 1)
+    }
+
+    /// O complemento `motor` instala os mesmos arquivos, um por um.
+    #[test]
+    fn the_apk_and_the_addon_carry_the_same_motor() {
+        let addons = include_str!("../trecompi/rootfs/addons.sh");
+        let step = addons.split("\naddon_motor() {").nth(1).and_then(|s| s.split("\n}").next()).expect("addon_motor");
+        let mut there: Vec<&str> = step
+            .match_indices("$HERE/")
+            .map(|(i, m)| &step[i + m.len()..])
+            .map(|s| s.split(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c))).next().unwrap_or(""))
+            .filter(|n| !n.is_empty())
+            .collect();
+        there.sort_unstable();
+        there.dedup();
+        let mut here: Vec<&str> = MOTOR_FILES.iter().map(|(n, _)| *n).collect();
+        here.sort_unstable();
+        assert_eq!(here, there);
+        assert_eq!(MOTOR_FILES.last().map(|(n, _)| *n), Some("motor.py"));
+    }
+
     #[test]
     fn a_newer_motor_from_the_addons_stays() {
-        assert!(needs_install(None));
-        assert!(!needs_install(Some(MOTOR_PY)));
-        let older = MOTOR_PY.replacen(&format!("MOTOR_REVISAO = {}", bundled_revision()), "MOTOR_REVISAO = 1", 1);
-        assert!(needs_install(Some(&older)));
-        let newer = MOTOR_PY.replacen(&format!("MOTOR_REVISAO = {}", bundled_revision()), &format!("MOTOR_REVISAO = {}", bundled_revision() + 1), 1);
-        assert!(!needs_install(Some(&newer)));
-        assert!(needs_install(Some("lixo")));
+        let (dir, mesa) = scratch("newer");
+        let motor = dir.join("rootfs/opt/bench/motor");
+        assert!(needs_install(&motor));
+        mesa.install_motor().unwrap();
+        assert!(!needs_install(&motor));
+        std::fs::write(motor.join("nucleo.py"), "pela metade").unwrap();
+        assert!(needs_install(&motor));
+        std::fs::write(motor.join("motor.py"), motor_with_revision(bundled_revision() + 1)).unwrap();
+        assert!(!needs_install(&motor));
+        for old in [motor_with_revision(1), "lixo".to_string()] {
+            std::fs::write(motor.join("motor.py"), old).unwrap();
+            assert!(needs_install(&motor));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_command_line_asks_for_the_right_work() {
+        let (dir, mesa) = scratch("args");
+        let (id, entrada) = mesa.new_job("ola.c").unwrap();
+        let run = |para: Option<&str>| MesaWork::Run { completo: false, reempacotar: true, para: para.map(str::to_string) };
+        assert!(motor_args(&mesa.job(&id), &run(None)).unwrap_err().contains("não terminou de copiar"));
+        std::fs::write(entrada.join("ola.c"), b"int main(void){return 0;}").unwrap();
+        let job = mesa.job(&id);
+        let base = [format!("/workspace/mesa/{id}/entrada/ola.c"), "--saida".into(), format!("/workspace/mesa/{id}/saida"), "--eventos".into()];
+        assert_eq!(motor_args(&job, &run(None)).unwrap(), base);
+        assert_eq!(motor_args(&job, &run(Some("windows"))).unwrap().last().map(String::as_str), Some("--para=windows"));
+        assert!(motor_args(&job, &run(Some("modulo:trasar:asar_dir:any"))).is_ok());
+        let all = MesaWork::Run { completo: true, reempacotar: false, para: None };
+        assert_eq!(motor_args(&job, &all).unwrap()[4..], ["--completo".to_string(), "--sem-reempacotar".to_string()]);
+        for bad in ["", "-x", "a b", "a;b", "../x", "A"] {
+            assert!(motor_args(&job, &run(Some(bad))).is_err(), "{bad}");
+        }
+        assert_eq!(motor_args(&job, &MesaWork::Rebuild).unwrap(), ["recompilar".to_string(), format!("/workspace/mesa/{id}/saida"), "--eventos".into()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn options_come_from_the_json_line() {
+        let out = "aviso qualquer\n{\"nome\": \"Código C/C++\", \"destinos\": [{\"id\": \"apk\"}]}\n";
+        assert_eq!(parse_options(out).unwrap()["destinos"][0]["id"], "apk");
+        assert!(parse_options("{\"nome\": \"x\"}\n").is_none());
+        assert!(parse_options("Traceback\n").is_none());
     }
 
     #[test]
@@ -723,8 +907,20 @@ mod tests {
         assert!(report.text.unwrap().contains("automático"));
         assert_eq!(report.files[0].name, "reempacotado");
         assert!(report.files[0].dir && report.files[0].bytes == 2);
-        assert_eq!(report.products.len(), 1);
+        assert_eq!(report.products.len(), 1, "relatório de um motor velho, sem `pronto`");
         assert!(mesa.output_file(&id, &report.products[0].guest_path).is_ok());
+
+        std::fs::create_dir_all(saida.join("pronto")).unwrap();
+        std::fs::write(saida.join("pronto/jogo-codigo.zip"), b"PK").unwrap();
+        let ready = r#"{"resultado": "automatico", "pronto": [
+            {"tipo": "codigo", "nome": "Código-fonte", "caminho": "pronto/jogo-codigo.zip", "conferido": ["CRC de 3 arquivos"]},
+            {"tipo": "apk", "caminho": "pronto/sumiu.apk"},
+            {"tipo": "apk", "caminho": "../entrada/jogo.apk"}]}"#;
+        std::fs::write(saida.join("relatorio.json"), ready).unwrap();
+        let products = mesa.report(&id).unwrap().products;
+        assert_eq!(products.len(), 1, "só o que existe e está em saida/: {products:?}");
+        assert_eq!((products[0].name.as_str(), products[0].label.as_deref()), ("jogo-codigo.zip", Some("Código-fonte")));
+        assert_eq!(products[0].checks, ["CRC de 3 arquivos"]);
 
         let good = format!("/workspace/mesa/{id}/saida/reempacotado/jogo-assinado.apk");
         assert!(mesa.output_file(&id, &good).is_ok());
@@ -756,10 +952,13 @@ mod tests {
         mesa.install_motor().unwrap();
         let motor = dir.join("rootfs/opt/bench/motor/motor.py");
         assert_eq!(std::fs::read_to_string(&motor).unwrap(), MOTOR_PY);
+        for (name, content) in MOTOR_FILES {
+            assert_eq!(&std::fs::read(motor.with_file_name(name)).unwrap(), content, "{name}");
+        }
         let wrapper = std::fs::read_to_string(dir.join("rootfs/opt/bin/motor")).unwrap();
         assert!(wrapper.contains("/usr/bin/python3 -I /opt/bench/motor/motor.py"), "{wrapper}");
 
-        let newer = MOTOR_PY.replacen(&format!("MOTOR_REVISAO = {}", bundled_revision()), "MOTOR_REVISAO = 999", 1);
+        let newer = motor_with_revision(999);
         std::fs::write(&motor, &newer).unwrap();
         std::fs::write(dir.join("rootfs/opt/bin/motor"), "meu").unwrap();
         mesa.install_motor().unwrap();
@@ -767,6 +966,60 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("rootfs/opt/bin/motor")).unwrap(), "meu");
         assert_eq!(mesa.status().motor_installed, Some(999));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// De ponta a ponta, com o motor e o PRoot de verdade (`TRECOMPI_PROOT`).
+    /// `TRECOMPI_RAIZ` tem `rootfs/` e `rootfs.version`, `TRECOMPI_BINDS` é o
+    /// que ela pega emprestado desta máquina (separado por `:`) e
+    /// `TRECOMPI_AMOSTRAS` é a pasta de `trecompi/testes/amostras.py`.
+    #[tokio::test]
+    #[ignore = "roda o motor de verdade: TRECOMPI_PROOT, _RAIZ, _BINDS e _AMOSTRAS"]
+    async fn the_real_motor_converts_rebuilds_and_stops() {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        let (root, samples) = (PathBuf::from(var("TRECOMPI_RAIZ")), PathBuf::from(var("TRECOMPI_AMOSTRAS")));
+        let mesa = std::sync::Arc::new(Mesa::new(RootfsExec {
+            proot: PathBuf::from(var("TRECOMPI_PROOT")),
+            loader: None,
+            rootfs: root.join("rootfs"),
+            workspace: root.join("workspace"),
+            proot_tmp: root.join("tmp"),
+            same_path_binds: var("TRECOMPI_BINDS").split(':').filter(|b| !b.is_empty()).map(PathBuf::from).collect(),
+        }));
+        let add = |name: &str| {
+            let (id, entrada) = mesa.new_job(name).unwrap();
+            std::fs::copy(samples.join(name), entrada.join(name)).unwrap();
+            id
+        };
+        let run = |para: Option<&str>| MesaWork::Run { completo: false, reempacotar: true, para: para.map(str::to_string) };
+
+        let c = add("ola.c");
+        let options = mesa.options(&c).await.unwrap();
+        assert!(options["destinos"].as_array().unwrap().iter().any(|d| d["id"] == "linux" && d["estado"] == "pronto"), "{options}");
+        assert_eq!(mesa.run(&c, run(Some("linux"))).await.as_deref(), Ok("automatico"));
+        let ready = mesa.report(&c).unwrap().products;
+        assert!(ready.len() == 1 && ready[0].name.ends_with("-linux.zip") && !ready[0].checks.is_empty(), "{ready:?}");
+        assert!(mesa.run(&c, MesaWork::Rebuild).await.unwrap_err().contains("não abriu um APK"));
+
+        let a = add("cordova.apk");
+        mesa.run(&a, run(None)).await.unwrap();
+        std::fs::write(mesa.job_dir(&a).unwrap().join("saida/apktool/assets/www/index.html"), "<!doctype html>mudei").unwrap();
+        assert_eq!(mesa.run(&a, MesaWork::Rebuild).await.as_deref(), Ok("automatico"));
+        let apk = mesa.report(&a).unwrap().products.into_iter().find(|p| p.name.ends_with(".apk")).expect("o APK remontado");
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(mesa.output_file(&a, &apk.guest_path).unwrap()).unwrap()).unwrap();
+        let page = std::io::read_to_string(zip.by_name("assets/www/index.html").unwrap()).unwrap();
+        assert_eq!(page, "<!doctype html>mudei");
+
+        let z = add("placar.zip");
+        let mut events = mesa.subscribe();
+        let job = tokio::spawn({
+            let (mesa, z) = (mesa.clone(), z.clone());
+            async move { mesa.run(&z, MesaWork::Run { completo: true, reempacotar: true, para: None }).await }
+        });
+        while !matches!(events.recv().await, Ok(MesaEvent::Motor { event, .. }) if event["ev"] == "etapa" && event["id"].as_str().is_some_and(|i| i.starts_with("compilar"))) {}
+        assert!(mesa.cancel());
+        assert_eq!(job.await.unwrap().as_deref(), Ok("cancelado"));
+        assert!(mesa.status().running.is_none());
+        assert_eq!(mesa.report(&z).unwrap().data.unwrap()["resultado"], "cancelado");
     }
 
     fn scratch(name: &str) -> (PathBuf, Mesa) {
