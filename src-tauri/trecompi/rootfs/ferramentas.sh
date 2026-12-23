@@ -682,9 +682,10 @@ addon_rastreio() {
   mkdir -p "$dest/share/tracy"
   cp -a "$src/public/." "$src/LICENSE" "$dest/share/tracy/"
   rm -rf "$src"
-  bundle_libs "$dest" "$dest"/bin/* "$dest"/heaptrack/lib/heaptrack/libexec/* "$dest"/heaptrack/lib/heaptrack/*.so
+  local -a progs=("$dest"/bin/* "$dest"/heaptrack/bin/* "$dest"/heaptrack/lib/heaptrack/libexec/* "$dest"/heaptrack/lib/heaptrack/*.so)
+  bundle_libs "$dest" "${progs[@]}"
   build_deps_done
-  check_libs "$dest" "$dest"/bin/*
+  check_libs "$dest" "${progs[@]}"
 
   printf '%s\n' '#include <stdlib.h>' 'int main(void) { for (int i = 0; i < 100; i++) malloc(1000); return 0; }' >"$t/t.c"
   gcc -g -O0 -o "$t/t" "$t/t.c"
