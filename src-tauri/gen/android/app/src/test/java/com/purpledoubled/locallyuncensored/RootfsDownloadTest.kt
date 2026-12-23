@@ -71,6 +71,17 @@ class RootfsDownloadTest {
     assertEquals(21L, r.manifest.id)
   }
 
+  /** O created_at é a data do commit, igual em todas as releases da noite, e a lista vem fora de ordem. */
+  @Test
+  fun nightlyReleasesOfOneCommitAreOrderedByPublication() {
+    releases = JSONArray()
+      .put(release("rootfs-addons-arm64-9", "2026-12-18T13:13:10Z", asset(9, "x-addons.manifest.json", 10)))
+      .put(release("rootfs-addons-arm64-13", "2026-12-22T14:35:22Z", asset(13, "x-addons.manifest.json", 10)))
+      .put(release("rootfs-addons-arm64-10", "2026-12-19T12:44:23Z", asset(10, "x-addons.manifest.json", 10)))
+      .put(release("rootfs-addons-arm64-14", null, asset(14, "x-addons.manifest.json", 10)))
+    assertEquals("rootfs-addons-arm64-13", download().find(RootfsDownload.ADDONS_SUFFIX).tag)
+  }
+
   @Test
   fun everyPartArrivesCheckedAndTheTokenNeverLeavesTheApi() {
     publish()
@@ -348,8 +359,10 @@ class RootfsDownloadTest {
     releases = JSONArray().put(release("rootfs-full-arm64-7", "2026-12-14T15:00:00Z", *assets.toTypedArray()))
   }
 
-  private fun release(tag: String, created: String, vararg assets: JSONObject) =
-    JSONObject().put("tag_name", tag).put("created_at", created).put("draft", false).put("assets", JSONArray(assets.toList()))
+  /** Sem data de publicação, é um rascunho. */
+  private fun release(tag: String, published: String?, vararg assets: JSONObject) =
+    JSONObject().put("tag_name", tag).put("created_at", "2026-12-15T17:45:34Z").put("published_at", published ?: JSONObject.NULL)
+      .put("draft", published == null).put("assets", JSONArray(assets.toList()))
 
   private fun asset(id: Long, name: String, size: Long, state: String = "uploaded") =
     JSONObject().put("id", id).put("name", name).put("size", size).put("state", state)

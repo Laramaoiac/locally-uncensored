@@ -59,8 +59,11 @@ class RootfsDownload(
     } catch (e: JSONException) {
       throw RootfsImport.ImportError("o GitHub respondeu algo que não é a lista de releases de $repo")
     }
+    // O created_at é a data do commit da tag, igual em todas as releases da
+    // noite: a mais nova é a publicada por último.
     val releases = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-      .sortedByDescending { it.optString("created_at") }
+      .filter { !it.optBoolean("draft") }
+      .sortedByDescending { it.optString("published_at") }
     for (r in releases) {
       val assets = r.optJSONArray("assets") ?: continue
       val all = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
