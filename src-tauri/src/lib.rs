@@ -34,6 +34,7 @@ mod profile_router;
 mod proot_bridge;
 mod proot_terminal;
 mod ram_guard;
+mod thermal;
 mod commands;
 mod crash_report;
 mod disk;
@@ -1484,6 +1485,7 @@ pub fn run() {
             commands::trecompi::mesa_import,
             commands::trecompi::mesa_options,
             commands::trecompi::mesa_run,
+            commands::trecompi::mesa_continue,
             commands::trecompi::mesa_rebuild,
             commands::trecompi::mesa_cancel,
             commands::trecompi::mesa_report,

@@ -2,11 +2,15 @@
 """motor: a mesa de recompilação do Trecompi trabalhando sozinha, sem nuvem e sem IA de fora.
 
 uso: motor ARQUIVO [--para X] [--saida PASTA] [--completo] [--sem-reempacotar] [--eventos]
+           [--esforco N0|N1|N2|N3] [--sem-rede]
        Descobre o que é o arquivo (ou a pasta) e faz tudo o que der com ele. Com --para, faz só o
-       que leva a X e entrega um arquivo pronto e conferido em pronto/.
+       que leva a X e entrega um arquivo pronto e conferido em pronto/. O esforço (leve, médio, forte,
+       máximo) sai do aparelho se você não disser. Com --sem-rede, nada é baixado.
      motor converter ARQUIVO [--para X] ...   o mesmo; sem --para, escolhe o destino mais provável
      motor destinos ARQUIVO [--json]          em que este arquivo pode virar
+     motor continuar PASTA_DE_SAIDA           segue um trabalho interrompido sem refazer o que já terminou
      motor recompilar PASTA_DE_SAIDA          remonta o APK depois de você mexer em apktool/
+     motor aparelho [--json]                  núcleos, memória e calor medidos agora, e o esforço que dá
      motor identificar ARQUIVO [--json]       só diz o que é
      motor receitas | ferramentas [--json]    o que o motor sabe fazer; o que há na bancada
      motor cerebro [--json | --esquecer]      o que ele já aprendeu neste aparelho
@@ -20,16 +24,20 @@ import json
 import os
 import signal
 import sys
+import threading
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import destinos  # noqa: E402
+import esforco  # noqa: E402
+from diario import Diario, pedido_de  # noqa: E402
 from identidade import MOTORES, identificar  # noqa: E402
-from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro  # noqa: E402
+from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro, marca  # noqa: E402
 from receitas import Motor  # noqa: E402
 
-MOTOR_REVISAO = 3
+MOTOR_REVISAO = 4
+Motor.REVISAO = MOTOR_REVISAO
 SINAIS = (signal.SIGTERM, signal.SIGINT)  # como a Mesa e o terminal mandam parar
 
 RECEITAS = """\
@@ -56,7 +64,7 @@ internet, M = manual: o motor diz o que é e escreve o plano):
   Jogo Unity de PC          S  C# e projeto; o APK sai do editor da Unity
   .exe .NET                 A  projeto C# (ILSpy)
   .exe do PyInstaller, .pyc A  Python legível (pycdc)
-  .rpa, .rpyc, .pck, data.win, .ccn, UnityFS, .hbc, SWF, .WWD, .smk
+  .rpa, .rpyc, .pck, .gpak, data.win, .ccn, UnityFS, .hbc, SWF, .WWD, .smk
                             A  recursos e código de cada um
   .pak do Unreal            A  os arquivos do jogo; modelos e texturas até o Unreal 4.27 (repak, UEViewer)
   Som de jogo               A  FSB, WEM, ADX, HCA, BRSTM e outros em WAV, MP3 ou OGG (vgmstream)
@@ -136,8 +144,8 @@ def olhar(alvo, como_json, com_destinos):
 
 def opcoes(argv):
     """As opções da linha de comando, ou None se estiver errada."""
-    o = {"alvo": None, "saida": None, "para": None, "completo": False, "reempacotar": True, "eventos": False}
-    liga = {"--completo": ("completo", True), "--sem-reempacotar": ("reempacotar", False), "--eventos": ("eventos", True)}
+    o = {"alvo": None, "saida": None, "para": None, "esforco": None, "completo": False, "reempacotar": True, "eventos": False, "rede": True}
+    liga = {"--completo": ("completo", True), "--sem-reempacotar": ("reempacotar", False), "--eventos": ("eventos", True), "--sem-rede": ("rede", False)}
     fila = list(argv)
     while fila:
         a = fila.pop(0)
@@ -145,7 +153,7 @@ def opcoes(argv):
         if a in liga:
             k, v = liga[a]
             o[k] = v
-        elif nome in ("--saida", "--para"):
+        elif nome in ("--saida", "--para", "--esforco"):
             if not igual:
                 if not fila:
                     return None
@@ -155,6 +163,8 @@ def opcoes(argv):
             return None
         else:
             o["alvo"] = a
+    if o["esforco"] and o["esforco"] not in esforco.NIVEIS:
+        return None
     return o if o["alvo"] else None
 
 
@@ -165,6 +175,7 @@ def trabalhar(m, func):
             signal.signal(s, signal.SIG_IGN)
         # O sinal pode ter interrompido um print, e o Python não deixa entrar de novo no mesmo buffer.
         sys.stdout = open(1, "w", encoding="utf-8", errors="replace", closefd=False)
+        m.tela = threading.RLock()
         try:
             m.matar_filho()
             m.dizer("\nCancelado.")
@@ -199,9 +210,47 @@ def rodar(argv, converter=False):
         c = cerebro.Cerebro() if cerebro else None
         lista = destinos.listar(identificar(alvo, c), alvo, c)
         para = next((d["id"] for d in lista if d["estado"] != "falta"), lista[0]["id"] if lista else None)
-    m = Motor(alvo, os.path.abspath(o["saida"] or saida_padrao(alvo)), o["completo"], o["reempacotar"], o["eventos"], para)
+    if not o["rede"]:
+        os.environ["MOTOR_SEM_REDE"] = "1"
+    m = Motor(alvo, os.path.abspath(o["saida"] or saida_padrao(alvo)), o["completo"], o["reempacotar"], o["eventos"], para, esforco=o["esforco"])
     m.pedido = o["para"] is not None
+    m.diario.comecar_trabalho(revisao=MOTOR_REVISAO, alvo=alvo, marca=m.marca, completo=m.completo, reempacotar=m.reemp, destino=para, pedido=m.pedido,
+                              esforco=o["esforco"], rede=o["rede"], pouca_ram=m.pouca_ram)
     return trabalhar(m, m.rodar)
+
+
+def continuar(argv):
+    """Segue um trabalho que parou no meio: a energia acabou, o Android fechou o app, alguém cancelou."""
+    o = opcoes(argv)
+    if not o:
+        return uso()
+    saida = os.path.abspath(o["alvo"])
+    p = pedido_de(saida)
+    porque = ("não há trabalho interrompido nesta pasta" if not p else "o motor foi atualizado: rode de novo desde o começo"
+              if p["revisao"] != MOTOR_REVISAO else "o arquivo original mudou ou sumiu: rode de novo desde o começo" if marca(p["alvo"]) != p["marca"] else None)
+    if porque:
+        print(f"motor: não dá para continuar: {porque}", file=sys.stderr)
+        return 1
+    if not p["rede"]:
+        os.environ["MOTOR_SEM_REDE"] = "1"
+    try:
+        diario = Diario(saida, continuar=True)
+    except OSError as x:
+        print(f"motor: não consegui arrumar a pasta para continuar: {x}", file=sys.stderr)
+        return 1
+    m = Motor(p["alvo"], saida, p["completo"], p["reempacotar"], o["eventos"], p["destino"], esforco=o["esforco"] or p["esforco"], diario=diario)
+    m.pedido, m.pouca_ram = p["pedido"], p["pouca_ram"]
+    return trabalhar(m, m.rodar)
+
+
+def aparelho(como_json):
+    e = esforco.Esforco()
+    e.sentir()
+    d = {**e.json(), "niveis": {k: n._asdict() for k, n in esforco.NIVEIS.items()}}
+    return mostrar(d, como_json, lambda d: "\n".join([
+        f"Aparelho classe {d['classe']}: {d['nucleos_livres']} núcleos para o motor, {d['ram_livre_mb'] / 1024:.1f} GB de RAM livre".replace(".", ","),
+        "Calor: " + ("não dá para saber" if d["calor"] is None else esforco.NOMES_CALOR[d["calor"]]),
+        f"Esforço que dá agora: {d['nivel']} ({d['nome']}), {d['tarefas']} tarefa{'s' if d['tarefas'] > 1 else ''} por vez"]))
 
 
 def recompilar(argv):
@@ -249,8 +298,10 @@ def main(argv):
             print(f"motor: {alvo[0]} não existe", file=sys.stderr)
             return 1
         return olhar(alvo[0], "--json" in resto, c == "destinos")
-    if c == "recompilar":
-        return recompilar(resto)
+    if c in ("recompilar", "continuar"):
+        return (recompilar if c == "recompilar" else continuar)(resto)
+    if c == "aparelho":
+        return aparelho("--json" in resto)
     return rodar(resto, True) if c == "converter" else rodar(resto if c == "rodar" else argv)
 
 

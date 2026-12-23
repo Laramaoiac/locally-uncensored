@@ -17,6 +17,7 @@ import mmap
 import os
 import pickle
 import re
+import shutil
 import struct
 import sys
 import urllib.request
@@ -42,10 +43,21 @@ def u64(b, o):
     return struct.unpack_from("<Q", b, o)[0]
 
 
+def sem_rede():
+    return bool(os.environ.get("MOTOR_SEM_REDE"))
+
+
+def pedir(url, **cabecalhos):
+    """Abre URL. É por aqui que o motor usa a internet; o resto são os comandos marcados com rede."""
+    if sem_rede():
+        raise OSError("este trabalho é sem internet")
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "motor-trecompi", **cabecalhos}), timeout=60)
+
+
 def seguro(base, nome):
     """O caminho de NOME dentro de BASE, ou Erro se ele sairia de lá."""
     partes = [p for p in nome.replace("\\", "/").split("/") if p not in ("", ".")]
-    if not partes or any(p == ".." for p in partes) or ":" in partes[0]:
+    if not partes or any(p == ".." for p in partes) or ":" in partes[0] or "\0" in nome:
         raise Erro(f"caminho recusado: {nome!r}")
     alvo = os.path.join(base, *partes)
     b = os.path.realpath(base)
@@ -223,15 +235,56 @@ def extrair_rpa(arq, pasta):
                         prefixo = prefixo.encode("latin-1")
                     out.write(prefixo)
                     f.seek(off)
-                    resto = tam - len(prefixo)
-                    while resto > 0:
-                        bloco = f.read(min(resto, 1 << 20))
-                        if not bloco:
-                            raise Erro(f"{nome}: .rpa truncado")
-                        out.write(bloco)
-                        resto -= len(bloco)
+                    _copiar(f, out, tam - len(prefixo), nome)
             n += 1
     return n
+
+
+def _copiar(f, out, n, nome):
+    while n > 0:
+        bloco = f.read(min(n, 1 << 20))
+        if not bloco:
+            raise Erro(f"{nome}: arquivo truncado")
+        out.write(bloco)
+        n -= len(bloco)
+
+
+# ─── GPAK (Mewgenics) ───────────────────────────────────────────────────────
+
+GPAK_MAX = 500000
+
+
+def indice_gpak(f):
+    """[(nome, tamanho)]: a quantidade, o nome e o tamanho de cada arquivo; os dados vêm em seguida, na mesma ordem."""
+    def ler(n):
+        b = f.read(n)
+        if len(b) != n:
+            raise Erro("índice do .gpak truncado")
+        return b
+    n = u32(ler(4), 0)
+    if not 0 < n <= GPAK_MAX:
+        raise Erro(f"índice do .gpak inválido ({n} arquivos)")
+    itens = []
+    for _ in range(n):
+        nome = ler(u16(ler(2), 0)).decode("utf-8", "replace").replace("\\", "/")
+        itens.append((nome, u32(ler(4), 0)))
+    if f.tell() + sum(t for _, t in itens) > os.fstat(f.fileno()).st_size:
+        raise Erro("o .gpak está cortado: faltam dados no fim")
+    return itens
+
+
+def extrair_gpak(arq, pasta):
+    with open(arq, "rb") as f:
+        itens = indice_gpak(f)
+        falta = sum(t for _, t in itens) - shutil.disk_usage(pasta).free
+        if falta > 0:
+            raise Erro(f"faltam {falta / 1e9:.1f} GB livres para abrir os recursos")
+        for nome, tam in itens:
+            dest = seguro(pasta, nome)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as out:
+                _copiar(f, out, tam, nome)
+    return len(itens)
 
 
 # ─── SWF ────────────────────────────────────────────────────────────────────
@@ -342,8 +395,7 @@ class NaRede(io.RawIOBase):
             self.url = r.geturl()
 
     def _pedir(self, faixa):
-        return urllib.request.urlopen(urllib.request.Request(
-            self.url, headers={"Range": faixa, "User-Agent": "motor-trecompi"}), timeout=60)
+        return pedir(self.url, Range=faixa)
 
     def readable(self):
         return True

@@ -30,7 +30,7 @@ from fontes import MIDIA, Fontes
 from formatos import HERMES_MAGIC, seguro
 from identidade import FORA_FONTE, MOTORES, PECAS_JUNTAS, analisar_pasta, identificar, macho_cifrado, nomes_da_pasta, prioridade_abi
 from nucleo import (DUMPER7, HERMES_DEC, Falha, Nucleo, Pulada, Rota, achar, contar_arquivos, dica_ferramenta, extrair_tar_seguro,
-                    extrair_zip_seguro, ler_cabeca, porta_livre, python3, ram_livre_mb, tamanho_legivel, tem_arquivos, threads)
+                    extrair_zip_seguro, ler_cabeca, porta_livre, python3, tamanho_legivel, tem_arquivos)
 from pacotes import Pacotes
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
@@ -75,7 +75,6 @@ def achar_todos(pasta, *sufixos):
 
 
 class Motor(Fontes, Pacotes, Nucleo):
-    REVISAO = 3
     MOTORES = MOTORES
 
     def rodar(self):
@@ -254,14 +253,14 @@ class Motor(Fontes, Pacotes, Nucleo):
             return bool(de) and self.externa(nome, titulo, ["jadx", *res, *extra, "-d", out, de], precisa=["jadx"], saida=out,
                                              principal=principal, aceita_rc=True, resumo_ok=resumo, ambiente=ambiente,
                                              sucesso=lambda: tem_arquivos(out, ".java"))
-        calma = {"JAVA_OPTS": f"-Xmx{max(1024, ram_livre_mb() * 3 // 4)}m"}
+        calma = {"JAVA_OPTS": lambda: f"-Xmx{self.esforco.heap()}m"}
         r = self.resolver("java", [
-            Rota("normal", "descompilar tudo", lambda: jadx("-j", threads()), 2),
+            Rota("normal", "descompilar tudo", lambda: jadx("-j", self.fios), 2),
             Rota("calma", "uma tarefa por vez, com mais memória", lambda: jadx("-j", 1, nome="jadx-calma", ambiente=calma), -0.5,
                  {"memoria": 1, "tempo": 0.6}),
             Rota("simples", "código menos arrumado, que falha menos", lambda: jadx("-j", 1, "-m", "simple", nome="jadx-simples"), -1,
                  {"interno": 0.8, "tempo": 0.6, "protegido": 0.6}, ultimo=True),
-            Rota("limpo", "regravar o zip antes", lambda: jadx("-j", threads(), de=self.apk_limpo(alvo), nome="jadx-limpo"), -1,
+            Rota("limpo", "regravar o zip antes", lambda: jadx("-j", self.fios, de=self.apk_limpo(alvo), nome="jadx-limpo"), -1,
                  {"zip_ruim": 1, "senha": 1}, serve=zipfile.is_zipfile(alvo)),
         ])
         if r:
@@ -347,6 +346,7 @@ class Motor(Fontes, Pacotes, Nucleo):
         if ok and (self.completo or self.destino == "codigo"):
             out = self.dir("flutter/blutter")
             if self.externa("blutter", "Recuperar classes e funções Dart (blutter)", ["blutter", libs, out], precisa=["blutter"], saida=out,
+                            rede="o blutter baixa o Dart da versão do app",
                             sucesso=lambda: tem_arquivos(out),
                             dica_falha="Na primeira vez o blutter baixa e compila o Dart da versão do app: precisa de internet."):
                 self.rendeu("codigo", "flutter/blutter")
@@ -606,7 +606,7 @@ class Motor(Fontes, Pacotes, Nucleo):
 
         def original():
             return self.interna("copiar", "Copiar o APK original e assinar", lambda: apk.refazer(base, dest, chave()), saida=pasta)
-        pilha = {"JAVA_TOOL_OPTIONS": f"-Xmx{max(1024, ram_livre_mb() * 3 // 4)}m -Xss8m"}
+        pilha = {"JAVA_TOOL_OPTIONS": lambda: f"-Xmx{self.esforco.heap()}m -Xss8m"}
         rota = self.resolver("remontar", [
             Rota("normal", "montar como está", montar, 2),
             Rota("cifrao", "renomear os recursos com $", sem_cifrao, -0.5, {"recurso_cifrao": 1.2},
@@ -1080,6 +1080,12 @@ class Motor(Fontes, Pacotes, Nucleo):
 
     def assetripper(self, entrada, out, principal=False):
         def rodar(log):
+            self.uma_vez(self.etapas[-1], self.diario.chave("assetripper", entrada, out), lambda: exportar(log))
+            if not tem_arquivos(out):
+                raise Falha("o AssetRipper não exportou nada (veja o log)")
+            return f"{contar_arquivos(out)} arquivos em {self.rel(out)}"
+
+        def exportar(log):
             porta = porta_livre()
             with open(log, "ab") as f:
                 p = subprocess.Popen([achar("assetripper"), "--port", str(porta), "--headless", "--log", "false"], stdout=f, stderr=subprocess.STDOUT,
@@ -1116,9 +1122,7 @@ class Motor(Fontes, Pacotes, Nucleo):
                     except (OSError, subprocess.TimeoutExpired):
                         os.killpg(p.pid, signal.SIGKILL)
                 self.filho = None
-            if not tem_arquivos(out):
-                raise Falha("o AssetRipper não exportou nada (veja o log)")
-            return f"{contar_arquivos(out)} arquivos em {self.rel(out)}"
+            return 0
         self.resolver("unity-projeto", [
             Rota("assetripper", "o AssetRipper", lambda: self.interna("assetripper", "Projeto Unity com cenas e recursos (AssetRipper)", rodar, saida=out,
                                                                     principal=principal, precisa=["assetripper"], com_log=True), 2),
@@ -1129,6 +1133,11 @@ class Motor(Fontes, Pacotes, Nucleo):
         self.rendeu("recursos", self.rel(out))
 
     # ── WAP32 ──
+
+    def r_gpak(self, alvo, ident, prof):
+        pasta = self.dir("recursos")
+        if self.interna("gpak", f"Abrir {os.path.basename(alvo)}", lambda: f"{formatos.extrair_gpak(alvo, pasta)} arquivos em recursos/", saida="recursos", principal=True):
+            self.rendeu("recursos", "recursos")
 
     def r_wwd(self, alvo, ident, prof):
         out = os.path.join(self.dir("wwd"), os.path.splitext(os.path.basename(alvo))[0] + ".html")
@@ -1184,11 +1193,12 @@ class Motor(Fontes, Pacotes, Nucleo):
             sol = self.soltar("ghidra")
             with open(os.path.join(sol, "MotorEmC.java"), "w") as f:
                 f.write(GHIDRA_EM_C)
-            mem = max(1024, min(6144, ram_livre_mb() * 3 // 4))
+            def mem():
+                return self.esforco.heap(6144)
             return self.externa("ghidra", f"Código nativo de {os.path.basename(arq)} em C (Ghidra)",
                                 ["ghidra", sol, "motor", "-import", arq, "-scriptPath", sol, "-postScript", "MotorEmC.java", dest, "-deleteProject"],
                                 precisa=["ghidra"], saida=out, principal=principal, sucesso=lambda: os.path.isfile(dest) and os.path.getsize(dest) > 200,
-                                ambiente={"MAXMEM": f"{mem}M", "_JAVA_OPTIONS": f"-Xmx{mem}m -Duser.home={sol}"}, aceita_rc=True,
+                                ambiente={"MAXMEM": lambda: f"{mem()}M", "_JAVA_OPTIONS": lambda: f"-Xmx{mem()}m -Duser.home={sol}"}, aceita_rc=True,
                                 resumo_ok=lambda: f"{os.path.basename(dest)} ({tamanho_legivel(os.path.getsize(dest))})")
 
         def r2():
@@ -1284,6 +1294,14 @@ class Motor(Fontes, Pacotes, Nucleo):
             self.conhecer(identificar(por["unreal_pkg"][0]), dentro)
             self.rendeu("recursos", "unreal")
             return self.modelos_unreal(pasta, 11)
+        if "gpak" in por:
+            self.conhecer(identificar(por["gpak"][0]), dentro)
+            for c in por["gpak"]:
+                self.r_gpak(c, None, prof)
+            if "exe" in por and self.quer("codigo"):
+                exe = max(por["exe"], key=os.path.getsize)
+                self.r_elf(exe, identificar(exe), prof)
+            return None
         for t in ("apk", "clickteam", "swf", "love", "godot", "pacote", "exe"):
             for c in sorted(por.get(t, []), key=os.path.getsize, reverse=True)[:3]:
                 i = identificar(c)

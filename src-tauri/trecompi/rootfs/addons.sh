@@ -1049,7 +1049,7 @@ addon_motor() {
   mkdir -p "$dest" "$t"
   # Um por um: a chave da peça só vê os arquivos escritos por extenso.
   install -m 755 "$HERE/motor.py" "$dest/"
-  install -m 644 "$HERE/nucleo.py" "$HERE/identidade.py" "$HERE/receitas.py" "$HERE/fontes.py" "$HERE/destinos.py" "$HERE/modulos.py" \
+  install -m 644 "$HERE/nucleo.py" "$HERE/esforco.py" "$HERE/diario.py" "$HERE/identidade.py" "$HERE/receitas.py" "$HERE/fontes.py" "$HERE/destinos.py" "$HERE/modulos.py" \
     "$HERE/provas.py" "$HERE/plano.py" "$HERE/formatos.py" "$HERE/apk.py" "$HERE/jogos.py" "$HERE/pacotes.py" "$HERE/cerebro.py" "$HERE/cerebro.pesos" \
     "$HERE/compat.h" "$HERE/console.html" "$HERE/modelo-web.apk" "$HERE/injetor.dex" "$dest/"
   wrapper motor "exec /opt/venv/bin/python3 -I $dest/motor.py \"\$@\""

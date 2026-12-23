@@ -24,6 +24,8 @@ import formatos
 import jogos
 import plano
 import provas
+from diario import Diario
+from esforco import Esforco, Vigia, ram_livre_mb
 from formatos import seguro
 
 try:
@@ -37,7 +39,7 @@ HERMES_DEC = os.environ.get("MOTOR_HERMES_DEC", "/opt/workbench/hermes-dec")
 DUMPER7 = os.environ.get("MOTOR_DUMPER7", "/opt/bench/dumper7")
 BANCADA = "Baixar bancada completa"
 COMPLEMENTOS = "Baixar complementos"
-TEMPO_PADRAO = int(os.environ.get("MOTOR_TEMPO_MAX", 4 * 3600))
+QUEDAS = 3  # um comando que derrubou o motor tantas vezes é pulado
 
 # Ferramenta: como achar, o botão que instala e para que serve.
 FERRAMENTAS = {
@@ -265,16 +267,13 @@ def sigmoide(z):
     return 1 / (1 + math.exp(-max(-60.0, min(60.0, z))))
 
 
-def ram_livre_mb():
+def marca(alvo):
+    """O que muda quando alguém mexe no arquivo original."""
     try:
-        with open("/proc/meminfo") as f:
-            return next(int(x.split()[1]) for x in f if x.startswith("MemAvailable:")) // 1024
-    except (OSError, StopIteration, ValueError):
-        return 2048
-
-
-def threads():
-    return max(1, min(os.cpu_count() or 2, ram_livre_mb() // 1024, int(os.environ.get("MOTOR_THREADS", 8))))
+        s = os.stat(alvo)
+        return [s.st_size, s.st_mtime_ns]
+    except OSError:
+        return None
 
 
 def porta_livre():
@@ -311,10 +310,12 @@ class Etapa:
     def __init__(self, n, ident, titulo, principal):
         self.n, self.id, self.titulo, self.principal = n, ident, titulo, principal
         self.estado, self.resumo, self.segundos, self.saida, self.log, self.rc = None, "", 0.0, None, None, None
+        self.travou = self.aproveitada = False
 
     def json(self):
         return {"n": self.n, "id": self.id, "titulo": self.titulo, "estado": self.estado, "resumo": self.resumo,
-                "segundos": round(self.segundos, 1), "saida": self.saida, "log": self.log, "principal": self.principal}
+                "segundos": round(self.segundos, 1), "saida": self.saida, "log": self.log, "principal": self.principal,
+                "aproveitada": self.aproveitada}
 
     @classmethod
     def de(cls, d):
@@ -328,9 +329,18 @@ class Rota:
     OPINIAO é a chance de partida (0 = metade; 2 = provável; -2 = só se precisar). ULTIMO marca um
     resultado pior, que quase sempre dá certo: por mais que acerte, não passa na frente dos outros."""
 
-    def __init__(self, ident, nome, fazer, opiniao=0.0, causas=None, serve=True, ultimo=False):
+    def __init__(self, ident, nome, fazer, opiniao=0.0, causas=None, serve=True, ultimo=False, menos=0):
         self.id, self.nome, self.fazer, self.opiniao = ident, nome, fazer, opiniao
         self.causas, self.serve, self.ultimo = causas or {}, serve, ultimo
+        self.menos = menos  # níveis de esforço a menos
+
+    def com_menos(self, esforco):
+        """A mesma rota com um nível a menos do que ela já tinha."""
+        def fazer():
+            with esforco.menos():
+                return self.fazer()
+        ident, nome = (self.id, self.nome) if self.menos else (self.id + "-menos", self.nome + ", com menos esforço")
+        return Rota(ident, nome, fazer, 0, {"memoria": 1, "tempo": 1}, menos=self.menos + 1)
 
 
 class Nucleo:
@@ -339,15 +349,20 @@ class Nucleo:
     pedido = False  # o destino foi escolhido por quem usa, e não pelo motor
     sem_codigo = False  # o APK de origem só tem recursos
 
-    def __init__(self, alvo, saida, completo=False, reempacotar=True, eventos=False, destino=None, memoria=None):
+    def __init__(self, alvo, saida, completo=False, reempacotar=True, eventos=False, destino=None, memoria=None, esforco=None, diario=None):
         self.alvo, self.saida, self.completo, self.reemp, self.eventos = alvo, saida, completo, reempacotar, eventos
         self.destino = destino
+        self.esforco, self.diario = Esforco(esforco), diario or Diario(saida)
+        self.fios = self.esforco.fios
+        self.tela = threading.RLock()  # o vigia de um comando também escreve
+        self.em_rota = 0
         self.etapas, self.proximos, self.manuais = [], [], 0
         self.decisoes, self.rende, self.finais, self.alvos, self.refazer = [], {}, {}, {}, None
         self.plano, self.origem = None, None
-        self.marca = self._marca()
+        self.marca = marca(alvo)
         self.filho = None
         self.ident = None
+        self.pouca_ram = ram_livre_mb() < 2500
         self.inicio = time.time()
         self.cerebro = cerebro.Cerebro(memoria=memoria) if cerebro and not os.environ.get("MOTOR_SEM_CEREBRO") else None
         self.digital = None
@@ -357,10 +372,12 @@ class Nucleo:
 
     def evento(self, ev, **campos):
         if self.eventos:
-            print("MOTOR " + json.dumps({"ev": ev, **campos}, ensure_ascii=False), flush=True)
+            self.dizer("MOTOR " + json.dumps({"ev": ev, **campos}, ensure_ascii=False))
 
     def dizer(self, texto):
-        print(texto, flush=True)
+        with self.tela:
+            sys.stdout.write(texto + "\n")
+            sys.stdout.flush()
 
     def dir(self, rel):
         p = os.path.join(self.saida, rel)
@@ -401,13 +418,6 @@ class Nucleo:
         if alvo:
             self.alvos[caminho] = alvo
 
-    def _marca(self):
-        try:
-            s = os.stat(self.alvo)
-            return s.st_size, s.st_mtime_ns
-        except OSError:
-            return None
-
     def rendeu(self, destino, *caminhos):
         """Estes caminhos (da saída) fazem parte do que se pede com DESTINO."""
         lista = self.rende.setdefault(destino, [])
@@ -419,6 +429,7 @@ class Nucleo:
     # ── etapas ──
 
     def abrir(self, ident, titulo, principal):
+        self.esforco.antes_da_etapa(self.avisar_calor)
         e = Etapa(len(self.etapas) + 1, ident, titulo, principal)
         e.log = f"logs/{e.n:02d}-{ident}.log"
         if os.path.exists(os.path.join(self.saida, e.log)):  # de uma recompilação anterior
@@ -445,19 +456,21 @@ class Nucleo:
         return [p for p in precisa if not achar(p)]
 
     def externa(self, ident, titulo, argv, *, precisa=(), saida=None, sucesso=None, cwd=None, principal=True,
-                tempo=None, dica_falha=None, resumo_ok=None, aceita_rc=False, ambiente=None):
-        """Roda um comando da bancada; o log vai para logs/NN-ident.log."""
+                dica_falha=None, resumo_ok=None, aceita_rc=False, ambiente=None, rede=None):
+        """Roda um comando da bancada; o log vai para logs/NN-ident.log. REDE diz o que ele baixa da internet."""
         e = self.abrir(ident, titulo, principal)
         t0 = time.time()
         falta = self.faltando(precisa)
         if falta:
             return self.fechar(e, "pulada", "; ".join(dica_ferramenta(f) for f in falta), t0)
+        if rede and formatos.sem_rede():
+            self.manual(f"Daqui em diante precisa de internet: {rede}.")
+            return self.fechar(e, "pulada", f"{rede}, e este trabalho é sem internet", t0)
         if saida:
             os.makedirs(saida, exist_ok=True)
-        argv = [achar(argv[0]) or argv[0]] + [str(a) for a in argv[1:]]
-        e.rc = rc = self.executar(argv, os.path.join(self.saida, e.log), cwd or saida or self.saida, tempo or TEMPO_PADRAO,
-                                  ambiente)
-        ok = sucesso() if sucesso else rc == 0
+        e.rc = rc = self.executar(e, argv, cwd or saida or self.saida, ambiente, bool(rede))
+        ok = bool(sucesso() if sucesso else rc == 0)
+        self.diario.veredito(ok)
         if ok:
             resumo = resumo_ok() if resumo_ok else "pronto"
             if rc != 0 and not aceita_rc:
@@ -467,7 +480,30 @@ class Nucleo:
         resumo = f"não deu: {causa} (saída {rc}); veja {e.log}" if causa else f"falhou (saída {rc}); veja {e.log}"
         if dica_falha:
             resumo += ". " + dica_falha
-        return self.fechar(e, "falhou", resumo, t0, saida)
+        self.fechar(e, "falhou", resumo, t0, saida)
+        if self.em_rota or not self.nao_coube(e):  # quem escolheu a rota escolhe a próxima
+            return False
+        self.decidir("repetir", f"{'Travou' if e.travou else 'Não coube na memória'}: tento de novo com menos esforço.")
+        with self.esforco.menos():
+            ok = self.externa(ident + "-menos", titulo, argv, precisa=precisa, saida=saida, sucesso=sucesso, cwd=cwd, principal=principal,
+                              dica_falha=dica_falha, resumo_ok=resumo_ok, aceita_rc=aceita_rc, ambiente=ambiente, rede=rede)
+        self.resolvida([e], ok)
+        return ok
+
+    def nao_coube(self, e, menos=0):
+        """A etapa morreu de um jeito que gastar menos pode resolver, e ainda há de onde tirar?"""
+        if int(self.esforco.id[1]) <= menos or e.rc is None:
+            return False
+        d = self.diagnosticar(e)
+        return e.travou or e.rc in (137, -9) or bool(d and d[0][0] == "memoria" and d[0][1] >= 0.45)
+
+    def resolvida(self, falhas, ok):
+        """As FALHAS foram contornadas pela última etapa: viram aviso."""
+        for e in falhas if ok else ():
+            if e.estado in ("falhou", "pulada"):
+                e.principal = False
+                if e.estado == "falhou":
+                    self.fechar(e, "aviso", f"{e.resumo.split('; veja')[0]}; resolvido na etapa {self.etapas[-1].n}", saida=e.saida)
 
     def interna(self, ident, titulo, func, *, saida=None, principal=False, precisa=(), com_log=False):
         """Uma etapa feita pelo próprio motor; func() (ou func(log)) devolve o resumo."""
@@ -487,31 +523,58 @@ class Nucleo:
                 f.write(f"{x.__class__.__name__}: {texto}\n")
             return self.fechar(e, "falhou", texto, t0, saida)
 
-    def executar(self, argv, log, cwd, tempo, ambiente=None):
+    def avisar_calor(self, texto):
+        self.decidir("calor", texto)
+
+    def uma_vez(self, e, chave, func):
+        """O código de saída de FUNC; se ela já tinha terminado quando o trabalho foi interrompido, não roda de novo."""
+        rc = self.diario.repetir(chave)
+        if rc is None:
+            quedas = self.diario.quedas
+            if quedas:
+                self.decidir("retomada", "Da outra vez o trabalho caiu neste ponto" + (f" {quedas} vezes: pulo esta parte." if quedas >= QUEDAS else
+                                                                                       ": agora com menos esforço."))
+            self.diario.comecar(chave)
+            if quedas < QUEDAS:
+                with self.esforco.menos(quedas):
+                    rc = func()
+            else:
+                rc = 137
+                with open(os.path.join(self.saida, e.log), "a") as f:
+                    f.write(f"não rodei de novo: o trabalho caiu {quedas} vezes neste ponto\n")
+            self.diario.terminar(rc)
+        else:
+            e.aproveitada = True
+            self.dizer("    já estava feito")
+        return rc
+
+    def executar(self, e, argv, cwd, ambiente=None, rede=False):
+        """Roda ARGV na pasta CWD; o que for função em ARGV e AMBIENTE é calculado na hora, com o esforço da vez."""
+        def valor(a):
+            return str(a() if callable(a) else a)
+        argv, ambiente = [achar(argv[0]) or argv[0], *argv[1:]], ambiente or {}
         os.makedirs(cwd, exist_ok=True)
-        with open(log, "ab") as f:
+        return self.uma_vez(e, self.diario.chave([valor(a) for a in argv], cwd, {k: valor(v) for k, v in ambiente.items()}), lambda: self.comando(
+            e, [valor(a) for a in argv], cwd, {k: valor(v) for k, v in ambiente.items()}, rede))
+
+    def comando(self, e, argv, cwd, ambiente, rede):
+        with open(os.path.join(self.saida, e.log), "ab") as f:
             f.write(("$ " + " ".join(argv) + "\n").encode())
             f.flush()
             try:
                 p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                     cwd=cwd, start_new_session=True, env={**os.environ, **(ambiente or {})})
+                                     cwd=cwd, start_new_session=True, env={**os.environ, **ambiente})
             except OSError as x:
                 f.write(f"não deu para rodar: {x}\n".encode())
                 return 127
             self.filho = p
-            estourou = threading.Event()
-
-            def parar():
-                estourou.set()
-                self.matar_filho()
-            vigia = threading.Timer(tempo, parar)
-            vigia.daemon = True
+            vigia = Vigia(p, self.esforco, self.avisar_calor, rede)
             vigia.start()
             ultimo = 0.0
             try:
                 for linha in p.stdout:
                     f.write(linha)
-                    agora = time.time()
+                    vigia.linha = agora = time.monotonic()
                     texto = linha.decode(errors="replace").rstrip()
                     # Para a tela, no máximo umas linhas por segundo; o log tem tudo.
                     if texto and agora - ultimo > 0.25:
@@ -519,11 +582,12 @@ class Nucleo:
                         self.dizer("    | " + texto[:300])
                 rc = p.wait()
             finally:
-                vigia.cancel()
+                vigia.fim.set()
+                vigia.join()
                 self.filho = None
-            if estourou.is_set():
-                f.write(f"parado pelo motor: passou de {duracao(tempo)}\n".encode())
-                rc = 124
+            if vigia.motivo:
+                f.write(f"parado pelo motor: {vigia.motivo}\n".encode())
+                e.travou, rc = vigia.travou, 124
         return rc
 
     def matar_filho(self):
@@ -542,7 +606,7 @@ class Nucleo:
         x = {f"tipo:{i.get('tipo')}": 1.0}
         if i.get("motor_jogo"):
             x[f"motor:{i['motor_jogo']}"] = 1.0
-        if ram_livre_mb() < 2500:
+        if self.pouca_ram:
             x["pouca-ram"] = 1.0
         if os.path.isfile(self.alvo) and os.path.getsize(self.alvo) > 300 << 20:
             x["arquivo-grande"] = 1.0
@@ -565,12 +629,12 @@ class Nucleo:
         self.evento("cerebro", n=n, pergunta=pergunta, texto=texto, **campos)
         self.dizer(f"    [cérebro] {texto}")
 
-    def resolver(self, pergunta, rotas, limite=6):
+    def resolver(self, pergunta, rotas):
         """Tenta as ROTAS, na ordem que o cérebro achar melhor, até uma dar certo. Devolve o id dela, ou None."""
         restam = [r for r in rotas if r.serve]
         x, inicio, diag, vez = self.contexto(), len(self.etapas), [], 0
         lembrada = self.cerebro.lembrar(self.digital, pergunta) if self.cerebro and self.digital else None
-        while restam and vez < limite:
+        while restam and vez < self.esforco.nivel.caminhos:
             notas = []
             for i, r in enumerate(restam):
                 p = self.cerebro.chance(f"{pergunta}:{r.id}", x, r.opiniao) if self.cerebro else None
@@ -595,18 +659,17 @@ class Nucleo:
             elif r is not next(k for k in rotas if k.serve):
                 self.decidir(pergunta, f"Pela experiência aqui, começo {pelo(r.nome)}.", escolha=r.id, chance=round(chance, 2))
             antes = len(self.etapas)
-            ok = bool(r.fazer())
+            self.em_rota += 1
+            try:
+                ok = bool(r.fazer())
+            finally:
+                self.em_rota -= 1
             novas = self.etapas[antes:]
             pulou = not ok and novas and all(e.estado in ("pulada", "ok") for e in novas) and novas[-1].estado == "pulada"
             if self.cerebro and not pulou and novas:
                 self.cerebro.aprender(pergunta, r.id, x, ok, r.opiniao)
             if ok:
-                for e in self.etapas[inicio:antes]:
-                    if e.estado in ("falhou", "pulada"):
-                        e.principal = False
-                        if e.estado == "falhou":
-                            self.fechar(e, "aviso", f"{e.resumo.split('; veja')[0]}; resolvido na etapa {novas[-1].n if novas else e.n}",
-                                        saida=e.saida)
+                self.resolvida(self.etapas[inicio:antes], True)
                 if self.cerebro and self.digital and (vez or lembrada):
                     self.cerebro.guardar(self.digital, pergunta, r.id)
                 return r.id
@@ -614,6 +677,8 @@ class Nucleo:
                 vez += 1
                 falhas = [e for e in novas if e.estado == "falhou"]
                 diag = self.diagnosticar(falhas[-1]) if falhas else []
+                if falhas and self.nao_coube(falhas[-1], r.menos) and not any(k.causas.get("memoria", 0) > 0.3 for k in restam):
+                    restam.append(r.com_menos(self.esforco))
         return None
 
     def comparar(self, pergunta, base, propostas, provar, nomes=None):
@@ -690,7 +755,7 @@ class Nucleo:
                     bons.append(p)
                 except provas.ERROS as x:
                     ruins.append(f"{os.path.basename(c)}: {x}")
-            if self._marca() != self.marca:
+            if marca(self.alvo) != self.marca:
                 raise Falha("o arquivo original mudou durante o trabalho: rode de novo")
             if ruins:
                 raise Falha("não passou na conferência: " + "; ".join(ruins))
@@ -740,6 +805,7 @@ class Nucleo:
                  "motor_nome": ident.get("motor_nome") or self.MOTORES.get(ident["motor_jogo"]), "evidencias": ident["evidencias"],
                  "completo": self.completo, "destino": self.destino, "etapas": [e.json() for e in self.etapas],
                  "decisoes": self.decisoes, "pronto": prontos, "refazer": self.refazer,
+                 "esforco": self.esforco.json(), "aproveitados": self.diario.reusados,
                  "paridade": "pendente" if prontos else None, "plano": self.plano,
                  "proximos": [{"texto": t, "manual": m} for t, m in self.proximos], "resultado": resultado,
                  "inicio": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.inicio)),
@@ -755,7 +821,9 @@ class Nucleo:
         if ident["evidencias"]:
             L.append("Como identifiquei: " + "; ".join(ident["evidencias"]))
         L += [f"Resultado: {nome_resultado}", f"Tempo: {duracao(fim - self.inicio)}"
-              + (" (modo completo)" if self.completo else "")]
+              + (" (modo completo)" if self.completo else ""), f"Esforço: {self.esforco.nivel.nome} ({self.esforco.id}), {len(self.esforco.nucleos())} núcleos"]
+        if self.diario.reusados:
+            L.append(f"Continuado: {no_singular(f'{self.diario.reusados} passos')} da rodada interrompida valeram")
         if prontos:
             L += ["", "Pronto:"]
             for p in prontos:
@@ -766,7 +834,7 @@ class Nucleo:
         L += ["", "Etapas:"]
         for e in self.etapas:
             onde = f"  -> {e.saida}" if e.saida and e.estado in ("ok", "aviso") else ""
-            L.append(f"  {e.n:2d}. {e.estado:<7} {e.titulo} ({duracao(e.segundos)}){onde}")
+            L.append(f"  {e.n:2d}. {e.estado:<7} {e.titulo} ({'já feito' if e.aproveitada else duracao(e.segundos)}){onde}")
             if e.resumo and e.resumo != "pronto":
                 L.append(f"      {e.resumo}")
         if self.decisoes:
@@ -777,7 +845,9 @@ class Nucleo:
         L += ["", "Os logs de cada etapa estão em logs/. O terminal da Mesa abre nesta pasta."]
         with open(os.path.join(self.saida, "RELATORIO.txt"), "w") as f:
             f.write("\n".join(L) + "\n")
-        shutil.rmtree(os.path.join(self.saida, ".trabalho"), ignore_errors=True)
+        if not cancelado:
+            shutil.rmtree(os.path.join(self.saida, ".trabalho"), ignore_errors=True)
+        self.diario.acabar(cancelado)
         if self.cerebro and not cancelado:
             self.cerebro.trabalhos += 1
             self.cerebro.salvar()

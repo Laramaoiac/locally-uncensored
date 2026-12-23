@@ -22,6 +22,8 @@ import { cancelModelImport, on, remoteWatch, type ModelImportProgress } from '..
 import {
   applyMotorEvent,
   duration,
+  EFFORTS,
+  jobText,
   logLine,
   MESA_EVENT,
   newRun,
@@ -93,6 +95,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
   const [report, setReport] = useState<MesaReport | null>(null)
   const [completo, setCompleto] = useState(false)
   const [reempacotar, setReempacotar] = useState(true)
+  const [esforco, setEsforco] = useState('')
   /** O destino escolhido; vazio é tudo o que der. */
   const [para, setPara] = useState('')
   const [options, setOptions] = useState<Record<string, MesaOptions | string>>({})
@@ -248,16 +251,19 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
     }
   }
 
-  const start = async (job: MesaJob, rebuild = false) => {
+  const start = async (job: MesaJob, work: 'run' | 'continue' | 'rebuild' = 'run') => {
     setBusy(true)
     setFailure('')
     setRun(newRun(job.id))
     setReport(null)
     setStatus((s) => (s ? { ...s, running: job.id } : s))
     try {
-      const result = rebuild
-        ? await call<string>('mesa_rebuild', { job: job.id })
-        : await call<string>('mesa_run', { job: job.id, completo, reempacotar, para: option?.id ?? null })
+      const result =
+        work === 'rebuild'
+          ? await call<string>('mesa_rebuild', { job: job.id })
+          : work === 'continue'
+            ? await call<string>('mesa_continue', { job: job.id, esforco: esforco || null })
+            : await call<string>('mesa_run', { job: job.id, completo, reempacotar, para: option?.id ?? null, esforco: esforco || null })
       onNotice(`${job.name ?? 'Mesa'}: ${resultText(result)}`)
     } catch (e) {
       const text = `Mesa: ${String(e)}`
@@ -421,7 +427,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                 >
                   <span className="m-mesa-job-name">{j.name ?? 'cópia incompleta'}</span>
                   <span className="m-mesa-muted">
-                    {running === j.id ? 'rodando' : resultText(j.result)}
+                    {running === j.id ? 'rodando' : jobText(j)}
                     {j.engine ? ` · ${j.engine}` : j.kindName ? ` · ${j.kindName}` : ''}
                     {j.bytes ? ` · ${size(j.bytes)}` : ''}
                   </span>
@@ -457,6 +463,23 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
             </div>
           ) : (
             <>
+              {job.resumable ? (
+                <div className="m-mesa-resume" data-testid="m-mesa-resume">
+                  <div className="m-mesa-muted">Este trabalho parou no meio. Continuar aproveita o que já terminou.</div>
+                  <div className="m-tcb-row">
+                    <button
+                      type="button"
+                      className="m-tcb-bench m-mesa-primary"
+                      onClick={() => void start(job, 'continue')}
+                      disabled={Boolean(blocker)}
+                      title={blocker ?? 'Segue de onde parou, com o mesmo pedido'}
+                      data-testid="m-mesa-continue"
+                    >
+                      Continuar de onde parou
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               {choices && choices.destinos.length > 0 ? (
                 <fieldset className="m-mesa-options" data-testid="m-mesa-options">
                   <legend>O que fazer com ele</legend>
@@ -499,10 +522,21 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                   <span>Reempacotar e assinar quando for APK</span>
                 </label>
               )}
+              <label className="m-mesa-effort">
+                <span>Esforço</span>
+                <select value={esforco} onChange={(e) => setEsforco(e.target.value)} data-testid="m-mesa-esforco">
+                  {EFFORTS.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.nome}
+                    </option>
+                  ))}
+                </select>
+                <span className="m-mesa-muted">{EFFORTS.find((e) => e.id === esforco)?.texto}</span>
+              </label>
               <div className="m-tcb-row">
                 <button
                   type="button"
-                  className="m-tcb-bench m-mesa-primary"
+                  className={job.resumable ? undefined : 'm-tcb-bench m-mesa-primary'}
                   onClick={() => void start(job)}
                   disabled={Boolean(blocker)}
                   title={blocker ?? (job.result ? 'Roda de novo; o resultado anterior é substituído' : 'O motor faz sozinho e mostra cada etapa')}
@@ -541,6 +575,8 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                 <div className="m-mesa-muted">
                   {duration(data.segundos)}
                   {data.completo ? ' · modo completo' : ''}
+                  {data.esforco ? ` · esforço ${data.esforco.nome}` : ''}
+                  {data.aproveitados ? ` · ${data.aproveitados} ${data.aproveitados > 1 ? 'passos aproveitados' : 'passo aproveitado'}` : ''}
                 </div>
               ) : null}
               {report?.products.length ? (
@@ -599,7 +635,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                     >
                       Editar no terminal
                     </button>
-                    <button type="button" className="m-tcb-bench" onClick={() => void start(job, true)} disabled={Boolean(blocker)} data-testid="m-mesa-rebuild">
+                    <button type="button" className="m-tcb-bench" onClick={() => void start(job, 'rebuild')} disabled={Boolean(blocker)} data-testid="m-mesa-rebuild">
                       Montar de novo
                     </button>
                   </div>

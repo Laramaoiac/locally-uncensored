@@ -51,6 +51,7 @@ OPCOES = {
     "unity_il2cpp": "codigo:il2cppdumper|cpp2il recursos:assetripper projeto:assetripper",
     "unity_mono": "codigo:ilspycmd recursos:assetripper projeto:assetripper",
     "wwd": "web:wwd2html",
+    "gpak": "recursos",
     "smk": "recursos:smk-extract",
     "unreal_pak": "recursos:repak",
     "unreal_pkg": "recursos:umodel",

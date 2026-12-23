@@ -125,6 +125,30 @@
   opacity: 0.6;
 }
 
+.m-mesa-resume {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.m-mesa-effort {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: var(--m-text-caption, 0.8125rem);
+}
+
+.m-mesa-effort select {
+  min-height: 40px;
+  padding: 0 8px;
+  border-radius: var(--m-r-md, 10px);
+  border: 1px solid var(--m-hair, rgba(255, 255, 255, 0.08));
+  background: var(--m-fill-2, rgba(255, 255, 255, 0.1));
+  color: inherit;
+  font: inherit;
+}
+
 .m-mesa-products {
   list-style: none;
   margin: 0;

@@ -13,6 +13,11 @@
 //! O motor imprime cada passo numa linha `MOTOR {json}`; elas viram eventos
 //! `trecompi://mesa` para a página. Para cancelar, o motor recebe SIGTERM: ele
 //! mata a ferramenta da vez e ainda grava o relatório com o que já terminou.
+//!
+//! O motor anota em `saida/.andamento` o que cada comando já fez. Se ele cai
+//! no meio, `motor continuar` segue dali. Quando quem derruba é o teto de
+//! memória, a Mesa continua sozinha, e o motor roda com menos esforço o
+//! comando que não coube.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -28,6 +33,7 @@ use crate::bench_local::{free_mib, write_exec};
 use crate::colab_power::strip_ansi;
 use crate::proot_bridge::RootfsExec;
 use crate::ram_guard;
+use crate::thermal;
 
 const MOTOR_PY: &str = include_str!("../trecompi/rootfs/motor.py");
 
@@ -42,6 +48,8 @@ macro_rules! motor_files {
 /// dele que sai a revisão: uma cópia que parou no meio é refeita.
 const MOTOR_FILES: &[(&str, &[u8])] = motor_files![
     "nucleo.py",
+    "esforco.py",
+    "diario.py",
     "identidade.py",
     "receitas.py",
     "pacotes.py",
@@ -71,11 +79,19 @@ const SYSTEM_PYTHON: &str = "/usr/bin/python3";
 
 const MARK: &str = "MOTOR ";
 const NOT_COPIED: &str = "o arquivo deste trabalho não terminou de copiar: abra de novo";
-const DEADLINE: Duration = Duration::from_secs(6 * 60 * 60);
+/// O motor já limita cada comando pelo esforço; isto só segura um motor preso.
+const DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Reconhecer um arquivo lê só o começo dele e a lista do pacote.
 const LOOK_DEADLINE: Duration = Duration::from_secs(3 * 60);
 /// Depois do SIGTERM o motor ainda grava o relatório; passado isso, cai.
 const GRACE: Duration = Duration::from_secs(20);
+/// Quantas vezes o teto de memória pode derrubar o mesmo trabalho antes de a
+/// Mesa desistir de continuar sozinha. O motor pula o comando que caiu 3 vezes.
+const MEMORY_STOPS: u32 = 6;
+/// Tempo para o Android recuperar a memória do que caiu.
+const MEMORY_PAUSE: Duration = Duration::from_secs(5);
+/// O que o motor deixa em `saida/` só para ele.
+const PRIVATE: &[&str] = &[".andamento", ".trabalho"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -120,6 +136,8 @@ pub struct MesaJob {
     pub kind_name: Option<String>,
     /// O motor do jogo, se achou (ex. "Unity (IL2CPP)").
     pub engine: Option<String>,
+    /// Parou no meio e dá para continuar.
+    pub resumable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,8 +167,11 @@ pub struct MesaProduct {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MesaWork {
     /// Passar o arquivo pelo motor. Com `para`, só o que leva a esse destino
-    /// (`motor destinos` diz quais servem).
-    Run { completo: bool, reempacotar: bool, para: Option<String> },
+    /// (`motor destinos` diz quais servem). O esforço (`N0` a `N3`) sai do
+    /// celular se ninguém escolher.
+    Run { completo: bool, reempacotar: bool, para: Option<String>, esforco: Option<String> },
+    /// Seguir o trabalho que parou no meio, com o que já terminou.
+    Continue { esforco: Option<String> },
     /// Remontar e assinar o APK com o que a pessoa mudou em `saida/apktool`.
     Rebuild,
 }
@@ -241,6 +262,7 @@ impl Mesa {
             result: text("resultado"),
             kind_name: text("nome"),
             engine: text("motor_nome"),
+            resumable: resumable(&dir.join("saida")),
         }
     }
 
@@ -286,7 +308,7 @@ impl Mesa {
                 d.flatten()
                     .filter_map(|e| {
                         let meta = std::fs::symlink_metadata(e.path()).ok()?;
-                        let name = e.file_name().to_str()?.to_string();
+                        let name = e.file_name().to_str().filter(|n| !PRIVATE.contains(n))?.to_string();
                         let bytes = if meta.is_dir() { dir_bytes(&e.path()) } else { meta.len() };
                         Some(MesaEntry { name, dir: meta.is_dir(), bytes })
                     })
@@ -396,8 +418,8 @@ impl Mesa {
     }
 
     /// Faz o trabalho pedido. Rodar de novo apaga o que havia em `saida/`;
-    /// remontar aproveita. Volta com o resultado do relatório (também
-    /// `cancelado`).
+    /// continuar e remontar aproveitam. Volta com o resultado do relatório
+    /// (também `cancelado`).
     pub async fn run(&self, id: &str, work: MesaWork) -> Result<String, String> {
         let result = self.run_inner(id, work).await;
         let _ = self.events.send(match &result {
@@ -411,24 +433,56 @@ impl Mesa {
         let _guard = self.lock.try_lock().map_err(|_| "o motor já está rodando outro arquivo; espere ou cancele".to_string())?;
         self.usable()?;
         let saida = self.job_dir(id)?.join("saida");
-        let job = self.job(id);
-        let args = motor_args(&job, &work)?;
-        if work == MesaWork::Rebuild {
-            let report = std::fs::read_to_string(saida.join("relatorio.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-            if !report.is_some_and(|r| r["refazer"].is_object()) {
-                return Err("este trabalho não abriu um APK para editar: rode o motor nele primeiro".into());
+        motor_args(&self.job(id), &work)?;
+        match &work {
+            MesaWork::Rebuild => {
+                let report = std::fs::read_to_string(saida.join("relatorio.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+                if !report.is_some_and(|r| r["refazer"].is_object()) {
+                    return Err("este trabalho não abriu um APK para editar: rode o motor nele primeiro".into());
+                }
             }
-        } else if saida.exists() {
-            std::fs::remove_dir_all(&saida).map_err(|e| format!("não consegui limpar o resultado anterior: {e}"))?;
+            MesaWork::Continue { .. } if !resumable(&saida) => return Err("não há trabalho parado no meio aqui: rode o motor".into()),
+            MesaWork::Run { .. } if saida.exists() => {
+                std::fs::remove_dir_all(&saida).map_err(|e| format!("não consegui limpar o resultado anterior: {e}"))?;
+            }
+            _ => {}
         }
         self.install_motor().map_err(|e| format!("não consegui gravar o motor no Linux local: {e}"))?;
 
+        let _running = Running::set(self, id);
+        let _heat = thermal::publish(self.exec.host_path(thermal::GUEST_FILE));
+        let mut work = work;
+        for stops in 1.. {
+            let why = match self.run_motor(id, &work).await? {
+                Ended::Result(result) => return Ok(result),
+                Ended::Memory(why) => why,
+            };
+            if !resumable(&saida) {
+                return Err(format!("{why}. Feche outros apps e rode de novo"));
+            }
+            if stops == MEMORY_STOPS {
+                return Err(format!("{why}. Feche outros apps e toque em Continuar"));
+            }
+            let _ = self.events.send(MesaEvent::Log { job: id.to_string(), line: format!("[mesa] {why}. Continuo de onde parou, com menos esforço") });
+            work = MesaWork::Continue { esforco: None };
+            tokio::select! {
+                _ = self.cancel.notified() => return Ok("cancelado".into()),
+                _ = tokio::time::sleep(MEMORY_PAUSE) => {}
+            }
+        }
+        unreachable!("o laço só sai com um resultado")
+    }
+
+    /// O motor uma vez, até ele acabar ou algo o derrubar.
+    async fn run_motor(&self, id: &str, work: &MesaWork) -> Result<Ended, String> {
+        let job = self.job(id);
+        let args = motor_args(&job, work)?;
         let mut argv = vec![self.python(), "-I", GUEST_MOTOR];
         argv.extend(args.iter().map(String::as_str));
         let (mut cmd, budget) = self.exec.command_limited(&argv, &[("PYTHONUNBUFFERED", "1")], &job.guest_dir);
         cmd.stdin(Stdio::null());
+        self.pid.store(0, Ordering::SeqCst);
         let mut child = cmd.spawn().map_err(|e| format!("não consegui abrir o Linux local: {e}"))?;
-        let _running = Running::set(self, id);
         let send = |ev: MesaEvent| {
             let _ = self.events.send(ev);
         };
@@ -489,16 +543,16 @@ impl Mesa {
                 }
                 _ = tokio::time::sleep_until(deadline) => {
                     let _ = child.kill().await;
-                    return Err("passou de 6 h sem terminar: o motor foi parado. Os logs ficam em saida/logs".into());
+                    return Err("passou de um dia sem terminar: o motor foi parado. Toque em Continuar para seguir dali".into());
                 }
                 breach = &mut watch => {
                     let _ = child.kill().await;
-                    return Err(format!("{}. Feche outros apps e rode de novo", breach.message()));
+                    return Ok(Ended::Memory(breach.message()));
                 }
             }
         }
         let status = child.wait().await.map_err(|e| e.to_string())?;
-        run.finish(status.code())
+        run.finish(status.code()).map(Ended::Result)
     }
 
     /// Pede ao motor para parar (SIGTERM): ele mata a ferramenta da vez e
@@ -544,7 +598,19 @@ impl Mesa {
     }
 }
 
-/// Liga a flag e o trabalho atual enquanto o processo existe.
+/// Como uma volta do motor acabou.
+enum Ended {
+    Result(String),
+    /// O teto de memória derrubou tudo; o porquê.
+    Memory(String),
+}
+
+/// O motor caiu no meio e deixou anotado o que já tinha feito.
+fn resumable(saida: &Path) -> bool {
+    saida.join(".andamento").join("trabalho.json").is_file()
+}
+
+/// Liga a flag e o trabalho atual enquanto o motor trabalha.
 struct Running<'a>(&'a Mesa);
 
 impl<'a> Running<'a> {
@@ -645,8 +711,19 @@ fn needs_install(dir: &Path) -> bool {
 /// O que vai na linha de comando do motor depois do `motor.py`.
 fn motor_args(job: &MesaJob, work: &MesaWork) -> Result<Vec<String>, String> {
     let text = |t: &str| t.to_string();
-    let MesaWork::Run { completo, reempacotar, para } = work else {
-        return Ok(vec![text("recompilar"), job.guest_output.clone(), text("--eventos")]);
+    let effort = |esforco: &Option<String>| match esforco.as_deref() {
+        None => Ok(None),
+        Some(e @ ("N0" | "N1" | "N2" | "N3")) => Ok(Some(format!("--esforco={e}"))),
+        Some(_) => Err("esforço inválido".to_string()),
+    };
+    let (completo, reempacotar, para, esforco) = match work {
+        MesaWork::Run { completo, reempacotar, para, esforco } => (completo, reempacotar, para, effort(esforco)?),
+        MesaWork::Continue { esforco } => {
+            let mut args = vec![text("continuar"), job.guest_output.clone(), text("--eventos")];
+            args.extend(effort(esforco)?);
+            return Ok(args);
+        }
+        MesaWork::Rebuild => return Ok(vec![text("recompilar"), job.guest_output.clone(), text("--eventos")]),
     };
     let input = job.guest_input.clone().ok_or(NOT_COPIED)?;
     let mut args = vec![input, text("--saida"), job.guest_output.clone(), text("--eventos")];
@@ -662,6 +739,7 @@ fn motor_args(job: &MesaJob, work: &MesaWork) -> Result<Vec<String>, String> {
         }
         args.push(format!("--para={para}"));
     }
+    args.extend(esforco);
     Ok(args)
 }
 
@@ -738,7 +816,8 @@ fn zip_dir(src: &Path, dest: &Path) -> std::io::Result<u64> {
 
     let file = std::fs::File::create(dest)?;
     let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
-    for entry in walkdir::WalkDir::new(src).follow_links(false).sort_by_file_name() {
+    let ours = |e: &walkdir::DirEntry| e.depth() == 1 && e.file_name().to_str().is_some_and(|n| PRIVATE.contains(&n));
+    for entry in walkdir::WalkDir::new(src).follow_links(false).sort_by_file_name().into_iter().filter_entry(|e| !ours(e)) {
         let entry = entry.map_err(std::io::Error::other)?;
         let rel = entry.path().strip_prefix(src).map_err(std::io::Error::other)?;
         if rel.as_os_str().is_empty() {
@@ -821,7 +900,7 @@ mod tests {
     fn the_command_line_asks_for_the_right_work() {
         let (dir, mesa) = scratch("args");
         let (id, entrada) = mesa.new_job("ola.c").unwrap();
-        let run = |para: Option<&str>| MesaWork::Run { completo: false, reempacotar: true, para: para.map(str::to_string) };
+        let run = |para: Option<&str>| MesaWork::Run { completo: false, reempacotar: true, para: para.map(str::to_string), esforco: None };
         assert!(motor_args(&mesa.job(&id), &run(None)).unwrap_err().contains("não terminou de copiar"));
         std::fs::write(entrada.join("ola.c"), b"int main(void){return 0;}").unwrap();
         let job = mesa.job(&id);
@@ -829,8 +908,12 @@ mod tests {
         assert_eq!(motor_args(&job, &run(None)).unwrap(), base);
         assert_eq!(motor_args(&job, &run(Some("windows"))).unwrap().last().map(String::as_str), Some("--para=windows"));
         assert!(motor_args(&job, &run(Some("modulo:trasar:asar_dir:any"))).is_ok());
-        let all = MesaWork::Run { completo: true, reempacotar: false, para: None };
-        assert_eq!(motor_args(&job, &all).unwrap()[4..], ["--completo".to_string(), "--sem-reempacotar".to_string()]);
+        let all = |esforco: &str| MesaWork::Run { completo: true, reempacotar: false, para: None, esforco: Some(esforco.into()) };
+        assert_eq!(motor_args(&job, &all("N0")).unwrap()[4..], ["--completo".to_string(), "--sem-reempacotar".to_string(), "--esforco=N0".to_string()]);
+        assert!(motor_args(&job, &all("N9")).is_err());
+        let saida = format!("/workspace/mesa/{id}/saida");
+        assert_eq!(motor_args(&job, &MesaWork::Continue { esforco: None }).unwrap(), ["continuar".to_string(), saida.clone(), "--eventos".into()]);
+        assert_eq!(motor_args(&job, &MesaWork::Continue { esforco: Some("N1".into()) }).unwrap()[3..], ["--esforco=N1".to_string()]);
         for bad in ["", "-x", "a b", "a;b", "../x", "A"] {
             assert!(motor_args(&job, &run(Some(bad))).is_err(), "{bad}");
         }
@@ -892,6 +975,10 @@ mod tests {
         std::fs::create_dir_all(saida.join("reempacotado")).unwrap();
         std::fs::write(saida.join("reempacotado/jogo-assinado.apk"), b"PK").unwrap();
         std::fs::write(saida.join("RELATORIO.txt"), "Resultado: automático\n").unwrap();
+        assert!(!mesa.jobs()[0].resumable);
+        std::fs::create_dir_all(saida.join(".andamento")).unwrap();
+        std::fs::write(saida.join(".andamento/trabalho.json"), "{}").unwrap();
+        assert!(mesa.jobs()[0].resumable);
         std::fs::write(saida.join("relatorio.json"), r#"{"resultado": "automatico", "nome": "APK Android", "motor_nome": "Unity (IL2CPP)"}"#).unwrap();
 
         let jobs = mesa.jobs();
@@ -905,6 +992,7 @@ mod tests {
 
         let report = mesa.report(&id).unwrap();
         assert!(report.text.unwrap().contains("automático"));
+        assert_eq!(report.files.len(), 3, "o que é só do motor não aparece: {:?}", report.files);
         assert_eq!(report.files[0].name, "reempacotado");
         assert!(report.files[0].dir && report.files[0].bytes == 2);
         assert_eq!(report.products.len(), 1, "relatório de um motor velho, sem `pronto`");
@@ -940,6 +1028,7 @@ mod tests {
         let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().unwrap().to_string()).collect();
         assert!(names.contains(&"reempacotado/jogo-assinado.apk".to_string()), "{names:?}");
         assert!(names.contains(&"RELATORIO.txt".to_string()));
+        assert!(!names.iter().any(|n| n.contains(".andamento")), "{names:?}");
 
         mesa.delete(&id).unwrap();
         assert!(mesa.jobs().is_empty());
@@ -975,22 +1064,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "roda o motor de verdade: TRECOMPI_PROOT, _RAIZ, _BINDS e _AMOSTRAS"]
     async fn the_real_motor_converts_rebuilds_and_stops() {
-        let var = |k: &str| std::env::var(k).unwrap_or_default();
-        let (root, samples) = (PathBuf::from(var("TRECOMPI_RAIZ")), PathBuf::from(var("TRECOMPI_AMOSTRAS")));
-        let mesa = std::sync::Arc::new(Mesa::new(RootfsExec {
-            proot: PathBuf::from(var("TRECOMPI_PROOT")),
-            loader: None,
-            rootfs: root.join("rootfs"),
-            workspace: root.join("workspace"),
-            proot_tmp: root.join("tmp"),
-            same_path_binds: var("TRECOMPI_BINDS").split(':').filter(|b| !b.is_empty()).map(PathBuf::from).collect(),
-        }));
-        let add = |name: &str| {
-            let (id, entrada) = mesa.new_job(name).unwrap();
-            std::fs::copy(samples.join(name), entrada.join(name)).unwrap();
-            id
-        };
-        let run = |para: Option<&str>| MesaWork::Run { completo: false, reempacotar: true, para: para.map(str::to_string) };
+        let mesa = real_mesa();
+        let add = |name: &str| add_sample(&mesa, name);
+        let run = |para: Option<&str>| MesaWork::Run { completo: false, reempacotar: true, para: para.map(str::to_string), esforco: None };
 
         let c = add("ola.c");
         let options = mesa.options(&c).await.unwrap();
@@ -1013,13 +1089,62 @@ mod tests {
         let mut events = mesa.subscribe();
         let job = tokio::spawn({
             let (mesa, z) = (mesa.clone(), z.clone());
-            async move { mesa.run(&z, MesaWork::Run { completo: true, reempacotar: true, para: None }).await }
+            async move { mesa.run(&z, MesaWork::Run { completo: true, reempacotar: true, para: None, esforco: None }).await }
         });
         while !matches!(events.recv().await, Ok(MesaEvent::Motor { event, .. }) if event["ev"] == "etapa" && event["id"].as_str().is_some_and(|i| i.starts_with("compilar"))) {}
         assert!(mesa.cancel());
         assert_eq!(job.await.unwrap().as_deref(), Ok("cancelado"));
         assert!(mesa.status().running.is_none());
         assert_eq!(mesa.report(&z).unwrap().data.unwrap()["resultado"], "cancelado");
+
+        assert!(mesa.jobs().iter().any(|j| j.id == z && j.resumable));
+        assert_eq!(mesa.run(&z, MesaWork::Continue { esforco: Some("N1".into()) }).await.as_deref(), Ok("automatico"));
+        let data = mesa.report(&z).unwrap().data.unwrap();
+        assert_eq!(data["esforco"]["nivel"], "N1");
+        assert!(mesa.run(&z, MesaWork::Continue { esforco: None }).await.unwrap_err().contains("não há trabalho parado"));
+    }
+
+    /// O teto de memória derruba o motor duas vezes; a Mesa continua sozinha
+    /// até o esforço caber. O jadx daqui é de mentira: com mais de um núcleo
+    /// ele pede mais da metade da RAM desta máquina.
+    #[tokio::test]
+    #[ignore = "roda o motor de verdade e enche a memória: TRECOMPI_PROOT, _RAIZ, _BINDS e _AMOSTRAS"]
+    async fn a_job_over_the_memory_ceiling_goes_on_with_less_effort() {
+        let mesa = real_mesa();
+        let hog = "#!/bin/sh\nwhile [ \"$1\" != -d ]; do shift; done\nn=$(nproc); echo \"nucleos $n\"\n\
+            [ $n -gt 1 ] && exec python3 -c 'import time; m = 1024 * int(next(l.split()[1] for l in open(\"/proc/meminfo\") if l.startswith(\"MemTotal\"))); b = bytearray(m * 6 // 10); time.sleep(60)'\n\
+            mkdir -p \"$2/sources\" && echo 'class A {}' >\"$2/sources/A.java\"\n";
+        write_exec(&mesa.exec.host_path("/root/.local/bin/jadx"), hog).unwrap();
+        let id = add_sample(&mesa, "codigo.dex");
+        let mut events = mesa.subscribe();
+        let work = MesaWork::Run { completo: false, reempacotar: true, para: Some("codigo".into()), esforco: Some("N2".into()) };
+        assert_eq!(mesa.run(&id, work).await.as_deref(), Ok("automatico"));
+        let mut stops = 0;
+        while let Ok(e) = events.try_recv() {
+            stops += u32::from(matches!(&e, MesaEvent::Log { line, .. } if line.contains("Continuo de onde parou")));
+        }
+        assert_eq!(stops, 2, "4 núcleos, 2 e depois 1");
+        assert!(!mesa.jobs().iter().any(|j| j.id == id && j.resumable));
+    }
+
+    fn real_mesa() -> std::sync::Arc<Mesa> {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        let root = PathBuf::from(var("TRECOMPI_RAIZ"));
+        std::sync::Arc::new(Mesa::new(RootfsExec {
+            proot: PathBuf::from(var("TRECOMPI_PROOT")),
+            loader: None,
+            rootfs: root.join("rootfs"),
+            workspace: root.join("workspace"),
+            proot_tmp: root.join("tmp"),
+            same_path_binds: var("TRECOMPI_BINDS").split(':').filter(|b| !b.is_empty()).map(PathBuf::from).collect(),
+        }))
+    }
+
+    fn add_sample(mesa: &Mesa, name: &str) -> String {
+        let samples = PathBuf::from(std::env::var("TRECOMPI_AMOSTRAS").unwrap_or_default());
+        let (id, entrada) = mesa.new_job(name).unwrap();
+        std::fs::copy(samples.join(name), entrada.join(name)).unwrap();
+        id
     }
 
     fn scratch(name: &str) -> (PathBuf, Mesa) {

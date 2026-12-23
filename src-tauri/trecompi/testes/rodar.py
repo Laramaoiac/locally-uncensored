@@ -182,10 +182,11 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("site.tar.gz", "apk", "automatico", tem("apk", "assets/www/js/jogo.js"), ""),
     ("pasta-do-site", "apk", "automatico", tem("apk", "assets/www/js/jogo.js"), ""),
     ("site-react.zip", "web", "automatico", tem("web", "index.html", sem=("main.tsx",)), "npm"),
+    ("site-react.zip", "apk", "semiautomatico", manual("precisa de internet"), "npm sem-rede"),
     ("site-com-dist.zip", "apk", "automatico", tem("apk", "assets/www/index.html", "assets/www/app.js", sem=("src/", "dist/")), ""),
     ("app.asar", "apk", "automatico", tem("apk", "assets/www/js/jogo.js"), ""),
     ("rpgmaker-mv.zip", "apk", "automatico", tem("apk", "assets/www/js/rpg_core.js"), ""),
-    ("jogo.love", "apk", "automatico", tem("apk", "assets/game.love"), "@love"),
+    ("jogo.love", "apk", "automatico", tem("apk", "assets/main.lua", "assets/conf.lua", sem=("assets/game.love", "assets/a/main.lua")), "@love"),
     ("jogo.love", "codigo", "automatico", None, ""),
     ("jogo.pck", "recursos", "automatico", None, ""),
     ("dados.rpa", "recursos", "automatico", None, ""),
@@ -229,6 +230,9 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("unreal-pc.zip", None, "automatico", pasta("unreal/arquivos/Jogo/Content/Textos/pt.txt"), "repak extrair"),
     ("unreal-obb.xapk", "recursos", "automatico", pasta("unreal/arquivos/Jogo/Config/DefaultGame.ini"), "repak apktool"),
     ("jogo.nsp", None, "manual", manual("seu próprio console"), ""),
+    ("resources.gpak", "recursos", "automatico", conteudo("recursos/data/classes.gon", "vida 30"), ""),
+    ("cortado.gpak", None, "manual", etapa("gpak", "falhou", "cortado"), ""),
+    ("jogo-gpak", None, "semiautomatico", conteudo("recursos/data/classes.gon", "vida 30"), ""),
     ("roteador.img", "recursos", "automatico", pasta("extraido/etc/hostname"), "extrair"),
     ("captura.pcap", None, "semiautomatico", pasta("estrutura.txt"), "kaitai"),
     ("pasta-do-isaac", None, "semiautomatico", manual("tboi-recomp"), "r2"),
@@ -243,7 +247,9 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
 
 def ha(precisa):
     for f in precisa.split():
-        if f == "@ruffle":
+        if f == "sem-rede":
+            ok = True
+        elif f == "@ruffle":
             ok = os.path.isdir(os.environ.get("MOTOR_RUFFLE_WEB", "/opt/bench/ruffle/web/selfhosted"))
         elif f == "@sdk":
             ok = os.path.isfile(os.path.join(os.environ.get("RENPY_SDK", "/opt/bench/renpy-sdk"), "renpy.sh"))
@@ -269,7 +275,8 @@ def caso(c):
     saida = os.path.join(PASTA, "saidas", re.sub(r"\W+", "-", nome))
     shutil.rmtree(saida, ignore_errors=True)
     t0 = time.time()
-    r = subprocess.run([sys.executable, "-I", MOTOR, alvo, *(["--para", para] if para else []), "--saida", saida], env=AMBIENTE, stdout=subprocess.PIPE,
+    r = subprocess.run([sys.executable, "-I", MOTOR, alvo, *(["--para", para] if para else []), *(["--sem-rede"] if "sem-rede" in precisa else []),
+                        "--saida", saida], env=AMBIENTE, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=900)
     t = time.time() - t0
     try:
@@ -315,6 +322,77 @@ def cancelar():
     return "cancelar", "ok", "", time.time() - t0
 
 
+JADX_FALSO = r"""#!/bin/sh
+while [ "$1" != -d ]; do shift; done
+n=$(nproc)
+echo "rodei com $n nucleos"
+case "$JADX_FALSO" in
+  memoria) [ $n -gt $CABE ] && kill -9 $$ ;;
+  parado) [ $n -gt $CABE ] && sleep 1000 ;;
+  teimoso) trap '' TERM; while :; do :; done ;;
+  esquenta) echo 3 >"$MOTOR_CALOR"; sleep 1; echo "agora $(nproc)"; echo 0 >"$MOTOR_CALOR"; sleep 1; echo "depois $(nproc)" ;;
+esac
+mkdir -p "$2/sources" && echo 'class A {}' >"$2/sources/A.java"
+"""
+
+
+def vigiado(nome, modo, espera, olhar, calor=None, **amb):
+    """O motor com um jadx de mentira que dá trabalho. OLHAR recebe o relatório e o texto dos logs."""
+    pasta, t0 = os.path.join(PASTA, "saidas", "vigia-" + nome), time.time()
+    shutil.rmtree(pasta, ignore_errors=True)
+    os.makedirs(os.path.join(pasta, "bin"))
+    with open(os.path.join(pasta, "bin", "jadx"), "w") as f:
+        f.write(JADX_FALSO)
+    os.chmod(os.path.join(pasta, "bin", "jadx"), 0o755)
+    arq_calor = os.path.join(pasta, "calor")
+    if calor is not None:
+        with open(arq_calor, "w") as f:
+            f.write(str(calor))
+    saida = os.path.join(pasta, "saida")
+    env = {**AMBIENTE, "PATH": os.path.join(pasta, "bin") + ":" + AMBIENTE["PATH"], "MOTOR_CEREBRO": os.path.join(pasta, "memoria"), "MOTOR_PASSO": "0.2",
+           "MOTOR_CALOR": arq_calor, "JADX_FALSO": modo, "CABE": "1", **amb}
+    try:
+        p = subprocess.Popen([sys.executable, "-I", MOTOR, os.path.join(PASTA, "amostras", "codigo.dex"), "--para", "codigo", "--saida", saida], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        if modo == "esfria":
+            time.sleep(1.5)
+            with open(arq_calor, "w") as f:
+                f.write("0")
+        texto = p.communicate(timeout=60)[0].decode(errors="replace")
+        with open(os.path.join(saida, "relatorio.json"), encoding="utf-8") as f:
+            r = json.load(f)
+        exigir(r["resultado"] == espera, f"deu {r['resultado']}, esperava {espera}: {texto[-900:]}")
+        logs = [n + "\n" + open(os.path.join(saida, "logs", n), encoding="utf-8", errors="replace").read() for n in sorted(os.listdir(os.path.join(saida, "logs")))]
+        olhar(r, "\n".join(logs) + texto)
+    except (Falhou, OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as x:
+        return "vigia " + nome, "ERRO", f"{type(x).__name__} {x}", time.time() - t0
+    return "vigia " + nome, "ok", "", time.time() - t0
+
+
+def disse(*textos, sem=()):
+    def f(r, t):
+        for x in textos:
+            exigir(x in t, f"faltou {x!r} em: {t[-1500:]}")
+        for x in sem:
+            exigir(x not in t, f"não devia ter {x!r}")
+    return f
+
+
+def vigia():
+    """O motor cuidando de um comando: sem memória, travado, fora do tempo, aparelho quente. Precisa de 4 núcleos."""
+    if len(os.sched_getaffinity(0)) < 4:
+        return [("vigia", "pulado", "menos de 4 núcleos", 0)]
+    casos = [
+        ("memória", "memoria", "automatico", disse("rodei com 4", "rodei com 2", "rodei com 1 ", "com menos esforço"), None, {}),
+        ("travado", "parado", "automatico", disse("sem trabalhar nem escrever nada", "rodei com 1 "), None, {"MOTOR_PARADO": "1"}),
+        ("teimoso", "teimoso", "falhou", disse("parado pelo motor: passou de"), None, {"MOTOR_TEMPO_MAX": "1"}),
+        ("quente", "", "automatico", disse("O aparelho está quente: sigo com 2 núcleos", "rodei com 2"), 2, {}),
+        ("esquenta", "esquenta", "automatico", disse("rodei com 4", "muito quente: sigo com 1 núcleo.", "agora 1", "depois 4"), 0, {}),
+        ("esfria", "esfria", "automatico", disse("espero esfriar", "rodei com 4"), 3, {}),
+    ]
+    return [vigiado(*c[:4], calor=c[4], **c[5]) for c in casos]
+
+
 def main():
     filtro = sys.argv[2:]
     if not os.path.isdir(os.path.join(PASTA, "amostras")):
@@ -322,7 +400,8 @@ def main():
     casos = [c for c in CASOS if not filtro or any(f in c[0] or f == c[1] for f in filtro)]
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("TESTES_JUNTOS", os.cpu_count() or 2))) as ex:
         parada = ex.submit(cancelar) if not filtro or "cancelar" in filtro else None
-        r = list(ex.map(caso, casos)) + ([parada.result()] if parada else [])
+        vigias = ex.submit(vigia) if not filtro or "vigia" in filtro else None
+        r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else [])
     for nome, estado, porque, t in r:
         if estado != "ok" or os.environ.get("TESTES_TUDO"):
             print(f"{estado:<7}{nome:<32}{t:5.1f}s  {porque}")

@@ -15,6 +15,8 @@ export interface MesaJob {
   result: MesaResult | null
   kindName: string | null
   engine: string | null
+  /** Parou no meio (cancelado, ou o app fechou) e dá para continuar. */
+  resumable: boolean
 }
 
 export interface MesaStatus {
@@ -107,6 +109,9 @@ export interface MesaReportData {
   resultado?: MesaResult
   segundos?: number
   completo?: boolean
+  esforco?: { nivel: string; nome: string; nucleos: number }
+  /** Comandos que a rodada interrompida já tinha terminado. */
+  aproveitados?: number
 }
 
 export interface MesaReport {
@@ -150,6 +155,21 @@ export function resultText(result: string | null | undefined): string {
   if (!result) return 'Ainda não rodou'
   return RESULT_TEXT[result as MesaResult] ?? result
 }
+
+/** Como o trabalho está, na lista. */
+export function jobText(job: MesaJob): string {
+  if (!job.resumable) return resultText(job.result)
+  return job.result === 'cancelado' ? 'Cancelado: dá para continuar' : 'Parou no meio: dá para continuar'
+}
+
+/** Quanto o motor pode gastar do celular; vazio deixa ele medir. */
+export const EFFORTS: { id: string; nome: string; texto: string }[] = [
+  { id: '', nome: 'Automático', texto: 'mede o celular e diminui se ele esquentar' },
+  { id: 'N0', nome: 'Leve', texto: 'esquenta menos e deixa o celular livre; demora mais' },
+  { id: 'N1', nome: 'Médio', texto: 'metade dos núcleos' },
+  { id: 'N2', nome: 'Forte', texto: 'todos os núcleos que a memória aguenta' },
+  { id: 'N3', nome: 'Máximo', texto: 'tenta todos os jeitos e espera cada etapa por até 12 h' },
+]
 
 /** Aplica um evento do motor ao que a tela mostra. Puro. */
 export function applyMotorEvent(run: MesaRun, event: MotorEvent): MesaRun {
@@ -216,12 +236,12 @@ export function runBlocker(status: MesaStatus | null, job: MesaJob): string | nu
 /** O texto do botão principal. */
 export function runLabel(job: MesaJob, option: MesaOption | null): string {
   if (option) return `Converter: ${option.nome}`
-  return job.result ? 'Rodar de novo' : 'Rodar o motor'
+  return job.result || job.resumable ? 'Rodar de novo' : 'Rodar o motor'
 }
 
 /** A pasta onde o terminal abre: o resultado, se já existe, senão o trabalho. */
 export function terminalDir(job: MesaJob): string {
-  return job.result ? job.guestOutput : job.guestDir
+  return job.result || job.resumable ? job.guestOutput : job.guestDir
 }
 
 export const MESA_EVENT = 'trecompi://mesa'

@@ -10,6 +10,9 @@
  * outro". A tela mostra em que o arquivo pode virar (`mesa_options`), converte
  * só para o destino escolhido, conta o que o cérebro decidiu, entrega cada
  * arquivo pronto e monta de novo um APK editado (`mesa_rebuild`).
+ *
+ * Do PDF "Pipeline de Port v2.2" (23.12.2026): o esforço que a pessoa escolhe
+ * e o trabalho que parou no meio e continua (`mesa_continue`).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -86,6 +89,7 @@ const JOB: MesaJob = {
   result: null,
   kindName: null,
   engine: null,
+  resumable: false,
 }
 
 const REPORT: MesaReport = {
@@ -146,6 +150,7 @@ function fakeInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknow
     case 'mesa_options':
       return optionsReply()
     case 'mesa_rebuild':
+    case 'mesa_continue':
     case 'mesa_run':
       return new Promise((resolve) => {
         finishRun = resolve as (r: string) => void
@@ -224,7 +229,7 @@ describe('a aba Mesa', () => {
     fireEvent.click(screen.getByTestId('m-mesa-reempacotar'))
     fireEvent.click(screen.getByTestId('m-mesa-completo'))
     await act(async () => fireEvent.click(screen.getByTestId('m-mesa-run')))
-    expect(calls.find(([c]) => c === 'mesa_run')?.[1]).toEqual({ job: JOB.id, completo: false, reempacotar: false, para: null })
+    expect(calls.find(([c]) => c === 'mesa_run')?.[1]).toEqual({ job: JOB.id, completo: false, reempacotar: false, para: null, esforco: null })
     expect(screen.getByTestId('m-mesa-run').textContent).toBe('Motor rodando…')
     expect(native.watch.at(-1)).toEqual({ on: true, key: 'mesa' })
 
@@ -310,6 +315,29 @@ describe('a aba Mesa', () => {
     expect(screen.queryByTestId('m-mesa-options')).toBeNull()
     expect(screen.getByTestId('m-mesa-job').textContent).toContain('o motor não reconheceu o arquivo')
     expect((screen.getByTestId('m-mesa-run') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('continua o trabalho que parou no meio, com o esforço escolhido', async () => {
+    status = { ...BASE, jobs: [{ ...JOB, resumable: true }] }
+    await mount()
+    expect(screen.getByTestId(`m-mesa-job-${JOB.id}`).textContent).toContain('Parou no meio: dá para continuar')
+    // Começar de novo continua possível, mas não é o botão principal.
+    expect(screen.getByTestId('m-mesa-run').textContent).toBe('Rodar de novo')
+    expect(screen.getByTestId('m-mesa-run').className).not.toContain('m-mesa-primary')
+
+    fireEvent.change(screen.getByTestId('m-mesa-esforco'), { target: { value: 'N0' } })
+    expect(screen.getByTestId('m-mesa-job').textContent).toContain('esquenta menos')
+    await act(async () => fireEvent.click(screen.getByTestId('m-mesa-continue')))
+    expect(calls.find(([c]) => c === 'mesa_continue')?.[1]).toEqual({ job: JOB.id, esforco: 'N0' })
+    expect(calls.some(([c]) => c === 'mesa_run')).toBe(false)
+    status = { ...BASE, jobs: [{ ...JOB, result: 'automatico' }] }
+    await act(async () => finishRun?.('automatico'))
+    await flush()
+    expect(screen.queryByTestId('m-mesa-resume')).toBeNull()
+
+    await act(async () => fireEvent.click(screen.getByTestId('m-mesa-run')))
+    expect(calls.find(([c]) => c === 'mesa_run')?.[1]).toMatchObject({ job: JOB.id, esforco: 'N0' })
+    await act(async () => finishRun?.('automatico'))
   })
 
   it('monta de novo o APK editado sem apagar o que a pessoa mudou', async () => {
@@ -411,5 +439,6 @@ describe('o que a tela calcula', () => {
     expect(runBlocker(BASE, JOB)).toBeNull()
     expect(terminalDir(JOB)).toBe(JOB.guestDir)
     expect(terminalDir({ ...JOB, result: 'manual' })).toBe(JOB.guestOutput)
+    expect(terminalDir({ ...JOB, resumable: true })).toBe(JOB.guestOutput)
   })
 })

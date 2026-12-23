@@ -170,6 +170,11 @@ def bola():
     return formatos.png(32, 32, p)
 
 
+def gpak(arquivos):
+    itens = [(n.encode(), d.encode() if isinstance(d, str) else d) for n, d in arquivos.items()]
+    return struct.pack("<I", len(itens)) + b"".join(struct.pack("<H", len(n)) + n + struct.pack("<I", len(d)) for n, d in itens) + b"".join(d for _, d in itens)
+
+
 def swf(largura=320, altura=240, cor=b"\x20\x40\xa0"):
     """Um SWF 6 de um quadro: só o fundo."""
     def bits(n, *vs):
@@ -431,6 +436,10 @@ def criar(pasta):
     grava("jogo.nsp", pfs0({"0123456789abcdef0123456789abcdef.nca": os.urandom(4096), "a.tik": os.urandom(704)}))
     # Uma captura de rede de verdade, com um pacote: o motor não converte, mas descreve.
     grava("captura.pcap", struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + struct.pack("<IIII", 1700000000, 0, 14, 14) + b"\xff" * 6 + b"\2" * 6 + b"\x08\x06")
+    recursos = gpak({"data\\classes.gon": "vida 30\n", "swfs/gato.swf": swf(), "vazio.txt": ""})
+    grava("resources.gpak", recursos)
+    grava("cortado.gpak", recursos[:-20])
+    solta("jogo-gpak", {"Mewgenics.exe": b"MZ" + b"\0" * 62, "resources.gpak": recursos})
     solta("pasta-do-isaac", {"isaac-ng.exe": b"MZ" + b"\0" * 62, "resources/leia.txt": "dados"})
     if shutil.which("repak"):
         solta("jogo-unreal", {"Jogo/Content/Textos/pt.txt": "Olá", "Jogo/Config/DefaultGame.ini": "[/Script/Jogo]\nVida=3\n"})

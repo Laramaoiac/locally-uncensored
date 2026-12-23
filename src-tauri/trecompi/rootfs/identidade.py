@@ -7,6 +7,7 @@ import tarfile
 import time
 import zipfile
 
+import formatos
 from formatos import HERMES_MAGIC, u16, u32, versao_pyc
 from nucleo import ler_cabeca
 
@@ -69,7 +70,8 @@ PALPITES = tuple((re.compile(e, re.I), k, n) for e, k, n in (
     (r"(^|/)(app\.asar|package\.nw)$", "web", "jogo ou app HTML5 (Electron ou NW.js)"),
     (r"\.pck$", "godot", "jogo Godot"), (r"\.love$|(^|/)main\.lua$", "love", "jogo LÖVE"),
     (r"\.rpa$", "rpa", "arquivos do Ren'Py"), (r"\.(apk|xapk|apks|apkm)$", "apk", "APK"), (r"\.(ccn|ccj)$", "clickteam", "jogo Clickteam"),
-    (r"(^|/)Content/Paks/.+\.pak$", "unreal_pak", "jogo Unreal"), (r"\.swf$", "swf", "Flash"), (r"\.aab$", "aab", "AAB"), (r"\.ipa$", "ipa", "IPA"), (r"\.wwd$", "wwd", "níveis WAP32")))
+    (r"(^|/)Content/Paks/.+\.pak$", "unreal_pak", "jogo Unreal"), (r"\.swf$", "swf", "Flash"), (r"\.aab$", "aab", "AAB"), (r"\.ipa$", "ipa", "IPA"), (r"\.wwd$", "wwd", "níveis WAP32"),
+    (r"\.gpak$", "gpak", "recursos de jogo (.gpak)")))
 
 
 def projeto_de(nomes, ler=lambda n: b""):
@@ -337,6 +339,10 @@ def _pelo_cabecalho(caminho):
     if ext == ".wwd":
         r.update(tipo="wwd", nome="Nível WAP32 (.WWD)")
         r["evidencias"].append("extensão .wwd")
+        return r
+    if ext == ".gpak" and 0 < u32(cab, 0) <= formatos.GPAK_MAX and cab[6:7].isascii() and cab[6:7].isalnum():
+        r.update(tipo="gpak", nome="Recursos de jogo (.gpak)")
+        r["evidencias"].append(f"índice de {u32(cab, 0)} arquivos")
         return r
     if ext == ".pak" and b"\xe1\x12\x6f\x5a" in _fim(caminho, 300):
         r.update(tipo="unreal_pak", nome="Pacote de jogo Unreal (.pak)", motor_jogo="unreal")
@@ -651,6 +657,8 @@ def analisar_pasta(pasta, limite=50000):
                 tipo = "bundle_js"
             elif low.endswith(".wwd"):
                 tipo = "wwd"
+            elif low.endswith(".gpak"):
+                tipo = "gpak"
             elif low.endswith((".aab", ".ipa", ".jar", ".asar")):
                 tipo = "pacote"
             elif low.endswith(".pak"):

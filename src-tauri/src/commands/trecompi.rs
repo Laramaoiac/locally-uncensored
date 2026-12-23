@@ -722,9 +722,23 @@ pub async fn mesa_options(state: State<'_, Trecompi>, job: String) -> Result<Val
 /// destino. As etapas chegam por `trecompi://mesa`; volta com o resultado
 /// (automatico, semiautomatico, manual, falhou ou cancelado).
 #[tauri::command]
-pub async fn mesa_run(state: State<'_, Trecompi>, job: String, completo: Option<bool>, reempacotar: Option<bool>, para: Option<String>) -> Result<String, String> {
-    let work = MesaWork::Run { completo: completo.unwrap_or(false), reempacotar: reempacotar.unwrap_or(true), para };
+pub async fn mesa_run(
+    state: State<'_, Trecompi>,
+    job: String,
+    completo: Option<bool>,
+    reempacotar: Option<bool>,
+    para: Option<String>,
+    esforco: Option<String>,
+) -> Result<String, String> {
+    let work = MesaWork::Run { completo: completo.unwrap_or(false), reempacotar: reempacotar.unwrap_or(true), para, esforco };
     state.mesa.run(&job, work).await
+}
+
+/// Segue um trabalho que parou no meio (cancelado, ou o Android fechou o app)
+/// sem refazer o que já terminou.
+#[tauri::command]
+pub async fn mesa_continue(state: State<'_, Trecompi>, job: String, esforco: Option<String>) -> Result<String, String> {
+    state.mesa.run(&job, MesaWork::Continue { esforco }).await
 }
 
 /// Monta e assina de novo o APK do trabalho, com o que a pessoa editou.

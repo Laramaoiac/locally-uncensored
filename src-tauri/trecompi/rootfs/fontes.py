@@ -16,7 +16,7 @@ import jogos
 import provas
 from formatos import seguro
 from identidade import C_EXT, FORA_FONTE, H_EXT, MIDIAS, nomes_da_pasta, projeto_de
-from nucleo import Falha, Rota, achar, contar_arquivos, tamanho_legivel, tem_arquivos, threads
+from nucleo import Falha, Rota, achar, contar_arquivos, tamanho_legivel, tem_arquivos
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
 ZIG = {"linux-arm64": "aarch64-linux-musl", "linux-x86_64": "x86_64-linux-musl", "windows-x86_64": "x86_64-windows-gnu", "windows-arm64": "aarch64-windows-gnu",
@@ -304,7 +304,7 @@ class Fontes:
                     return o, c, padrao, t
                 primeiro = primeiro or t
             return None, c, None, primeiro
-        with open(log, "a") as g, concurrent.futures.ThreadPoolExecutor(threads()) as ex:
+        with open(log, "a") as g, concurrent.futures.ThreadPoolExecutor(self.fios()) as ex:
             r = list(ex.map(unidade, enumerate(unidades)))
             for o, c, padrao, t in r:
                 g.write(f"== {p.rel.get(c, os.path.basename(c))} [{alvo} {perfil['o']}]: {padrao or 'não compilou'}\n{t}")
@@ -437,7 +437,7 @@ class Fontes:
         shutil.copytree(alvo, raiz, ignore=shutil.ignore_patterns("node_modules", ".git"))
         trava = os.path.exists(os.path.join(raiz, "package-lock.json"))
         if self.externa("npm", "Baixar o que o site usa (npm)", ["npm", "ci" if trava else "install", "--no-audit", "--no-fund"], precisa=["npm"], cwd=raiz, principal=False,
-                        dica_falha="Precisa de internet.") and \
+                        rede="o npm baixa as bibliotecas do site", dica_falha="Precisa de internet.") and \
                 self.externa("npm-build", "Montar o site (npm run build)", ["npm", "run", "build"], precisa=["npm"], cwd=raiz):
             jogo = self.achar_jogo(raiz)
             if jogo:
@@ -462,6 +462,7 @@ class Fontes:
         argv = ["sh", gw] if gw else ["gradle"]
         if self.externa("gradle", "Montar o projeto Android (Gradle)", [*argv, "--no-daemon", "assembleDebug", *([f"-Pandroid.aapt2FromMavenOverride={aapt2}"] if aapt2 else [])],
                         precisa=["aapt2"] if gw else ["gradle", "aapt2"], cwd=cwd, sucesso=lambda: bool(apks_de(cwd)),
+                        rede="o Gradle baixa as bibliotecas do projeto",
                         dica_falha="Na primeira vez o Gradle baixa o Android Gradle Plugin e as bibliotecas: precisa de internet."):
             dest = os.path.join(self.dir("pronto"), self.nome_base() + ".apk")
             shutil.copy(max(apks_de(cwd), key=os.path.getsize), dest)
@@ -554,7 +555,7 @@ class Fontes:
                 if os.path.exists(dest):
                     os.remove(dest)
                 return f"== {n}\n{r.stdout.decode(errors='replace')}\n"
-            with open(log, "a") as g, concurrent.futures.ThreadPoolExecutor(threads()) as ex:
+            with open(log, "a") as g, concurrent.futures.ThreadPoolExecutor(self.fios()) as ex:
                 ruins = [t for t in ex.map(um, arqs) if t]
                 g.writelines(ruins)
             if len(ruins) == len(arqs):
