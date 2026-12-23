@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- NxExtractor na linha de comando do Linux: o núcleo do projeto, sem a
+       janela do Windows. /p:Fonte=PASTA aponta para o código do repositório. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>nxextractor</AssemblyName>
+    <RootNamespace>NxExtractor</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <DebugType>none</DebugType>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs;Textos.cs" />
+    <Compile Include="$(Fonte)/Converter.cs;$(Fonte)/Extractor.cs;$(Fonte)/FirmwarePatcher.cs" />
+    <Compile Include="$(Fonte)/Ncz.cs;$(Fonte)/Nup.cs;$(Fonte)/NxFormat.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="LibHac" Version="$(LibHacVersion)" />
+    <PackageReference Include="ZstdSharp.Port" Version="$(ZstdSharpVersion)" />
+  </ItemGroup>
+
+</Project>

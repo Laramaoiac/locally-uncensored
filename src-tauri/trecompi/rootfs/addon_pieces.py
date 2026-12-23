@@ -52,7 +52,7 @@ KEY_SALT = "1"
 EXPLICIT_VARS = {
     "ADDON_ALL_STEPS", "ADDON_STEPS", "ADDON_DEPS", "ADDON_REPOS", "ADDON_REV", "ADDON_REVS",
     "ADDON_MODE", "ADDON_RESULTS", "HERE", "FULL_REPOS", "REPO_SOURCE", "REPO_BRANCH",
-    "SUBMODULE_REPOS", "REPO_DROP", "GITHUB_OWNER",
+    "SUBMODULE_REPOS", "REPO_DROP", "GITHUB_OWNER", "REPO_TAG",
 }
 # O que todo passo usa, fora a função da etapa.
 BASE_ROOTS = ("addons_steps", "addons_cleanup", "addon_env", "run_step", "record")
@@ -64,6 +64,8 @@ EXCLUDE = (
     "mnt", "proc", "sys", "dev", "run",
 )
 OVERLAY_OPTS = "redirect_dir=off,metacopy=off,index=off"
+# Uma etapa parada não pode gastar o tempo do job inteiro (o ImHex, a mais lenta, leva menos da metade disto).
+STEP_LIMIT = 100 * 60
 
 DUMP = r"""
 set -euo pipefail
@@ -179,13 +181,15 @@ class Scripts:
 
     def repo_spec(self, r):
         source = self.assoc("REPO_SOURCE").get(r) or f"{self.scalar('GITHUB_OWNER')}/{r}"
-        return {
+        spec = {
             "name": r,
             "url": f"https://github.com/{source}.git",
             "branch": self.assoc("REPO_BRANCH").get(r, ""),
             "submodules": r in self.array("SUBMODULE_REPOS"),
             "drop": self.assoc("REPO_DROP").get(r, ""),
         }
+        tag = self.assoc("REPO_TAG").get(r)
+        return {**spec, "tag": tag} if tag else spec
 
     def code(self, step):
         """O hash do código da etapa e de tudo o que ele alcança."""
@@ -218,14 +222,36 @@ class Scripts:
         return sha256_json(material)
 
 
+def newest_tag(refs):
+    """De {ref: commit} das tags, o commit da versão mais nova. As de teste
+    (rc, beta…) só contam se não houver outra."""
+    best = None
+    for ref, sha in refs.items():
+        name = ref.removeprefix("refs/tags/")
+        if name.endswith("^{}"):
+            continue
+        trial = re.search(r"rc|alpha|beta|pre|dev|test", name, re.I) is not None
+        rank = (not trial, [int(n) for n in re.findall(r"\d+", name)])
+        if best is None or rank > best[0]:
+            best = (rank, refs.get(ref + "^{}", sha))
+    return best[1] if best else None
+
+
 def remote_head(spec):
-    """O commit da ponta do branch do repositório (o padrão, sem branch)."""
+    """O commit da ponta do branch do repositório (o padrão, sem branch) ou,
+    com "tag", o da versão mais nova."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     refs = [f"refs/heads/{spec['branch']}", "HEAD"] if spec["branch"] else ["HEAD"]
+    if spec.get("tag"):
+        refs = [f"refs/tags/{spec['tag']}"]
     for attempt in range(1, 4):
         r = subprocess.run(["git", "ls-remote", spec["url"], *refs], capture_output=True, text=True, env=env, timeout=120)
         if r.returncode == 0:
             found = dict(reversed(line.split("\t", 1)) for line in r.stdout.splitlines() if "\t" in line)
+            if spec.get("tag"):
+                sha = newest_tag(found)
+                if sha:
+                    return sha
             for ref in refs:
                 if ref in found:
                     return found[ref]
@@ -252,6 +278,9 @@ def compute_keys(sc, base_version, bench_repos, steps=None):
         missing = []
         if s == "repos":
             missing = [sc.repo_spec(r) for r in sc.array("FULL_REPOS") if r not in present]
+        elif s == "repos2":
+            ready = sc.array("MESA_SO_PRONTOS")
+            missing = [sc.repo_spec(r) for r in sc.array("MESA_REPOS") if r not in present and r not in ready]
         deps = sc.deps(s)
         for d in deps:
             if d not in keys:
@@ -278,7 +307,7 @@ def compute_keys(sc, base_version, bench_repos, steps=None):
 
 def bench_repos_of(lower, sc):
     wb = os.path.join(lower, "opt/workbench")
-    return [r for r in sc.array("FULL_REPOS") if os.path.lexists(os.path.join(wb, r))]
+    return [r for r in sc.array("FULL_REPOS") + sc.array("MESA_REPOS") if os.path.lexists(os.path.join(wb, r))]
 
 
 # ─── O pacote anterior ──────────────────────────────────────────────────────
@@ -327,12 +356,15 @@ def sh(cmd, **kw):
 
 
 def mount_overlay(lowers, target, upper=None, workdir=None):
-    opts = "lowerdir=" + ":".join(lowers)
+    # As camadas entram só pelo nome, a partir da pasta delas: com dezenas de
+    # etapas, os caminhos inteiros passariam dos 4096 bytes que o mount aceita.
+    here = os.path.dirname(lowers[0])
+    opts = "lowerdir=" + ":".join(os.path.basename(p) if os.path.dirname(p) == here else p for p in lowers)
     if upper:
         opts += f",upperdir={upper},workdir={workdir}"
     else:
         opts = "ro," + opts
-    sh(["mount", "-t", "overlay", "overlay", "-o", f"{opts},{OVERLAY_OPTS}", target])
+    sh(["mount", "-t", "overlay", "overlay", "-o", f"{opts},{OVERLAY_OPTS}", target], cwd=here)
 
 
 def kill_inside(root):
@@ -403,7 +435,12 @@ class Chroot:
             *(f"{k}={v}" for k, v in env.items()),
             "/bin/bash", "/mnt/trecompi/addons.sh",
         ]
-        return subprocess.run(cmd).returncode
+        try:
+            return subprocess.run(cmd, timeout=STEP_LIMIT).returncode
+        except subprocess.TimeoutExpired:
+            log(f"a etapa passou de {STEP_LIMIT // 60} minutos: interrompida")
+            kill_inside(self.merged)
+            return 124
 
     def __exit__(self, *exc):
         umount_all(self.merged)
@@ -670,7 +707,8 @@ def build(a):
     with Chroot(lowers, up, ovl, merged, scripts) as ch:
         with open(os.path.join(merged, "tmp/addon-results.txt"), "w") as f:
             f.write("\n".join(results) + "\n")
-        if ch.run({"ADDON_MODE": "finish", "ADDON_RESULTS": "/tmp/addon-results.txt"}) != 0:
+        packed = " ".join(f"{r}={sha}" for p in pieces for r, sha in p.get("revs", {}).items())
+        if ch.run({"ADDON_MODE": "finish", "ADDON_RESULTS": "/tmp/addon-results.txt", "ADDON_REVS": packed}) != 0:
             die("addons.sh (finish) falhou")
         shutil.copy(os.path.join(merged, "opt/workbench/COMPLEMENTOS.txt"), status_txt)
     strip_excluded(up)

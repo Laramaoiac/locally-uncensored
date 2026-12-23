@@ -30,6 +30,8 @@ die() { printf 'addons.sh: %s\n' "$*" >&2; exit 1; }
 . "$HERE/full.sh"
 # shellcheck source=repos.sh
 . "$HERE/repos.sh"
+# shellcheck source=ferramentas.sh
+. "$HERE/ferramentas.sh"
 FULL_STATUS=/opt/workbench/COMPLEMENTOS.txt
 FULL_LOGS=/opt/workbench/logs/complementos
 # shellcheck disable=SC2034 # lidos pelo run_step do full.sh
@@ -57,7 +59,11 @@ DUMPER7_NDK_SHA256=dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa5
 
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
-  dumper7 motor"
+  dumper7
+  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia mpv
+  gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
+  zig decompilar apks ffdec modelos
+  motor"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
 # no COMPLEMENTOS.txt e saem da lista "Só código" do STATUS.txt.
@@ -84,6 +90,31 @@ declare -A ADDON_REPOS=(
   [minizip]=minizip-ng
   [javaarchive]="zip4j commons-compress"
   [dumper7]=Dumper-7
+  [binwalk]=binwalk
+  [kaitai]=kaitai_struct
+  [unreal]="UEViewer repak"
+  [switch]="hactool nstool 4NXCI-2026 nsz NSC_BUILDER NxExtractor"
+  [apple]="carutil ipa-metadata"
+  [pbdump]=pbdump.cpp
+  [repkg]=repkg
+  [ffmpeg]=FFmpeg
+  [midia]="vgmstream MediaInfo Bento4"
+  [mpv]=mpv
+  [gdb]="pwndbg gef gdb-dashboard gdb-frontend"
+  [gdbgui]="gf seer"
+  [rastreio]="strace heaptrack ProcDump-Linux tracy"
+  [pince]=PINCE
+  [graficos]="renderdoc apitrace"
+  [rr]=rr
+  [bpf]="bcc bpftrace drgn"
+  [imhex]="ImHex ImHex-Patterns"
+  [love]=love
+  [easyrpg]=Player
+  [scummvm]=scummvm
+  [retroarch]=RetroArch
+  [decompilar]="pycdc unrpyc"
+  [apks]=bundletool
+  [ffdec]=jpexs-decompiler
 )
 
 # As etapas de que cada uma precisa (padrão: apt). O pacote de uma etapa só
@@ -93,6 +124,15 @@ declare -A ADDON_DEPS=(
   [apt]=""
   [repos]=""
   [anaconda]="apt python2"
+  # As que levam consigo só as bibliotecas que o apt e o apt2 não têm.
+  [binwalk]="apt apt2" [unreal]="apt apt2" [ffmpeg]="apt apt2" [gdb]="apt apt2" [gdbgui]="apt apt2" [rastreio]="apt apt2"
+  [pince]="apt apt2" [graficos]="apt apt2" [rr]="apt apt2" [bpf]="apt apt2" [imhex]="apt apt2" [love]="apt apt2"
+  [easyrpg]="apt apt2" [scummvm]="apt apt2" [retroarch]="apt apt2"
+  [midia]="apt apt2 ffmpeg" [mpv]="apt apt2 ffmpeg"
+  [depurar]="apt gdb rastreio"
+  [tela]=apt2
+  # Só baixam ou copiam: nada do sistema entra na peça.
+  [repos2]="" [zig]="" [apks]="" [ffdec]="" [modelos]=""
 )
 
 # Os que continuam só como código depois dos complementos, e por quê.
@@ -104,6 +144,18 @@ STILL_SOURCE=(
   "winlator-app=app Android à parte (APK próprio, não roda dentro do Linux)"
   "WapMap=editor de mapas de Windows (HGE + Direct3D 9); o libwap32 lê e grava os mesmos .WWD"
   "DDrawCompat=DLL de Windows (MSVC) que não funciona no Wine; para o Wine/winlator é o cnc-ddraw"
+  "REPENTOGON=extensão do Isaac para Windows (DLL do Visual Studio): roda com o jogo, no winlator"
+  "nxdumptool=roda dentro do Switch; o que ele copia entra no nxextractor, no nsz e no nsc-builder"
+  "SAK=o repositório só tem programas de Windows, sem o código; o comando sak faz as mesmas funções com as ferramentas daqui"
+  "d2recomp=recompila o Diablo II 1.13c a partir dos seus arquivos do jogo (PROJETOS.md)"
+  "saboteur-android=recompilação do The Saboteur; o repositório só tem a documentação (PROJETOS.md)"
+  "Mewgatitos=recompila o Mewgenics a partir do seu executável da Steam (PROJETOS.md)"
+  "tboi-recomp=recompila o Isaac: Repentance+ para Android a partir da sua cópia da Steam (PROJETOS.md)"
+  "tboi-recomp-cleanroom=abandonado pelo autor; virou o tboi-recomp"
+  "the-browsing-of-isaac=recompila o Isaac: Repentance+ para o navegador a partir da sua cópia (PROJETOS.md)"
+  "isaac-repentance-plus-native-aarch64=recompila o Isaac: Repentance+ para Linux ARM64 a partir da sua cópia (PROJETOS.md)"
+  "repentogxm=recompila o Isaac: Repentance para o PS Vita a partir da sua cópia (PROJETOS.md)"
+  "linux-debugging=guias de depuração para ler, não é um programa"
 )
 
 addon_env() {
@@ -207,6 +259,15 @@ addons_footer() {
   fi
 }
 
+# NOME URL COMMIT de cada projeto da bancada, para o repo-git: o commit é o que
+# foi compilado, ou "-" para os que nenhuma etapa compila.
+addons_projetos() {
+  local r
+  for r in "${FULL_REPOS[@]}" "${MESA_REPOS[@]}"; do
+    echo "$r https://github.com/${REPO_SOURCE[$r]:-$GITHUB_OWNER/$r}.git ${ADDON_REV[$r]:--}"
+  done | sort -f
+}
+
 install_addons() {
   case ${ADDON_MODE:-all} in
     all)
@@ -231,6 +292,7 @@ install_addons() {
       addons_header
       cat "${ADDON_RESULTS:?}" >>"$FULL_STATUS"
       addons_footer
+      addons_projetos >/opt/workbench/repositorios.txt
       ;;
     lib) ;;
     *) die "ADDON_MODE desconhecido: $ADDON_MODE" ;;
@@ -985,14 +1047,21 @@ addon_motor() {
   local dest=$BENCH/motor t=/tmp/motor-teste
   rm -rf "$dest" "$t"
   mkdir -p "$dest" "$t"
-  install -m 755 "$HERE/motor.py" "$dest/motor.py"
+  # Um por um: a chave da peça só vê os arquivos escritos por extenso.
+  install -m 755 "$HERE/motor.py" "$dest/"
+  install -m 644 "$HERE/nucleo.py" "$HERE/identidade.py" "$HERE/receitas.py" "$HERE/fontes.py" "$HERE/destinos.py" "$HERE/modulos.py" \
+    "$HERE/provas.py" "$HERE/plano.py" "$HERE/formatos.py" "$HERE/apk.py" "$HERE/jogos.py" "$HERE/pacotes.py" "$HERE/cerebro.py" "$HERE/cerebro.pesos" \
+    "$HERE/compat.h" "$HERE/console.html" "$HERE/modelo-web.apk" "$HERE/injetor.dex" "$dest/"
   wrapper motor "exec /opt/venv/bin/python3 -I $dest/motor.py \"\$@\""
+  # A memória e a chave de assinatura desta prova não podem ir para o celular.
+  export MOTOR_CEREBRO=$t/memoria MOTOR_CHAVE=$t/chave.json
   motor --versao
   motor receitas >/dev/null
-  # Um .rpa e um APK sintéticos: o .rpa sai inteiro, o APK é reconhecido como
-  # Unity IL2CPP e a libil2cpp.so sai para o Il2CppDumper.
+  motor cerebro | grep -q 'olho, medico'
+  # Amostras feitas na hora: um .rpa, um APK Unity IL2CPP, um programa em C, uma
+  # página e um arquivo escondido em base64.
   /opt/venv/bin/python3 -I - "$t" <<'EOF'
-import os, pickle, sys, zipfile, zlib
+import base64, os, pickle, sys, zipfile, zlib
 t = sys.argv[1]
 corpo = bytearray(b"\0" * 34)
 off = len(corpo)
@@ -1006,6 +1075,10 @@ with zipfile.ZipFile(os.path.join(t, "jogo.apk"), "w") as z:
     z.writestr("classes.dex", b"dex")
     z.writestr("lib/arm64-v8a/libil2cpp.so", b"elf")
     z.writestr("assets/bin/Data/Managed/Metadata/global-metadata.dat", b"meta")
+open(os.path.join(t, "soma.c"), "w").write('#include <stdio.h>\nint main(void){int a,b;scanf("%d %d",&a,&b);printf("soma %d\\n",a+b);return 0;}\n')
+with zipfile.ZipFile(os.path.join(t, "pagina.zip"), "w") as z:
+    z.writestr("index.html", "<!doctype html><title>Prova</title><h1>oi</h1>")
+open(os.path.join(t, "escondido.txt"), "wb").write(base64.b64encode(open(os.path.join(t, "pagina.zip"), "rb").read()))
 EOF
   motor "$t/a.rpa" --saida "$t/rpa" >/dev/null
   [[ $(cat "$t/rpa/renpy/game/a.txt") == conteudo ]]
@@ -1013,7 +1086,16 @@ EOF
   motor "$t/jogo.apk" --saida "$t/apk" --sem-reempacotar --eventos >"$t/eventos.txt"
   grep -q '^MOTOR {"ev": "fim"' "$t/eventos.txt"
   [[ -f $t/apk/unity/libil2cpp.so && -f $t/apk/RELATORIO.txt ]]
+  motor converter "$t/pagina.zip" --para apk --saida "$t/pagina" >/dev/null
+  apksigner verify --min-sdk-version 24 "$t"/pagina/pronto/*.apk
+  motor converter "$t/soma.c" --para linux --saida "$t/soma" >/dev/null
+  unzip -q -o "$t"/soma/pronto/*.zip -d "$t/soma/rodar"
+  chmod 755 "$t"/soma/rodar/*-arm64
+  [[ $(uname -m) != aarch64 || $(echo 2 3 | "$t"/soma/rodar/*-arm64) == *'soma 5'* ]]
+  motor "$t/escondido.txt" --saida "$t/escondido" >/dev/null
+  find "$t/escondido/achados" -type f | grep -q .
   motor ferramentas
+  unset MOTOR_CEREBRO MOTOR_CHAVE
   rm -rf "$t"
 }
 
@@ -1079,13 +1161,15 @@ CUE4Parse), Dumpspace e IDAMappings.
   Loaders/Android/dumper7-android.sh  copia para a pasta do jogo (adb + root) e traz o resultado
   Android.md                          o guia completo (em inglês)
 
-Sem root: abra o APK do jogo com o apktool (está na bancada), ponha a
-libDumper-7.so em lib/arm64-v8a/, chame System.loadLibrary("Dumper-7") na
-activity principal, recompile e assine (uber-apk-signer). O dump começa
-sozinho quando o jogo completa 60 s aberto (StartupDelay no Dumper-7.ini).
+Sem root, a Mesa faz sozinha: abra o APK do jogo na tela Mesa e escolha "APK
+com o Dumper-7" (no terminal: motor jogo.apk --para dumper7). Sai um APK do
+mesmo jogo, já assinado, que carrega a biblioteca ao abrir. Desinstale o
+original, instale esse e entre numa partida: o dump começa quando o jogo
+completa 60 s aberto (StartupDelay no Dumper-7.ini).
 
-O resultado fica em /sdcard/Android/data/<pacote>/files/Dumper-7, com o
-Dumper-7.log; no logcat, a tag é Dumper-7.
+O resultado aparece em Download/Dumper-7/<pacote> (se o Android não deixar,
+em Android/data/<pacote>/files/Dumper-7), com o Dumper-7.log; no logcat, a tag
+é Dumper-7.
 TXT
   } >"$dest/LEIA-ME.txt"
   ls -la "$dest" "$dest/android-arm64" "$dest/linux-arm64"

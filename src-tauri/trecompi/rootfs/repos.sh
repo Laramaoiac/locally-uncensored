@@ -25,8 +25,28 @@ FULL_REPOS=(
   # Descompactadores
   unpackerr xt ouch patool 7zip zip4j commons-compress minizip-ng libarchive
 )
+# As listas novas da mesa: vêm nos complementos (etapa repos2), não na bancada.
+MESA_REPOS=(
+  # Formatos, jogos e mídia
+  binwalk kaitai_struct ImHex ImHex-Patterns repak UEViewer pbdump.cpp repkg
+  hactool nstool 4NXCI-2026 NSC_BUILDER NxExtractor nsz nxdumptool SAK
+  FFmpeg vgmstream MediaInfo Bento4 mpv
+  # Motores de jogo
+  love Player scummvm RetroArch
+  # Projetos de recompilação, para estudar e continuar
+  d2recomp saboteur-android repentogxm REPENTOGON Mewgatitos tboi-recomp tboi-recomp-cleanroom
+  the-browsing-of-isaac isaac-repentance-plus-native-aarch64
+  # Depuração
+  pwndbg gef gdb-dashboard gdb-frontend gf seer rr drgn ProcDump-Linux bpftrace bcc strace heaptrack tracy
+  PINCE renderdoc apitrace linux-debugging
+)
+# Destes vai só o programa pronto, em /opt/bench: o código passa de 1 GB. O
+# comando repo-git NOME traz o de qualquer um.
+MESA_SO_PRONTOS=(
+  scummvm RetroArch renderdoc FFmpeg NSC_BUILDER ImHex ImHex-Patterns love tracy pwndbg gdb-frontend bcc Player MediaInfo
+)
 # Privados: só com um token; sem ele ficam de fora sem falhar.
-FULL_PRIVATE=(pbdump.cpp zorbie-engine-kt android-compose-template antigravity-workbench-backup)
+FULL_PRIVATE=(zorbie-engine-kt android-compose-template antigravity-workbench-backup)
 # Também privado: no CI entra com --repo-dir (o workflow roda dentro dele);
 # no celular o bench-local.sh clona com o token, como os de cima.
 EXTRA_PRIVATE=(bancada-workbench-apk)
@@ -39,6 +59,24 @@ declare -A REPO_BRANCH=([locally-uncensored]=trecompi-studio)
 declare -A REPO_SOURCE=(
   [smk]=roarc0/smk [patool]=wummel/patool [7zip]=ip7z/7zip [zip4j]=srikanth-lingala/zip4j
   [commons-compress]=apache/commons-compress [minizip-ng]=zlib-ng/minizip-ng [libarchive]=libarchive/libarchive
+  [nsz]=nicoboss/nsz [nxdumptool]=DarkMatterCore/nxdumptool [SAK]=dezem/SAK
+  [pwndbg]=pwndbg/pwndbg [gef]=hugsy/gef [gdb-dashboard]=cyrus-and/gdb-dashboard [gdb-frontend]=rohanrhu/gdb-frontend
+  [gf]=nakst/gf [seer]=epasveer/seer [rr]=rr-debugger/rr [drgn]=osandov/drgn [ProcDump-Linux]=microsoft/ProcDump-Linux
+  [bpftrace]=bpftrace/bpftrace [bcc]=iovisor/bcc [strace]=strace/strace [heaptrack]=KDE/heaptrack [tracy]=wolfpld/tracy
+  [PINCE]=korcankaraokcu/PINCE [renderdoc]=baldurk/renderdoc [apitrace]=apitrace/apitrace
+  [linux-debugging]=kmille/linux-debugging
+  # Só para as etapas dos complementos, sem cópia em /opt/workbench
+  [unrpyc]=CensoredUsername/unrpyc [pycdc]=zrax/pycdc [bundletool]=google/bundletool
+  [jpexs-decompiler]=jindrapetrik/jpexs-decompiler
+)
+# Projetos de outros donos com versões numeradas: a etapa usa a versão mais nova
+# que casa com o padrão, não a ponta do branch, que muda todo dia. Lido pelo
+# addon_pieces.py.
+declare -A REPO_TAG=(
+  [pwndbg]='[0-9]*' [gef]='[0-9]*' [gdb-dashboard]='v[0-9]*' [gdb-frontend]='v[0-9]*' [seer]='v[0-9]*' [rr]='[0-9]*'
+  [drgn]='v[0-9]*' [ProcDump-Linux]='[0-9]*' [bpftrace]='v[0-9]*' [bcc]='v[0-9]*' [strace]='v[0-9]*' [heaptrack]='v[0-9]*'
+  [tracy]='v[0-9]*' [PINCE]='v[0-9]*' [renderdoc]='v[0-9]*' [nsz]='[0-9]*'
+  [unrpyc]='v[0-9]*' [bundletool]='[0-9]*' [jpexs-decompiler]='version[0-9]*'
 )
 # Apagados logo depois do clone. A chave privada de teste do minizip-ng faria a
 # conferência de segredos da bancada recusar o rootfs.

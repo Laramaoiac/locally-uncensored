@@ -56,7 +56,19 @@ need_space() {
   ((free >= $1)) || die "pouco espaço no celular: $free MiB livres, preciso de pelo menos $1 MiB. Libere espaço e toque de novo (o que já baixou fica)."
 }
 
-is_private() { [[ " ${FULL_PRIVATE[*]} ${EXTRA_PRIVATE[*]} " == *" $1 "* ]]; }
+is_private() { [[ " ${FULL_PRIVATE[*]} ${EXTRA_PRIVATE[*]} ${LISTED_PRIVATE[*]} " == *" $1 "* ]]; }
+
+# Os outros privados. Os nomes ficam num repositório privado, porque este aqui é
+# público: só dá para lê-los depois de baixar aquele.
+LISTED_PRIVATE=()
+read_private_list() {
+  local r
+  while IFS= read -r r; do
+    r=${r%%#*}
+    r=${r//[[:space:]]/}
+    [[ $r =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] && LISTED_PRIVATE+=("$r")
+  done < <(cat /opt/workbench/bancada-workbench-apk/repositorios-privados.txt 2>/dev/null)
+}
 
 fetch_repo() { # nome destino
   if is_private "$1"; then
@@ -67,12 +79,24 @@ fetch_repo() { # nome destino
 }
 
 do_repos() {
-  local r tmp i=0 got=0
-  local -a missing=() failed=() private=()
+  local r
+  local -a public=("${FULL_REPOS[@]}")
   mkdir -p /opt/workbench
   # Sobras de um clone interrompido (app fechado, botão cancelado).
   rm -rf /opt/workbench/.baixando-*
-  for r in "${FULL_REPOS[@]}" "${FULL_PRIVATE[@]}" "${EXTRA_PRIVATE[@]}"; do
+  # Os de MESA_SO_PRONTOS vêm compilados nos complementos; o código, só com o repo-git.
+  for r in "${MESA_REPOS[@]}"; do
+    [[ " ${MESA_SO_PRONTOS[*]} " == *" $r "* ]] || public+=("$r")
+  done
+  get_repos "${public[@]}" "${FULL_PRIVATE[@]}" "${EXTRA_PRIVATE[@]}"
+  read_private_list
+  ((${#LISTED_PRIVATE[@]} == 0)) || get_repos "${LISTED_PRIVATE[@]}"
+}
+
+get_repos() { # nome...
+  local r tmp i=0 got=0
+  local -a missing=() failed=() private=()
+  for r in "$@"; do
     [[ -e /opt/workbench/$r ]] || missing+=("$r")
   done
   if ((${#missing[@]} == 0)); then
