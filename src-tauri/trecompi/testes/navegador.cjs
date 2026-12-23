@@ -9,42 +9,63 @@ const PASTA = path.resolve(process.argv[2]);
 const TIPOS = { html: 'text/html', js: 'text/javascript', css: 'text/css', json: 'application/json', png: 'image/png', wasm: 'application/wasm', swf: 'application/x-shockwave-flash' };
 
 // Os arquivos de www/ de um APK, ou de um zip de página.
-function abrir(saida) {
+function abrir(saida, nome) {
   const dir = path.join(PASTA, 'saidas', saida, 'pronto');
   const arq = path.join(dir, fs.readdirSync(dir).find((n) => /\.(apk|zip)$/.test(n)));
-  const destino = path.join(PASTA, 'paginas', saida);
+  const destino = path.join(PASTA, 'paginas', nome);
   fs.rmSync(destino, { recursive: true, force: true });
   execFileSync('python3', ['-I', '-m', 'zipfile', '-e', arq, destino]);
   return arq.endsWith('.apk') ? path.join(destino, 'assets/www') : destino;
 }
 
-async function pagina(nav, saida, usar) {
-  const raiz = abrir(saida);
+async function pagina(nav, nome, usar) {
+  const [saida, antes] = nome.split(' ');
+  const raiz = abrir(saida, nome.replace(' ', '-'));
   const erros = [];
   const ctx = await nav.newContext({ viewport: { width: 412, height: 780 }, hasTouch: true });
   const p = await ctx.newPage();
-  p.on('pageerror', (e) => erros.push(String(e)));
+  if (antes) await p.addInitScript(ANTES[antes]);
+  else p.on('pageerror', (e) => erros.push(String(e)));
   await p.route('**/*', (r) => {
     const u = new URL(r.request().url());
     const c = path.join(raiz, decodeURIComponent(u.pathname === '/' ? '/index.html' : u.pathname));
     if (u.host !== 'jogo.invalid' || !fs.existsSync(c)) return r.fulfill({ status: 404, body: '' });
     return r.fulfill({ body: fs.readFileSync(c), contentType: TIPOS[path.extname(c).slice(1)] || 'application/octet-stream' });
   });
+  const respostas = ['Ana', '2 3'];
+  p.prompts = [];
+  p.on('dialog', (d) => { p.prompts.push(d.message()); return d.accept(respostas.shift()); });
   const inicio = Date.now();
   try {
     await p.goto('https://jogo.invalid/index.html');
     await usar(p);
     if (erros.length) throw new Error('erros na página: ' + erros.join(' | '));
-    console.log(`ok     ${saida} (${Date.now() - inicio} ms)`);
+    console.log(`ok     ${nome} (${Date.now() - inicio} ms)`);
     return 0;
   } catch (e) {
-    await p.screenshot({ path: path.join(PASTA, 'paginas', saida + '.png') });
-    console.log(`ERRO   ${saida}: ${String(e).slice(0, 700)}\n       na tela: ${(await p.evaluate(() => document.body.innerText)).slice(-400)}`);
+    await p.screenshot({ path: path.join(PASTA, 'paginas', nome + '.png') });
+    console.log(`ERRO   ${nome}: ${String(e).slice(0, 700)}\n       na tela: ${(await p.evaluate(() => document.body.innerText)).slice(-400)}`);
     return 1;
   } finally {
     await ctx.close();
   }
 }
+
+// O que muda no navegador antes de a página abrir.
+const ANTES = {
+  // Uma placa que recusa os programas do WebGL 2, como a do emulador do Android.
+  'sem-webgl2': () => {
+    const g = WebGL2RenderingContext.prototype, liga = g.getProgramParameter, log = g.getProgramInfoLog;
+    g.getProgramParameter = function (p, q) { return q === this.LINK_STATUS ? false : liga.call(this, p, q); };
+    g.getProgramInfoLog = function (p) { return log.call(this, p) || 'Vertex shader active uniforms exceed GL_MAX_VERTEX_UNIFORM_VECTORS (256)'; };
+  },
+  'sem-placa': () => {
+    const c = HTMLCanvasElement.prototype, abre = c.getContext;
+    c.getContext = function (t, ...r) { return /webgl|webgpu/.test(t) ? null : abre.call(this, t, ...r); };
+  },
+  // Um WebView antigo, que não para o programa no meio: a entrada é pelo prompt.
+  'sem-espera': () => { delete WebAssembly.Suspending; delete WebAssembly.promising; },
+};
 
 const tela = (p, texto) => p.waitForFunction((t) => document.body.innerText.includes(t), texto, { timeout: 15000 });
 const fim = (p, codigo) => p.waitForFunction((c) => window.CODIGO === c, codigo, { timeout: 15000 });
@@ -76,11 +97,21 @@ const CASOS = {
     await p.waitForFunction(() => document.getElementById('p').textContent === '2' && document.title === 'Clique na bola');
     if (!(await p.evaluate(() => document.getElementById('b').naturalWidth))) throw new Error('a imagem não carregou');
   },
-  'filme-swf-apk': async (p) => {
-    await p.waitForFunction(() => document.querySelector('ruffle-player, ruffle-object, ruffle-embed'), null, { timeout: 20000 });
-    for (let i = 0; i < 40; i++) {
-      await p.waitForTimeout(500);
-      const b = await p.screenshot({ type: 'png', clip: { x: 200, y: 380, width: 1, height: 1 } });
+  'ola-c-apk sem-espera': async (p) => {
+    await tela(p, 'Oi, Ana! 2 + 3 = 5');
+    if (!p.prompts[0].endsWith('Nome:') || !p.prompts[1].includes('Dois numeros:')) throw new Error('o prompt não mostra o console: ' + JSON.stringify(p.prompts));
+  },
+  'filme-swf-apk sem-webgl2': (p) => azul(p),
+  'filme-swf-apk sem-placa': (p) => azul(p),
+  'filme-swf-apk': (p) => azul(p),
+};
+
+async function azul(p) {
+  for (let i = 0; i < 60; i++) {
+    await p.waitForTimeout(500);
+    try {
+      await p.waitForFunction(() => document.querySelector('ruffle-player, ruffle-object, ruffle-embed'), null, { timeout: 20000 });
+      const b = await p.screenshot({ type: 'png', clip: { x: 200, y: 380, width: 1, height: 1 }, timeout: 3000 });
       const cor = await p.evaluate(async (s) => {
         const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob());
         const c = new OffscreenCanvas(1, 1).getContext('2d');
@@ -88,14 +119,17 @@ const CASOS = {
         return [...c.getImageData(0, 0, 1, 1).data];
       }, b.toString('base64'));
       if (Math.abs(cor[0] - 32) < 6 && Math.abs(cor[1] - 64) < 6 && Math.abs(cor[2] - 160) < 6) return;
+    } catch (e) {
+      // A página pode recarregar, para trocar de desenho, no meio da foto.
+      if (!/context was destroyed|navigation|screenshot: Timeout/i.test(String(e))) throw e;
     }
-    throw new Error('o filme não pintou o fundo azul');
-  },
-};
+  }
+  throw new Error('o filme não pintou o fundo azul');
+}
 
 (async () => {
   const nav = await chromium.launch({ executablePath: process.env.CHROMIUM });
-  const r = await Promise.all(Object.entries(CASOS).filter(([s]) => fs.existsSync(path.join(PASTA, 'saidas', s))).map(([s, f]) => pagina(nav, s, f)));
+  const r = await Promise.all(Object.entries(CASOS).filter(([s]) => fs.existsSync(path.join(PASTA, 'saidas', s.split(' ')[0]))).map(([s, f]) => pagina(nav, s, f)));
   await nav.close();
   process.exit(r.reduce((a, b) => a + b, 0) ? 1 : 0);
 })();

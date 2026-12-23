@@ -226,12 +226,17 @@ function copiar(iovs, n, nlido) {
   d.setUint32(nlido, t, true);
   return 0;
 }
+// A caixa do prompt cobre o console: as últimas linhas vão dentro dela.
+function ultimas(pergunta) {
+  const l = linhas.map(l => l.map(c => c[0]).join("").trimEnd()).filter(Boolean).slice(-8);
+  return l.length ? l.join("\n") : pergunta;
+}
 function ler(fd, iovs, n, nlido) {
   if (fd) return 8;
   if (fila.length) return copiar(iovs, n, nlido);
   if (espera) return lerLinha().then(() => copiar(iovs, n, nlido));
   pintar();
-  const t = prompt("O programa espera uma entrada:");
+  const t = prompt(ultimas("O programa espera uma entrada:"));
   if (t !== null) { escrever(t + "\n"); fila.push(...codificar.encode(t + "\n")); }
   return copiar(iovs, n, nlido);
 }
@@ -240,7 +245,7 @@ function tecla(esperaUma) {
   if (teclas.length || !esperaUma) return teclas.length ? teclas.shift() : -1;
   if (espera) return new Promise(f => { esperaTecla = f; }).then(() => teclas.shift());
   pintar();
-  return ((prompt("O programa espera uma tecla:") || "\r").charCodeAt(0)) & 255;
+  return ((prompt(ultimas("O programa espera uma tecla:")) || "\r").charCodeAt(0)) & 255;
 }
 const ESPERAM = {fd_read: ler, poll_oneoff: dorme, tecla, dorme: ms => { const r = esperar(ms); return r ? r.then(() => 0) : 0; }};
 const wasi = {

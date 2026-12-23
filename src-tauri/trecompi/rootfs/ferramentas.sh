@@ -19,8 +19,12 @@ ZIG_TARGETS="aarch64-linux-musl x86_64-linux-musl x86_64-windows-gnu aarch64-mac
 LOVE_APK=11.5
 LOVE_APK_SHA256=c9d28a1e603b6b6067bf5abf16239e566e1c492c034e7da6c05f1f14f4f9b117
 # A release do bancada-workbench-apk com os modelos compilados lá.
-MODELOS_TAG=
-declare -A MODELOS_SHA256=()
+MODELOS_TAG=modelos-android-4
+declare -A MODELOS_SHA256=(
+  [easyrpg-0.8.1.apk]=f8817237e037938c9a998b38c8567da206e5eaa3d23b2925cdc0422d955867f2
+  [renpy-7.8.7.apk]=78d7460a40eecbebbc16654ee61c77bb33f1ddcce105d8b2f4d7424b91afb589
+  [renpy-8.6.2.apk]=f0dea6d663966a3360cc9d9675dbf151deed0c9358fb0013cf8f601f3bde1a7e
+)
 
 # ─── Pacotes que só a compilação usa ────────────────────────────────────────
 

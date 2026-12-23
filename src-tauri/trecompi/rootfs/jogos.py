@@ -15,7 +15,6 @@ import re
 import shutil
 import subprocess
 import unicodedata
-import urllib.request
 import zipfile
 import zlib
 
@@ -445,8 +444,7 @@ def na_bancada(prefixo, maior=None):
 
 def _baixar(url, dest):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    pedido = urllib.request.Request(url, headers={"User-Agent": "motor-trecompi"})
-    with urllib.request.urlopen(pedido, timeout=60) as r, open(dest + ".parcial", "wb") as f:
+    with formatos.pedir(url) as r, open(dest + ".parcial", "wb") as f:
         shutil.copyfileobj(r, f, 1 << 20)
     apk.conferir(dest + ".parcial")
     os.replace(dest + ".parcial", dest)
@@ -641,13 +639,27 @@ PAGINA_SWF = """<!DOCTYPE html>
 window.RufflePlayer = window.RufflePlayer || {};
 window.RufflePlayer.config = {autoplay: "on", unmuteOverlay: "hidden", letterbox: "on", contextMenu: "off",
   splashScreen: false, warnOnUnsupportedContent: false, allowScriptAccess: true, scale: "showAll", publicPath: "ruffle/"};
+// Há placas de vídeo em que o desenho principal do Ruffle não abre. Na primeira falha antes de o filme
+// começar, a página troca de desenho, recarrega e lembra a escolha neste aparelho.
+var DESENHOS = [null, "webgl", "canvas"], vez = +localStorage.getItem("desenho") || 0, comecou = false;
+if (DESENHOS[vez]) window.RufflePlayer.config.preferredRenderer = DESENHOS[vez];
+function falhou() {
+  if (comecou || vez + 1 >= DESENHOS.length) return;
+  comecou = true;
+  localStorage.setItem("desenho", vez + 1);
+  location.reload();
+}
+window.addEventListener("error", falhou);
+window.addEventListener("unhandledrejection", falhou);
 </script>
 <script src="ruffle/ruffle.js"></script>
 <script>
 window.addEventListener("load", function () {
   var p = window.RufflePlayer.newest().createPlayer();
   document.getElementById("jogo").appendChild(p);
-  p.load({url: "jogo.swf"});
+  p.addEventListener("loadeddata", function () { setTimeout(function () { comecou = true; }, 3000); });
+  p.load({url: "jogo.swf"}).catch(falhou);
+  setInterval(function () { if (p.shadowRoot && p.shadowRoot.getElementById("panic")) falhou(); }, 500);
   p.setAttribute("tabindex", "0");
   p.focus();
   document.addEventListener("pointerup", function () { p.focus(); });
@@ -766,22 +778,25 @@ def _montar_renpy(jogo, dest, chave, dizer, soltar):
 
 
 def _montar_love(jogo, dest, chave, dizer, soltar):
-    m = Montador(modelo_love(jogo.versao, dizer), dest, tirar=("assets/game.love",))
+    # Embutido, o LÖVE 11.5 abre os arquivos soltos: com um assets/game.love ele cai na tela "no game".
+    # O modelo traz um jogo de amostra em assets/, que sai inteiro.
+    m = Montador(modelo_love(jogo.versao, dizer), dest, tirar=("assets/",))
     m.identidade(jogo)
-    pac = dest + ".love"
-    w = apk.EscritorApk(pac)
     if os.path.isdir(jogo.raiz):
         for rel, c in arquivos(jogo.raiz, re.compile(r"(^|/)\.git/|\.(exe|dll|love)$", re.I)):
-            w.por(rel, c)
+            m.por("assets/" + rel, c)
     else:
-        with zipfile.ZipFile(jogo.raiz) as z:  # solto ou no fim do .exe: sai um .love limpo
+        with zipfile.ZipFile(jogo.raiz) as z:  # solto ou no fim do .exe
             for i in z.infolist():
-                if not i.is_dir():
-                    w.copiar(z, i) if i.compress_type in (0, 8) else w.por(i.filename, z.read(i))
-    n = len(w.entradas)
-    w.fechar()
-    m.por("assets/game.love", pac, False)
-    os.remove(pac)
+                nome = "assets/" + i.filename.replace("\\", "/")
+                if nome.endswith("/") or ".." in nome.split("/") or nome in m.w.nomes:
+                    continue
+                som = nome.lower().endswith(apk.SEM_COMPRESSAO)  # o LÖVE lê o som aos pedaços
+                if i.compress_type == 0 or i.compress_type == 8 and not som:
+                    m.w.copiar(z, i, nome)
+                else:
+                    m.por(nome, z.read(i), not som)
+    n = len(m.w.entradas)
     m.terminar(chave)
     return n
 

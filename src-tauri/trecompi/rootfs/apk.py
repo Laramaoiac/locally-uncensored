@@ -490,16 +490,17 @@ class EscritorApk:
             return 1
         return 16384 if nome.startswith("lib/") and nome.endswith(".so") else 4
 
-    def copiar(self, z, info):
-        """Copia INFO do zip Z (zipfile aberto) com os bytes comprimidos que ele já tem."""
+    def copiar(self, z, info, nome=None):
+        """Copia INFO do zip Z (zipfile aberto) como NOME, com os bytes comprimidos que ele já tem."""
+        nome = nome or info.filename
         z.fp.seek(info.header_offset)
         cab = z.fp.read(30)
         if cab[:4] != b"PK\x03\x04":
             raise ErroApk(f"{info.filename}: entrada corrompida")
         nn, ne = struct.unpack_from("<HH", cab, 26)
         z.fp.seek(info.header_offset + 30 + nn + ne)
-        self._cabeca(info.filename, info.compress_type, info.CRC, info.compress_size, info.file_size,
-                     info.flag_bits & 0x800, self._alinhamento(info.filename, info.compress_type))
+        self._cabeca(nome, info.compress_type, info.CRC, info.compress_size, info.file_size,
+                     info.flag_bits & 0x800, self._alinhamento(nome, info.compress_type))
         resta = info.compress_size
         while resta:
             d = z.fp.read(min(resta, 1 << 20))
