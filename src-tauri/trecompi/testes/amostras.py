@@ -170,14 +170,14 @@ def bola():
     return formatos.png(32, 32, p)
 
 
-def swf(largura=320, altura=240):
-    """Um SWF 6 de um quadro: fundo azul."""
+def swf(largura=320, altura=240, cor=b"\x20\x40\xa0"):
+    """Um SWF 6 de um quadro: só o fundo."""
     def bits(n, *vs):
         t = f"{n:05b}" + "".join(f"{v & (1 << n) - 1:0{n}b}" for v in vs)
         t += "0" * (-len(t) % 8)
         return int(t, 2).to_bytes(len(t) // 8, "big")
     corpo = bits(15, 0, largura * 20, 0, altura * 20) + struct.pack("<HH", 24 << 8, 1)
-    corpo += struct.pack("<H", 9 << 6 | 3) + b"\x20\x40\xa0" + struct.pack("<H", 1 << 6) + b"\0\0"
+    corpo += struct.pack("<H", 9 << 6 | 3) + cor + struct.pack("<H", 1 << 6) + b"\0\0"
     return b"CWS\x06" + struct.pack("<I", 8 + len(corpo)) + zlib.compress(corpo)
 
 
