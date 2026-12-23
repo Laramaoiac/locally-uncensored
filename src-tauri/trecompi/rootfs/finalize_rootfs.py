@@ -46,7 +46,8 @@ STRICT_LINK_DIRS = ("opt/", "root/", "usr/local/")
 ARM64_ONLY_DIRS = ("usr/", "opt/venv/", "opt/tools/")
 # Bibliotecas x86-64 que o box64 carrega no lugar das do programa emulado, e o
 # bash x86-64 que ele instala para rodar scripts de instaladores emulados.
-ARM64_EXEMPT = ("usr/lib/box64-", "usr/local/bin/box64-bash")
+# A libc que o zig já compilou para os outros alvos também é de outra arquitetura.
+ARM64_EXEMPT = ("usr/lib/box64-", "usr/local/bin/box64-bash", "opt/bench/zig/cache/")
 EM_AARCH64 = 183
 SCAN_DIRS = ("opt/workbench/", "root/", "etc/")
 SCAN_MAX = 8 << 20

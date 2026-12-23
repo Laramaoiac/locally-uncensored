@@ -131,6 +131,7 @@ declare -A ADDON_DEPS=(
   [midia]="apt apt2 ffmpeg" [mpv]="apt apt2 ffmpeg"
   [depurar]="apt gdb rastreio"
   [tela]=apt2
+  [motor]="apt zig"
   # Só baixam ou copiam: nada do sistema entra na peça.
   [repos2]="" [zig]="" [apks]="" [ffdec]="" [modelos]=""
 )
@@ -1088,10 +1089,13 @@ EOF
   [[ -f $t/apk/unity/libil2cpp.so && -f $t/apk/RELATORIO.txt ]]
   motor converter "$t/pagina.zip" --para apk --saida "$t/pagina" >/dev/null
   apksigner verify --min-sdk-version 24 "$t"/pagina/pronto/*.apk
-  motor converter "$t/soma.c" --para linux --saida "$t/soma" >/dev/null
-  unzip -q -o "$t"/soma/pronto/*.zip -d "$t/soma/rodar"
-  chmod 755 "$t"/soma/rodar/*-arm64
-  [[ $(uname -m) != aarch64 || $(echo 2 3 | "$t"/soma/rodar/*-arm64) == *'soma 5'* ]]
+  # Sem o zig (a etapa dele pode falhar) o motor sai assim mesmo.
+  if [[ -x /opt/bin/zig ]]; then
+    motor converter "$t/soma.c" --para linux --saida "$t/soma" >/dev/null
+    unzip -q -o "$t"/soma/pronto/*.zip -d "$t/soma/rodar"
+    chmod 755 "$t"/soma/rodar/*-arm64
+    [[ $(uname -m) != aarch64 || $(echo 2 3 | "$t"/soma/rodar/*-arm64) == *'soma 5'* ]]
+  fi
   motor "$t/escondido.txt" --saida "$t/escondido" >/dev/null
   find "$t/escondido/achados" -type f | grep -q .
   motor ferramentas

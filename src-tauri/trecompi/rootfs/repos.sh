@@ -52,7 +52,7 @@ FULL_PRIVATE=(zorbie-engine-kt android-compose-template antigravity-workbench-ba
 EXTRA_PRIVATE=(bancada-workbench-apk)
 # Clonados com submódulos (o build do N64Recomp e o do UndertaleModCli, que
 # usa o Underanalyzer, precisam; o love-android é modelo).
-SUBMODULE_REPOS=(N64Recomp UndertaleModTool love-android)
+SUBMODULE_REPOS=(N64Recomp UndertaleModTool love-android nstool)
 # Branch que a bancada usa quando não é a padrão.
 declare -A REPO_BRANCH=([locally-uncensored]=trecompi-studio)
 # Os que não têm fork em $GITHUB_OWNER: clonados do projeto original.

@@ -14,6 +14,8 @@ declare -A SASQUATCH_SHA256=(
 )
 SSE2NEON_TAG=v1.9.1
 NXFORMAT_REPO=https://github.com/fab918/nxformat.git
+LIBUNWIND_VERSION=1.8.1
+LIBUNWIND_SHA256=ddf0e32dd5fafe5283198d37e4bf9decf7ba1770b6e7e006c33e6df79e6a6157
 ZIG_VERSION=0.14.1
 ZIG_TARGETS="aarch64-linux-musl x86_64-linux-musl x86_64-windows-gnu aarch64-macos x86_64-macos wasm32-wasi"
 LOVE_APK=11.5
@@ -156,6 +158,9 @@ addon_repos2() {
     printf '%s\n' "https://github.com/${REPO_SOURCE[$r]:-$GITHUB_OWNER/$r}.git" "$(git -C "$dir" rev-parse HEAD)" >"$dir/.origem"
     find "$dir" -name .git -prune -exec rm -rf {} +
     find "$dir" -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.lib' -o -iname '*.pdb' \) -delete
+    # O pack_addons.py recusa chave privada, até a de teste, e programa de outro processador.
+    rm -rf "$dir/mbedtls/tests/data_files"
+    drop_foreign_elf "$dir"
     n=$((n + 1))
   done
   install -m 755 "$HERE/portes/repo-git.sh" /opt/bin/repo-git
@@ -195,7 +200,7 @@ PY
   # Os extratores que o Debian não tem.
   build_deps liblzo2-dev libbz2-dev zlib1g-dev libssl-dev python3-dev
   clone_into https://github.com/askac/dumpifs.git "$t/dumpifs"
-  make -C "$t/dumpifs" CFLAGS="-O2 -fsigned-char -w -std=gnu17" dumpifs
+  make -B -C "$t/dumpifs" CFLAGS="-O2 -fsigned-char -w -std=gnu17" dumpifs
   clone_into https://github.com/lzfse/lzfse.git "$t/lzfse"
   make -C "$t/lzfse" INSTALL_PREFIX="$t/inst" install
   clone_into https://github.com/Lekensteyn/dmg2img.git "$t/dmg2img"
@@ -211,6 +216,7 @@ PY
   /opt/venv/bin/python3 -m venv "$dest/venv"
   "$dest/venv/bin/python3" -m pip install -q uefi_firmware jefferson ubi_reader lz4 zstandard \
     "vmlinux-to-elf @ git+https://github.com/marin-m/vmlinux-to-elf"
+  drop_foreign_elf "$dest/venv"
   bundle_libs "$dest" "$dest"/bin/{dumpifs,lzfse,dmg2img}
   build_deps_done
   wrapper binwalk "LD_LIBRARY_PATH=$dest/lib PATH=$dest/bin:$dest/venv/bin:\$PATH exec $dest/bin/binwalk \"\$@\""
@@ -481,7 +487,7 @@ addon_midia() {
       -DUSE_CELT=$r -DBUILD_V123=OFF -DBUILD_AUDACIOUS=OFF -DCMAKE_C_FLAGS=-fsigned-char -DCMAKE_SKIP_BUILD_RPATH=ON; then break; fi
     [[ $r == ON ]] || return 1
   done
-  ninja -C "$src/_b"
+  LD_LIBRARY_PATH=$ff/lib ninja -C "$src/_b"
   install -m 755 "$(find "$src/_b" -type f -name vgmstream-cli | sed -n 1p)" "$dest/bin/vgmstream-cli"
   rm -rf "$src"
 
@@ -506,7 +512,7 @@ addon_midia() {
   install -m 755 "$t/MediaInfo/Project/GNU/CLI/mediainfo" "$dest/bin/"
   bundle_libs "$dest" "$dest"/bin/{vgmstream-cli,mediainfo}
   build_deps_done
-  ln -s "$ff"/lib/lib*.so.* "$dest/lib/"
+  ln -sf "$ff"/lib/lib*.so.* "$dest/lib/"
   for b in "$dest"/bin/*; do lib_wrapper "${b##*/}" "$dest"; done
   check_libs "$dest" "$dest"/bin/*
   ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc=d=1:s=160x120 -f lavfi -i sine=d=1 -c:v libx264 -c:a aac /tmp/teste.mp4
@@ -534,12 +540,13 @@ addon_mpv() {
   rm -rf "$dest"
   PKG_CONFIG_PATH=$ff/lib/pkgconfig meson setup "$src/_b" "$src" --prefix="$dest" --buildtype=release -Dlibmpv=false \
     -Dmanpage-build=disabled -Dhtml-build=disabled -Dwayland=disabled -Ddrm=disabled -Dgbm=disabled
-  meson compile -C "$src/_b" -j "$(nproc)"
+  # A compilação também roda o mpv.
+  LD_LIBRARY_PATH=$ff/lib meson compile -C "$src/_b" -j "$(nproc)"
   meson install -C "$src/_b" --no-rebuild >/dev/null
   LD_LIBRARY_PATH=$ff/lib bundle_libs "$dest" "$dest/bin/mpv"
   build_deps_done
   mkdir -p "$dest/lib"
-  ln -s "$ff"/lib/lib*.so.* "$dest/lib/"
+  ln -sf "$ff"/lib/lib*.so.* "$dest/lib/"
   lib_wrapper mpv "$dest"
   check_libs "$dest" "$dest/bin/mpv"
   ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc=d=1:s=160x120 -c:v libx264 /tmp/teste-mpv.mp4
@@ -636,7 +643,7 @@ addon_rastreio() {
   for r in strace heaptrack ProcDump-Linux tracy; do need_repo "$r"; done
   rm -rf "$dest" "$t"
   mkdir -p "$dest/bin" "$t"
-  build_deps autoconf automake gawk libunwind-dev libdw-dev libelf-dev libboost-iostreams-dev libboost-program-options-dev \
+  build_deps autoconf automake gawk libdw-dev libelf-dev libboost-iostreams-dev libboost-program-options-dev \
     libboost-filesystem-dev libboost-system-dev libboost-container-dev libzstd-dev zlib1g-dev libglfw3-dev libfreetype-dev \
     libcapstone-dev libdbus-1-dev libgl-dev pkg-config cmake ninja-build
 
@@ -645,8 +652,16 @@ addon_rastreio() {
   rm -rf "$src"
   install -m 755 "$HERE/portes/depurar/strace.sh" /opt/bin/strace
 
+  # Na libunwind do Debian ARM64 o heaptrack não acha o unw_backtrace.
+  fetch "https://github.com/libunwind/libunwind/releases/download/v$LIBUNWIND_VERSION/libunwind-$LIBUNWIND_VERSION.tar.gz" "$t/unwind.tar.gz"
+  sha_check "$LIBUNWIND_SHA256" "$t/unwind.tar.gz"
+  tar -C "$t" -xzf "$t/unwind.tar.gz"
+  (cd "$t/libunwind-$LIBUNWIND_VERSION" && ./configure -q --prefix="$t/unwind" --disable-shared --enable-static --with-pic --disable-tests \
+    --disable-documentation --disable-minidebuginfo --disable-weak-backtrace && make -s -j"$(nproc)" && make -s install)
   src=$(scratch_copy heaptrack)
-  cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$dest/heaptrack" -DHEAPTRACK_BUILD_GUI=OFF
+  cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$dest/heaptrack" -DHEAPTRACK_BUILD_GUI=OFF \
+    -DCMAKE_PREFIX_PATH="$t/unwind" -DLIBUNWIND_LIBRARY="$t/unwind/lib/libunwind.a" ||
+    { sed -n '/UNW_BACKTRACE/,/exitCode/p' "$src/_b/CMakeFiles/CMakeConfigureLog.yaml" | sed -n 1,60p; return 1; }
   ninja -C "$src/_b" -j "$(nproc)" install
   rm -rf "$src"
   for b in heaptrack heaptrack_print; do
@@ -702,12 +717,11 @@ addon_depurar() {
   gcc -g -O0 -w -o "$t/t" "$t/t.c"
   (
     cd "$t"
-    depurar --tempo 60 ./t >cai.txt
-    grep -q 'O programa CAIU (SIGSEGV)' cai.txt
-    grep -q 'Parou em main, em .*t\.c:7' cai.txt
-    grep -q 'fase1\.dat' cai.txt
-    depurar --tempo 60 --so memoria ./t bem >bem.txt
-    grep -q '500.00K em 100 pedidos: main' bem.txt
+    depurar --tempo 60 ./t >cai.txt || true
+    { grep -q 'O programa CAIU (SIGSEGV)' cai.txt && grep -q 'Parou em main, em .*t\.c:7' cai.txt && grep -q 'fase1\.dat' cai.txt; } ||
+      { cat cai.txt; exit 1; }
+    depurar --tempo 60 --so memoria ./t bem >bem.txt || true
+    grep -q '500.00K em 100 pedidos: main' bem.txt || { cat bem.txt; exit 1; }
   )
   rm -rf "$t"
 }
@@ -786,7 +800,7 @@ addon_graficos() {
   rm -rf "$dest"
   mkdir -p "$dest"
   build_deps cmake ninja-build pkg-config python3-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-keysyms1-dev libgl-dev libegl-dev \
-    libxext-dev libwaffle-dev libprocps-dev libproc2-dev bison autoconf automake libpcre3-dev libpcre2-dev
+    libxext-dev libwaffle-dev libproc2-dev bison autoconf automake
   src=$(scratch_copy apitrace)
   git -C "$src" submodule update -q --init --recursive --depth 1
   cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$dest/apitrace" -DENABLE_GUI=OFF \
@@ -839,6 +853,7 @@ addon_bpf() {
   need_repo drgn
   rm -rf "$dest"
   mkdir -p "$dest"
+  apt-get update -qq
   v=$(apt-cache show llvm-dev | sed -nE 's/^Depends:.*llvm-([0-9]+)-dev.*/\1/p' | sed -n 1p)
   build_deps cmake ninja-build pkg-config bison flex "llvm-$v-dev" "libclang-$v-dev" "clang-$v" "libpolly-$v-dev" libelf-dev libdw-dev \
     libbpf-dev libcereal-dev binutils-dev libpcap-dev zlib1g-dev liblzma-dev libdebuginfod-dev python3-dev python3-setuptools \
@@ -1081,6 +1096,12 @@ addon_decompilar() {
   rm -rf "$src" "$t"
 }
 
+# O aapt2 da bancada fica no build-tools, fora do PATH das etapas.
+com_aapt2() {
+  PATH=$(printf '%s\n' "${ANDROID_HOME:-/opt/android-sdk}"/build-tools/*/ | sort -V | tail -n 1):$PATH
+  aapt2 version
+}
+
 # APKs divididos e AABs: o bundletool (AAB em APK) e o juntar-apks (os APKs de
 # um XAPK ou APKS num só, com a ARSCLib que vem no AntiSplit-M).
 addon_apks() {
@@ -1088,6 +1109,7 @@ addon_apks() {
   need_repo AntiSplit-M
   export JAVA_HOME
   JAVA_HOME=$(jdk21_home)
+  com_aapt2
   rm -rf "$dest" "$t"
   mkdir -p "$dest/juntar"
   v=$(tag_of bundletool)
@@ -1157,6 +1179,7 @@ addon_ffdec() {
 # bancada-workbench-apk, e o dos complementos os deixa em modelos/.
 addon_modelos() {
   local dest=$BENCH/modelos f
+  com_aapt2
   rm -rf "$dest"
   mkdir -p "$dest"
   fetch "https://github.com/love2d/love-android/releases/download/$LOVE_APK/love-$LOVE_APK-android-embed-norecording.apk" "$dest/love-$LOVE_APK.apk"
