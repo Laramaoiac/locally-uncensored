@@ -38,7 +38,7 @@ from identidade import MOTORES, identificar  # noqa: E402
 from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro, marca  # noqa: E402
 from receitas import Motor  # noqa: E402
 
-MOTOR_REVISAO = 6
+MOTOR_REVISAO = 7
 Motor.REVISAO = MOTOR_REVISAO
 SINAIS = (signal.SIGTERM, signal.SIGINT)  # como a Mesa e o terminal mandam parar
 
@@ -78,6 +78,9 @@ internet, M = manual: o motor diz o que é e escreve o plano):
   Java, Python, página      A  .jar; pacote para Linux; APK, Linux e projeto do Xcode
   Projeto Android, npm      S  montados com o Gradle e o npm (baixam na primeira vez)
   Imagem, som e vídeo       A  PNG, JPG, MP3, OGG, WAV, MP4, WebM (ffmpeg)
+  Falas de som, vídeo ou jogo
+                            A  legendas em português (--para legenda): ouve com o Whisper e traduz aqui mesmo; os modelos vêm
+                               do Hugging Face uma vez só (de 0,5 a 1 GB; mais, se a língua não for inglês)
   Zip, 7z, rar, tar, instalador
                             A  extrai e segue com o que achar dentro
   ELF, Mach-O, EXE nativo   S  C aproximado (Ghidra), que serve de guia para portar

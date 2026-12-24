@@ -19,6 +19,7 @@ import time
 import zipfile
 
 import amostras
+import legendas
 
 MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
 PASTA = os.path.abspath(sys.argv[1])
@@ -154,6 +155,33 @@ def manual(texto):
     return f
 
 
+def legendou(*nomes_, frase="seu país"):
+    """Cada legenda de NOMES existe, no pronto ou no zip dele, e está em português do Brasil."""
+    def f(saida, p, r):
+        feitos = [os.path.join(saida, x["caminho"]) for x in r["pronto"]]
+        for n in nomes_:
+            if feitos[0].endswith(".zip"):
+                with zipfile.ZipFile(feitos[0]) as z:
+                    exigir(n in z.namelist(), f"falta {n}: {z.namelist()}")
+                    t = z.read(n).decode()
+            else:
+                c = next((c for c in feitos if os.path.basename(c) == n), None)
+                exigir(c, f"falta {n}: {feitos}")
+                with open(c, encoding="utf-8") as g:
+                    t = g.read()
+            exigir(frase in t.replace("\n", " "), f"{n} sem {frase!r}: {t[:400]}")
+    return f
+
+
+def faixas(*linguas):
+    """O vídeo pronto tem estas faixas de legenda dentro, nesta ordem."""
+    def f(saida, p, r):
+        v = next(os.path.join(saida, x["caminho"]) for x in r["pronto"] if ".legendado." in x["caminho"])
+        _, t = executar(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream_tags=language", "-of", "csv=p=0", v])
+        exigir(t.split() == list(linguas), f"faixas de {os.path.basename(v)}: {t.split()}")
+    return f
+
+
 def ficha(*dentro, sem=()):
     """O "Refazer do zero": a ficha diz DENTRO, nada do original (SEM) vaza para ela, e o projeto novo veio junto."""
     def f(saida, p, r):
@@ -235,6 +263,11 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("som.adx", "wav", "automatico", None, "ffmpeg vgmstream-cli"),
     ("sons", None, "automatico", pasta("som/fase1.wav", "som/efeitos/pulo.wav"), "ffmpeg vgmstream-cli"),
     ("sons", "ogg", "automatico", None, "ffmpeg vgmstream-cli"),
+    ("discurso.wav", "legenda", "automatico", legendou("discurso.pt-BR.srt"), "ffmpeg legendar"),
+    ("discurso.mp4", "legenda", "automatico", junto(legendou("discurso.pt-BR.srt"), faixas("por", "eng")), "ffmpeg legendar"),
+    ("jogo-falado", "legenda", "automatico", legendou("recursos/audio/posse.pt-BR.srt", "som/cena1.pt-BR.srt", "jogo-falado/vozes/solta.pt-BR.srt", "legendas.csv", "legendas.txt"),
+     "ffmpeg legendar vgmstream-cli"),
+    ("apito.wav", "legenda", "automatico", manual("nenhuma fala"), "ffmpeg legendar"),
     ("papel.pkg", "recursos", "automatico", pasta("papel-de-parede/materials/gota.png"), "repkg"),
     ("jogo.pak", "recursos", "automatico", pasta("unreal/arquivos/Jogo/Config/DefaultGame.ini"), "repak"),
     ("cifrado.pak", None, "manual", manual("chave AES"), "repak"),
@@ -310,7 +343,7 @@ def caso(c):
         prontos = {p["tipo"]: os.path.join(saida, p["caminho"]) for p in rel["pronto"]}
         resumo = "; ".join(f"{e['id']}: {e['estado']} ({e['resumo'][:200]})" for e in rel["etapas"])
         exigir(rel["resultado"] == espera, f"deu {rel['resultado']}, esperava {espera}: {resumo}")
-        exigir(not para or espera != "automatico" or para in prontos, f"não entregou {para}: {resumo}")
+        exigir(not para or espera != "automatico" or para in prontos or rel["vazio"], f"não entregou {para}: {resumo}")
         if olhar:
             olhar(saida, prontos, rel)
     except (Falhou, OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as x:
@@ -516,6 +549,8 @@ def main():
         vigias = ex.submit(vigia) if not filtro or "vigia" in filtro else None
         paredes = ex.submit(parede) if not filtro or "parede" in filtro else None
         r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else []) + (paredes.result() if paredes else [])
+    if not filtro or "legenda" in filtro:
+        r += legendas.tudo()
     for nome, estado, porque, t in r:
         if estado != "ok" or os.environ.get("TESTES_TUDO"):
             print(f"{estado:<7}{nome:<32}{t:5.1f}s  {porque}")

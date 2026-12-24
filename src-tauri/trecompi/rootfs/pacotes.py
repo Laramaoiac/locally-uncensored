@@ -5,10 +5,11 @@ import os
 import re
 import shutil
 import subprocess
+import zipfile
 
 from formatos import seguro, u32
-from identidade import analisar_pasta, nomes_da_pasta
-from nucleo import Falha, Rota, achar, contar_arquivos, ler_cabeca, tem_arquivos
+from identidade import MIDIAS, SONS_JOGO_EXT, analisar_pasta, nomes_da_pasta
+from nucleo import Falha, Rota, achar, contar_arquivos, extrair_zip_seguro, ler_cabeca, ler_texto, tem_arquivos, voz_aqui
 
 # As versões do Unreal que o UEViewer abre, da mais comum em jogo de celular para a menos comum.
 VERSOES_UE = ("ue4.27", "ue4.25", "ue4.26", "ue4.24", "ue4.23", "ue4.22", "ue4.21", "ue4.20", "ue4.18", "ue4.19", "ue4.16", "ue4.17", "ue4.14", "ue4.15", "ue4.12")
@@ -70,7 +71,7 @@ class Pacotes:
                 return f"formato {v[1] if v else '?'}, {contar_arquivos(arqs)} arquivos em unreal/arquivos/"
             self.interna("repak", f"Abrir {os.path.basename(p)} (repak)", tirar, saida=arqs, principal=True, com_log=True, precisa=["repak"])
         if cifrados:
-            self.manual("O jogo cifra os pacotes: {}. Com a chave AES dele, no terminal: repak --aes-key CHAVE unpack ARQUIVO.".format(
+            self.trancado("O jogo cifra os pacotes: {}. Com a chave AES dele, no terminal: repak --aes-key CHAVE unpack ARQUIVO.".format(
                 ", ".join(os.path.basename(c) for c in cifrados[:3])))
         if not tem_arquivos(arqs):
             return
@@ -150,7 +151,7 @@ class Pacotes:
     def r_switch(self, alvo, ident, prof):
         chaves = chaves_do_switch()
         if not chaves:
-            return self.manual(SEM_CHAVE_SWITCH)
+            return self.trancado(SEM_CHAVE_SWITCH)
         out = self.dir("switch")
         if self.externa("nxextractor", "Abrir o jogo de Switch (nxextractor)", ["nxextractor", "extrair", alvo, "-o", out, "--prod", chaves,
                         *(["--title", t] if os.path.isfile(t := os.path.join(os.path.dirname(chaves), "title.keys")) else [])], precisa=["nxextractor"], saida=out,
@@ -211,6 +212,95 @@ class Pacotes:
         elif self.destino == "wav" and len(prontos) == 1:
             self.saiu("wav", prontos[0])
 
+    # ── falas ──
+
+    def legendas(self):
+        """As falas em português: de um som ou vídeo, direto; de um jogo, depois de tirar os sons dele."""
+        if self.ident["tipo"] == "comum":
+            return self.legendar_um([self.alvo])
+        self.destino = "recursos"
+        try:
+            self.receita(self.alvo, self.ident)
+        finally:
+            self.destino = "legenda"
+        # Do que a receita avisou, aqui só interessa o que impediu de chegar nos sons.
+        self.proximos, self.manuais = [(t, True) for t in self.trancados], len(self.trancados)
+        lista = self.sons_do_jogo()
+        if not lista:
+            self.vazio = True
+            return self.proximo("Não achei som nem vídeo aí dentro. Se o jogo baixa as vozes à parte (OBB, pasta de dados), rode o motor nessa pasta.")
+        if len(lista) == 1:
+            lista[0][1] = os.path.basename(lista[0][1])
+        onde = os.path.join(self.saida, "logs", "falas.json")
+        with open(onde, "w", encoding="utf-8") as f:
+            json.dump(lista, f, ensure_ascii=False)
+        if len(lista) == 1:
+            self.legendar_um(["--lista", onde])
+        elif self.ouvir_falas(["--lista", onde], self.dir("legendas")):
+            self.rendeu("legenda", "legendas")
+            self.proximo("O legendas.csv abre em planilha, com cada frase, o tempo e a tradução. O legendas.txt traz tudo num arquivo só, para um porte mostrar na tela.")
+
+    def legendar_um(self, o_que):
+        """Um som ou vídeo só: as legendas saem soltas, sem zip."""
+        pronto = self.dir("pronto")
+        if not self.ouvir_falas(o_que, pronto):
+            return
+        feitos = sorted((".legendado." not in n, not n.endswith(".pt-BR.srt"), n) for n in nomes_da_pasta(pronto))
+        for sem_video, falada, n in feitos:
+            self.saiu("legenda", os.path.join(pronto, n), nome="Vídeo com as legendas dentro" if not sem_video else "Legendas na língua falada" if falada else None)
+        if not feitos[0][0]:
+            self.proximo("O vídeo legendado tem as duas legendas dentro: escolha a faixa em português no player. Para usar o .srt, deixe-o ao lado do vídeo, "
+                         "com o mesmo nome.")
+
+    def sons_do_jogo(self):
+        """[[caminho, nome]] dos sons e vídeos: os soltos na pasta do jogo e os que a receita tirou dos pacotes."""
+        # Num APK as vozes também podem estar no OBB; e o próprio APK, que é um zip, abre direto se o apktool não deu conta dele.
+        zips = [(os.path.join(self.saida, "apks", "obb", n), "obb") for n in nomes_da_pasta(os.path.join(self.saida, "apks", "obb"))]
+        if not any(os.path.isdir(p) for ps in self.rende.values() for p in ps):
+            zips.append((self.alvo, "sons"))
+        for c, d in zips:
+            if zipfile.is_zipfile(c) and extrair_zip_seguro(c, self.dir(d), lambda n: n.lower().endswith(MIDIAS["som"] + MIDIAS["video"] + SONS_JOGO_EXT)):
+                self.rendeu("recursos", d)
+        por, de_jogo, vistos, base = {}, [], set(), os.path.abspath(self.saida)
+        # O que o motor tirou vem antes: se a saída fica dentro da pasta do jogo, cada som entra uma vez só, com o nome mais curto.
+        for r in dict.fromkeys(os.path.abspath(p) for p in [*(p for ps in self.rende.values() for p in ps), self.alvo] if os.path.isdir(p)):
+            nomes = [n for n in nomes_da_pasta(r) if os.path.join(r, n) not in vistos]
+            vistos.update(os.path.join(r, n) for n in nomes)
+            por[r] = [n for n in nomes if n.lower().endswith(MIDIAS["som"] + MIDIAS["video"])]
+            de_jogo += [os.path.join(r, n) for n in nomes if n.lower().endswith(SONS_JOGO_EXT)]
+        som = os.path.join(base, "som")
+        if de_jogo and som not in por:  # uma pasta só com sons de jogo a receita já converteu
+            self.sons_de_jogo(de_jogo, os.path.commonpath([os.path.dirname(c) for c in de_jogo]))
+            por[som] = nomes_da_pasta(som)
+        nome = {}
+        for r in (r for r, nomes in por.items() if nomes):
+            n = os.path.relpath(r, base) if r.startswith(base + os.sep) else os.path.basename(r)
+            while n in nome.values():
+                n += "_"
+            nome[r] = n
+        return [[os.path.join(r, n), n if len(nome) == 1 else nome[r] + "/" + n] for r in nome for n in por[r]]
+
+    def ouvir_falas(self, o_que, out):
+        """O legendar ouve, traduz e escreve em OUT. True se havia fala."""
+        def log():
+            return ler_texto(os.path.join(self.saida, self.etapas[-1].log))
+
+        def erro():
+            m = re.findall(r"^erro: (.+)$", log(), re.M)
+            return m[-1][0].upper() + m[-1][1:] + "." if m else ""
+        if not self.externa("legendar", "Ouvir as falas e legendar em português (Whisper)", [
+                "legendar", *o_que, "--saida", out, "--modelo", lambda: "leve" if self.esforco.id < "N2" else "auto"], precisa=["legendar", "ffmpeg"], saida=out,
+                rede=None if voz_aqui() else "os modelos que ouvem e traduzem vêm do Hugging Face na primeira vez (de 0,5 a 1 GB)",
+                sucesso=lambda: self.etapas[-1].rc in (0, 3), aceita_rc=True, dica_falha=erro,
+                resumo_ok=lambda: re.findall(r"^\d+ frases? em .+$|^nenhuma fala em .+$", log(), re.M)[-1]):
+            return False
+        for t in re.findall(r"^aviso: (.+)$", log(), re.M):
+            self.manual(t[0].upper() + t[1:] + ".")
+        if self.etapas[-1].rc == 3:
+            self.vazio = True
+            self.proximo("Não ouvi nenhuma fala: não há o que legendar.")
+        return not self.vazio
+
     # ── imagem de disco e firmware ──
 
     def r_disco(self, alvo, ident, prof):
@@ -231,7 +321,7 @@ class Pacotes:
             Rota("binwalk", "o binwalk", lambda: self.binwalk(alvo, pasta), 0.5, {"entrada": 0.8, "versao": 0.8, "zip_ruim": 0.8, "ferramenta": 1}),
         ])
         if not r:
-            return self.manual("A imagem não abriu. Se for uma partição cifrada do Android, ela só abre no próprio aparelho.")
+            return self.trancado("A imagem não abriu. Se for uma partição cifrada do Android, ela só abre no próprio aparelho.")
         self.rendeu("recursos", pasta)
         # Um disco de sistema traz centenas de programas: só segue sozinho quando há uma coisa só para abrir.
         dentro = analisar_pasta(pasta)

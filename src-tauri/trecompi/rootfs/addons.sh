@@ -60,7 +60,7 @@ DUMPER7_NDK_SHA256=dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa5
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
   dumper7
-  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia mpv
+  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas mpv
   gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
   zig decompilar apks ffdec modelos
   motor"
@@ -128,7 +128,7 @@ declare -A ADDON_DEPS=(
   [binwalk]="apt apt2" [unreal]="apt apt2" [ffmpeg]="apt apt2" [gdb]="apt apt2" [gdbgui]="apt apt2" [rastreio]="apt apt2"
   [pince]="apt apt2" [graficos]="apt apt2" [rr]="apt apt2" [bpf]="apt apt2" [imhex]="apt apt2" [love]="apt apt2"
   [easyrpg]="apt apt2" [scummvm]="apt apt2" [retroarch]="apt apt2"
-  [midia]="apt apt2 ffmpeg" [mpv]="apt apt2 ffmpeg"
+  [midia]="apt apt2 ffmpeg" [legendas]="apt apt2 ffmpeg" [mpv]="apt apt2 ffmpeg"
   [depurar]="apt gdb rastreio"
   [tela]=apt2
   [motor]="apt zig"

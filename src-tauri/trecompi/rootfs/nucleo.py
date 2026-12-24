@@ -89,6 +89,7 @@ FERRAMENTAS = {
     "kaitai": ("kaitai", COMPLEMENTOS, "a estrutura de 185 formatos de arquivo"),
     "imhex": ("imhex", COMPLEMENTOS, "os campos do arquivo pelos padrões do ImHex"),
     "mediainfo": ("mediainfo", COMPLEMENTOS, "ficha técnica de vídeo e som"),
+    "legendar": ("legendar", COMPLEMENTOS, "ouvir as falas e legendar em português"),
 }
 
 # O que se pode pedir: um destino, e o arquivo final dele em pronto/.
@@ -108,6 +109,7 @@ DESTINOS = {
     "mp4": ("Vídeo MP4", "um arquivo .mp4"), "webm": ("Vídeo WebM", "um arquivo .webm"),
     "mp3": ("Som MP3", "um arquivo .mp3"), "ogg": ("Som OGG", "um arquivo .ogg"), "wav": ("Som WAV", "um arquivo .wav"),
     "png": ("Imagem PNG", "um arquivo .png"), "jpg": ("Imagem JPEG", "um arquivo .jpg"),
+    "legenda": ("Legendas em português", "as falas ouvidas aqui mesmo, traduzidas e no tempo certo, em .srt"),
     "limpa": ("Refazer do zero", "a ficha do original e um projeto novo que já abre, sem abrir o código dele"),
 }
 
@@ -156,6 +158,12 @@ def achar(nome):
     if espec in ("@aapt2", "@zipalign"):
         return shutil.which(espec[1:]) or do_sdk(espec[1:])
     return shutil.which(espec)
+
+
+def voz_aqui():
+    """O legendar já baixou um modelo que ouve? (portes/legendas/modelos.py)"""
+    p = os.environ.get("LEGENDAR_MODELOS") or ("/workspace/.modelos" if os.path.isdir("/workspace") else os.path.expanduser("~/.cache/trecompi-modelos"))
+    return any(os.path.isfile(os.path.join(p, m, "conferido.json")) for m in ("leve", "forte"))
 
 
 def do_sdk(nome):
@@ -349,6 +357,7 @@ class Nucleo:
     MOTORES = {}
     pedido = False  # o destino foi escolhido por quem usa, e não pelo motor
     sem_codigo = False  # o APK de origem só tem recursos
+    vazio = False  # o trabalho foi feito inteiro, e o arquivo não tinha o que se pediu
 
     def __init__(self, alvo, saida, completo=False, reempacotar=True, eventos=False, destino=None, memoria=None, esforco=None, diario=None):
         self.alvo, self.saida, self.completo, self.reemp, self.eventos = alvo, saida, completo, reempacotar, eventos
@@ -357,8 +366,8 @@ class Nucleo:
         self.fios = self.esforco.fios
         self.tela = threading.RLock()  # o vigia de um comando também escreve
         self.em_rota = 0
-        self.etapas, self.proximos, self.manuais = [], [], 0
-        self.decisoes, self.rende, self.finais, self.alvos, self.refazer = [], {}, {}, {}, None
+        self.etapas, self.proximos, self.manuais, self.trancados = [], [], 0, []
+        self.decisoes, self.rende, self.finais, self.alvos, self.nomes, self.refazer = [], {}, {}, {}, {}, None
         self.plano, self.origem = None, None
         self.marca = marca(alvo)
         self.filho = None
@@ -406,18 +415,25 @@ class Nucleo:
     def manual(self, texto):
         self.proximo(texto, manual=True)
 
+    def trancado(self, texto):
+        """Um pacote do jogo que não abriu: vale também para quem só queria os sons dele."""
+        self.trancados.append(texto)
+        self.manual(texto)
+
     # ── o que foi pedido e o que saiu ──
 
     def quer(self, *destinos):
         return self.destino is None or self.destino in destinos
 
-    def saiu(self, destino, caminho, alvo=None):
-        """CAMINHO já é o arquivo final de DESTINO: não precisa de zip. ALVO é o processador, se for um programa."""
+    def saiu(self, destino, caminho, alvo=None, nome=None):
+        """CAMINHO já é o arquivo final de DESTINO: não precisa de zip. ALVO é o processador, se for um programa; NOME, o que ele é, se não for só o destino."""
         lista = self.finais.setdefault(destino, [])
         if caminho not in lista:
             lista.append(caminho)
         if alvo:
             self.alvos[caminho] = alvo
+        if nome:
+            self.nomes[caminho] = nome
 
     def rendeu(self, destino, *caminhos):
         """Estes caminhos (da saída) fazem parte do que se pede com DESTINO."""
@@ -479,8 +495,9 @@ class Nucleo:
             return self.fechar(e, "ok", resumo, t0, saida)
         causa = self.causa(e)
         resumo = f"não deu: {causa} (saída {rc}); veja {e.log}" if causa else f"falhou (saída {rc}); veja {e.log}"
-        if dica_falha:
-            resumo += ". " + dica_falha
+        dica = dica_falha() if callable(dica_falha) else dica_falha
+        if dica:
+            resumo += ". " + dica
         self.fechar(e, "falhou", resumo, t0, saida)
         if self.em_rota or not self.nao_coube(e):  # quem escolheu a rota escolhe a próxima
             return False
@@ -750,7 +767,7 @@ class Nucleo:
             for p in prontos:
                 c = os.path.join(self.saida, p["caminho"])
                 try:
-                    p["nome"] = nome_destino(p["tipo"])
+                    p["nome"] = self.nomes.get(c) or nome_destino(p["tipo"])
                     p["conferido"] = provas.conferir(c, self.alvos.get(c), self.sem_codigo)
                     p["sha256"] = provas.sha256(c)
                     bons.append(p)
@@ -782,7 +799,7 @@ class Nucleo:
             resultado = "cancelado"
         elif self.destino:
             servem = [p for p in prontos if p["tipo"] == self.destino]
-            inteiro = servem and not self.manuais and not any(e.estado == "falhou" for e in self.etapas)
+            inteiro = (servem or self.vazio) and not self.manuais and not any(e.estado == "falhou" for e in self.etapas)
             resultado = ("automatico" if inteiro else "semiautomatico" if servem or oks else
                          "manual" if self.manuais else "falhou")
         elif not oks:
@@ -792,7 +809,7 @@ class Nucleo:
             resultado = "semiautomatico"
         else:
             resultado = "automatico"
-        if resultado in ("manual", "falhou") or (self.destino and not prontos and not cancelado):
+        if resultado in ("manual", "falhou") or (self.destino and not prontos and not cancelado and not self.vazio):
             self.interna("plano", "Escrever o plano para o que falta", lambda: plano.escrever(self), saida="plano")
         nome_resultado = {"automatico": "automático: tudo rodou sozinho",
                           "semiautomatico": "semiautomático: parte rodou, veja os próximos passos",
@@ -805,7 +822,7 @@ class Nucleo:
                  "tipo": ident["tipo"], "nome": ident["nome"], "motor_jogo": ident["motor_jogo"],
                  "motor_nome": ident.get("motor_nome") or self.MOTORES.get(ident["motor_jogo"]), "evidencias": ident["evidencias"],
                  "completo": self.completo, "destino": self.destino, "etapas": [e.json() for e in self.etapas],
-                 "decisoes": self.decisoes, "pronto": prontos, "refazer": self.refazer,
+                 "decisoes": self.decisoes, "pronto": prontos, "vazio": self.vazio, "refazer": self.refazer,
                  "esforco": self.esforco.json(), "aproveitados": self.diario.reusados,
                  "paridade": "pendente" if prontos else None, "plano": self.plano,
                  "proximos": [{"texto": t, "manual": m} for t, m in self.proximos], "resultado": resultado,

@@ -1,8 +1,10 @@
 """Em que cada arquivo pode virar: a lista do "Converter em", na ordem que mais serve a quem usa."""
 
+import re
+
 import jogos
 import modulos
-from nucleo import DESTINOS, achar, dica_ferramenta
+from nucleo import DESTINOS, achar, dica_ferramenta, voz_aqui
 
 # O que se pode pedir para cada tipo de arquivo, do mais comum ao menos comum. Depois dos dois-pontos, do que
 # precisa: "a+b" são as duas ferramentas, "a|b" é qualquer uma, "@motor" é o APK-modelo desse motor.
@@ -57,7 +59,7 @@ OPCOES = {
     "unreal_pkg": "recursos:umodel",
     "switch": "recursos:nxextractor",
     "repkg": "recursos:repkg",
-    "som_jogo": "mp3:vgmstream-cli+ffmpeg wav:vgmstream-cli ogg:vgmstream-cli+ffmpeg",
+    "som_jogo": "mp3:vgmstream-cli+ffmpeg wav:vgmstream-cli ogg:vgmstream-cli+ffmpeg legenda:vgmstream-cli+legendar+ffmpeg",
     "disco": "recursos:extrair|binwalk",
     "car": "recursos:carutil",
     "elf": "codigo:ghidra|r2 limpa",
@@ -67,11 +69,15 @@ OPCOES = {
     "fonte_node": "web:npm apk:npm linux:npm ios:npm",
     "fonte_android": "apk:aapt2",
     "wasm": "apk web",
-    "imagem": "png:ffmpeg jpg:ffmpeg", "som": "mp3:ffmpeg ogg:ffmpeg wav:ffmpeg", "video": "mp4:ffmpeg webm:ffmpeg mp3:ffmpeg",
+    "imagem": "png:ffmpeg jpg:ffmpeg", "som": "mp3:ffmpeg ogg:ffmpeg wav:ffmpeg legenda:legendar+ffmpeg", "video": "mp4:ffmpeg webm:ffmpeg mp3:ffmpeg legenda:legendar+ffmpeg",
     "xml_android": "codigo",
     "zip": "recursos apk codigo limpa",
     "desconhecido": "recursos",
 }
+# De onde saem os sons de um jogo, saem as legendas das falas. Destes só saem imagens, modelos ou texto.
+MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller"}
+OPCOES.update({k: re.sub(r"( limpa)?$", r" legenda:legendar+ffmpeg\1", v, count=1) for k, v in OPCOES.items()
+               if k not in MUDOS and (k == "web" or re.search(r"\brecursos\b", v))})
 IGUAIS = {"xapk": "apks", "html": "web", "asar": "web", "pe": "elf", "macho": "elf", "arquivo": "zip", "instalador": "zip", "pasta": "zip",
           "apk/capacitor": "apk/cordova", "apk/unity_pc": "apk/unity"}
 MODELOS = {"love": (11, "baixa o motor LÖVE (7 MB) na primeira vez"), "godot": (None, "baixa o motor Godot da versão do jogo na primeira vez"),
@@ -90,7 +96,7 @@ def _falta(precisa):
         alternativas = nome.split("|")
         if not any(achar(a) for a in alternativas):
             return dica_ferramenta(alternativas[0]), None
-    return None, None
+    return None, "baixa de 0,5 a 1 GB do Hugging Face na primeira vez; depois funciona sem internet" if "legendar" in precisa and not voz_aqui() else None
 
 
 def chave_de(ident):

@@ -16,6 +16,16 @@ SSE2NEON_TAG=v1.9.1
 NXFORMAT_REPO=https://github.com/fab918/nxformat.git
 ZIG_VERSION=0.14.1
 ZIG_TARGETS="aarch64-linux-musl x86_64-linux-musl x86_64-windows-gnu aarch64-macos x86_64-macos wasm32-wasi"
+CTRANSLATE2_VERSION=4.9.4
+SENTENCEPIECE_VERSION=0.2.3
+NUMPY_VERSION=2.5.5
+# O detector de voz Silero, tirado do pacote oficial do PyPI.
+SILERO_URL=https://files.pythonhosted.org/packages/45/e4/5b8e7edbd7dd64c56a5f2b6794cef3479a9cf6953cd369386a94e5a45f21/silero_vad-6.3-py3-none-any.whl
+SILERO_SHA256=4ac390372ab796e13051684f3f61bb87e2ee49ed947626285f4d55a19e6a3b90
+# A prova do legendar: o menor Whisper e 11 s de um discurso em domínio público.
+WHISPER_PROVA=Systran/faster-whisper-tiny@d90ca5fe260221311c53c58e660288d3deb8d356
+DISCURSO_URL=https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/542437c29cc5273cfd29e25c77696f2b349badd7/jfk.wav
+DISCURSO_SHA256=aa81c2552465568567e670f3823117e633900d16bd6202346a72f3c8464c74c8
 LOVE_APK=11.5
 LOVE_APK_SHA256=c9d28a1e603b6b6067bf5abf16239e566e1c492c034e7da6c05f1f14f4f9b117
 # A release do bancada-workbench-apk com os modelos compilados lá.
@@ -523,6 +533,36 @@ addon_midia() {
   vgmstream-cli -o /tmp/teste.wav /tmp/teste.adx
   [[ $(stat -c %s /tmp/teste.wav) -gt 80000 ]]
   rm -rf "$t" /tmp/teste.*
+}
+
+# legendar ARQUIVO|PASTA: ouve as falas (Whisper), traduz e escreve as legendas
+# em português, no próprio aparelho. Os modelos não vêm na peça: o comando baixa
+# do Hugging Face os que usar, uma vez, para /workspace/.modelos, fora da bancada.
+addon_legendas() {
+  local dest=$BENCH/legendas t=/tmp/legendas-teste
+  rm -rf "$dest" "$t"
+  mkdir -p "$dest" "$t"
+  /opt/venv/bin/python3 -m venv "$dest/venv"
+  "$dest/venv/bin/python3" -m pip install -q --only-binary :all: \
+    "ctranslate2==$CTRANSLATE2_VERSION" "sentencepiece==$SENTENCEPIECE_VERSION" "numpy==$NUMPY_VERSION"
+  rm -rf "$dest"/venv/lib/python3*/site-packages/pip* "$dest"/venv/bin/pip*
+  install -m 644 "$HERE/portes/legendas/legendar.py" "$HERE/portes/legendas/modelos.py" "$HERE/portes/legendas/ouvido.py" \
+    "$HERE/portes/legendas/falas.py" "$HERE/portes/legendas/tradutor.py" "$dest/"
+  fetch "$SILERO_URL" "$t/silero.whl"
+  sha_check "$SILERO_SHA256" "$t/silero.whl"
+  unzip -q -p "$t/silero.whl" silero_vad/data/silero_vad_16k.safetensors >"$dest/voz.safetensors"
+  wrapper legendar "exec $dest/venv/bin/python3 -I $dest/legendar.py \"\$@\""
+  legendar modelos
+  # Uma fala de verdade, com o tempo de cada legenda.
+  fetch "$DISCURSO_URL" "$t/discurso.wav"
+  sha_check "$DISCURSO_SHA256" "$t/discurso.wav"
+  export LEGENDAR_MODELOS=$t/modelos LEGENDAR_OUVIDO=$t/ouvido
+  legendar "$t/discurso.wav" --modelo "$WHISPER_PROVA" --para nenhum --saida "$t/saida"
+  unset LEGENDAR_MODELOS LEGENDAR_OUVIDO
+  cat "$t/saida/discurso.en.srt"
+  grep -q 'your country' "$t/saida/discurso.en.srt"
+  grep -q '^00:00:0[0-9],[0-9]* --> 00:00:' "$t/saida/discurso.en.srt"
+  rm -rf "$t"
 }
 
 # mpv, com as bibliotecas do nosso FFmpeg. Sem tela e sem som no celular ele

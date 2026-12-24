@@ -92,6 +92,8 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             self.modulo(*self.destino.split(":")[1:])
         elif self.destino == "limpa":
             self.do_zero()
+        elif self.destino == "legenda":
+            self.legendas()
         else:
             self.receita(self.alvo, self.ident)
         return self.relatorio()
@@ -769,12 +771,15 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
     # ── motores de PC e dados de jogo ──
 
     def r_love(self, alvo, ident, prof):
+        self.abrir_love(alvo)
+        self.jogo_em_apk(alvo)
+
+    def abrir_love(self, alvo):
         if self.quer("codigo", "recursos", "projeto") and self.interna(
                 "love", "Extrair o jogo LÖVE (Lua)", lambda: f"{extrair_zip_seguro(alvo, self.dir('love'))} arquivos; o código .lua já é legível",
                 saida="love", principal=True):
             for d in ("codigo", "recursos", "projeto"):
                 self.rendeu(d, "love")
-        self.jogo_em_apk(alvo)
 
     def r_godot(self, alvo, ident, prof):
         if self.quer("codigo", "recursos", "projeto"):
@@ -995,7 +1000,7 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             return self.interna("pck", "Abrir o .pck direto", f, saida=out, principal=True)
         if not self.resolver("godot", [Rota("gdre", "o gdre-tools", gdre, 2),
                                        Rota("motor", "o leitor de .pck do motor", proprio, 0, {"versao": 1, "interno": 0.7, "ferramenta": 1}, ultimo=True)]):
-            self.manual("Se o .pck estiver cifrado, só abre com a chave do desenvolvedor: gdre-tools --recover=ARQUIVO --key=CHAVE.")
+            self.trancado("Se o .pck estiver cifrado, só abre com a chave do desenvolvedor: gdre-tools --recover=ARQUIVO --key=CHAVE.")
         for d in ("projeto", "codigo", "recursos"):
             self.rendeu(d, "godot")
 
@@ -1267,7 +1272,7 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             Rota("garimpar", "tirar o que der de dentro do arquivo", lambda: self.garimpar(alvo, pasta), -2, {"zip_ruim": 1, "entrada": 0.6}, ultimo=True),
         ])
         if not r:
-            return self.manual("O pacote não abriu. Se tiver senha, extraia com ela no terminal da Mesa e rode o motor na pasta.")
+            return self.trancado("O pacote não abriu. Se tiver senha, extraia com ela no terminal da Mesa e rode o motor na pasta.")
         self.rendeu("recursos", pasta)
         self.r_pasta(pasta, ident, prof + 1)
 
@@ -1390,12 +1395,14 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             self.godot(jogo.raiz)
         elif jogo.motor == "rpgmaker" and self.quer("recursos"):
             self.rpgmaker(jogo.raiz)
+        elif jogo.motor == "love" and os.path.isfile(jogo.raiz):
+            self.abrir_love(jogo.raiz)
         elif jogo.motor == "swf":
             self.rendeu("recursos", "swf")
             if self.quer("recursos"):
                 self.interna("swf", "Imagens, sons e ActionScript do SWF", lambda: "{} recursos em swf/ ({} quadros)".format(
                     *formatos.recursos_swf(jogo.raiz, self.dir("swf"))), saida="swf", principal=True)
-        if jogo.motor in ("web", "rpgmaker") and os.path.isdir(jogo.raiz):
+        if jogo.motor in ("web", "rpgmaker", "love") and os.path.isdir(jogo.raiz):
             self.rendeu("codigo", jogo.raiz)
 
     def rpgmaker(self, raiz):

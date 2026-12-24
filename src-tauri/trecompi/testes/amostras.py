@@ -4,6 +4,7 @@ uso: python3 -I amostras.py PASTA      (só usa o que está aqui; aapt2, javac, 
 """
 
 import glob
+import hashlib
 import io
 import json
 import marshal
@@ -15,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import urllib.request
 import zipfile
 import zlib
 
@@ -24,6 +26,9 @@ sys.path.insert(0, ROOTFS)
 import formatos  # noqa: E402
 
 MODELO = os.path.join(ROOTFS, "modelo-web.apk")
+# Uma fala de verdade, em domínio público: 11 s do discurso de posse do Kennedy, de 1961.
+DISCURSO = ("https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/542437c29cc5273cfd29e25c77696f2b349badd7/jfk.wav",
+            "aa81c2552465568567e670f3823117e633900d16bd6202346a72f3c8464c74c8")
 
 OLA_C = r"""
 #include <stdio.h>
@@ -323,6 +328,16 @@ def xalz(dll):
     return b"XALZ" + struct.pack("<II", 0, len(dll)) + bytes([n << 4]) + (b"\xff" * (resto // 255) + bytes([resto % 255]) if resto >= 0 else b"") + dll
 
 
+def discurso():
+    """O WAV da fala, ou None sem internet."""
+    try:
+        with urllib.request.urlopen(DISCURSO[0], timeout=60) as r:
+            b = r.read()
+    except OSError:
+        return None
+    return b if hashlib.sha256(b).hexdigest() == DISCURSO[1] else None
+
+
 def criar(pasta):
     os.makedirs(pasta, exist_ok=True)
 
@@ -457,6 +472,21 @@ def criar(pasta):
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-ac", "2", "-c:a", "adpcm_adx", j(n)], check=True,
                            stdin=subprocess.DEVNULL)
         grava("sons/leia.txt", "sons do jogo")
+    fala = discurso() if shutil.which("ffmpeg") and shutil.which("legendar") else None
+    if fala:
+        def grava_som(n, *como):
+            os.makedirs(os.path.dirname(j(n)), exist_ok=True)
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *como, j(n)], check=True, stdin=subprocess.DEVNULL)
+        grava("discurso.wav", fala)
+        grava_som("discurso.mp4", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=11", "-i", j("discurso.wav"), "-c:v", "mpeg4", "-c:a", "aac")
+        grava_som("jogo-falado/voz.ogg", "-i", j("discurso.wav"))
+        with open(j("jogo-falado/voz.ogg"), "rb") as f:
+            voz = f.read()
+        grava("jogo-falado/resources.gpak", gpak({"audio/posse.ogg": voz, "data/fala.txt": "", "audio/apito.wav": formatos.wav(b"\0\x20\0\xe0" * 22050)}))
+        # O mesmo discurso no formato de som de console, que só o vgmstream abre.
+        grava_som("jogo-falado/vozes/cena1.adx", "-i", j("discurso.wav"), "-c:a", "adpcm_adx")
+        shutil.move(j("jogo-falado/voz.ogg"), j("jogo-falado/vozes/solta.ogg"))
+        grava("jogo-falado/leia.ts", "export const fala = 1\n")
     grava("papel.pkg", papel_de_parede({"project.json": b'{"title": "Chuva"}', "scene.json": b"{}", "materials/gota.png": bola()}))
     grava("jogo.nsp", pfs0({"0123456789abcdef0123456789abcdef.nca": os.urandom(4096), "a.tik": os.urandom(704)}))
     # Uma captura de rede de verdade, com um pacote: o motor não converte, mas descreve.

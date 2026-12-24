@@ -26,7 +26,7 @@ MAQUINAS = {("elf", 183): "ARM64", ("elf", 62): "x86-64", ("elf", 40): "ARM 32 b
             ("macho", 0x0100000C): "ARM64", ("macho", 0x01000007): "x86-64", ("wasm", 0): "WebAssembly"}
 ABI_ELF = {"arm64-v8a": 183, "armeabi-v7a": 40, "armeabi": 40, "x86_64": 62, "x86": 3, "riscv64": 243}
 CABECAS = {".png": (0, b"\x89PNG\r\n\x1a\n"), ".jpg": (0, b"\xff\xd8\xff"), ".gif": (0, b"GIF8"), ".webp": (8, b"WEBP"), ".ogg": (0, b"OggS"),
-           ".wav": (8, b"WAVE"), ".webm": (0, b"\x1aE\xdf\xa3"), ".mp4": (4, b"ftyp"), ".m4a": (4, b"ftyp"), ".flac": (0, b"fLaC")}
+           ".wav": (8, b"WAVE"), ".webm": (0, b"\x1aE\xdf\xa3"), ".mkv": (0, b"\x1aE\xdf\xa3"), ".mp4": (4, b"ftyp"), ".m4a": (4, b"ftyp"), ".flac": (0, b"fLaC")}
 
 
 class Reprovado(Exception):
@@ -305,6 +305,22 @@ def midia(caminho):
     return [f"cabeçalho {ext[1:].upper()}"]
 
 
+def legenda(caminho):
+    """Um .srt: numerado, com texto em cada uma, e nenhuma começa antes de a anterior acabar."""
+    with open(caminho, encoding="utf-8") as f:
+        blocos = f.read().strip().split("\n\n")
+    antes = 0
+    for i, b in enumerate(blocos, 1):
+        n, tempo, *texto = [*b.split("\n"), ""]
+        m = re.fullmatch(r"(\d+):(\d\d):(\d\d),(\d{3}) --> (\d+):(\d\d):(\d\d),(\d{3})", tempo)
+        exigir(m and n == str(i) and "".join(texto).strip(), f"a legenda {i} está fora do formato")
+        h, mi, s, ms, h2, mi2, s2, ms2 = map(int, m.groups())
+        de, ate = ((h * 60 + mi) * 60 + s) * 1000 + ms, ((h2 * 60 + mi2) * 60 + s2) * 1000 + ms2
+        exigir(antes <= de < ate, f"a legenda {i} está fora de ordem")
+        antes = ate
+    return [f"{len(blocos)} legenda{'s' * (len(blocos) > 1)}, em ordem e sem sobrepor"]
+
+
 def conferir(caminho, alvo=None, sem_codigo=False):
     """Confere um arquivo pronto e devolve o que foi conferido. Levanta Reprovado se não passar."""
     exigir(os.path.isfile(caminho) and not os.path.islink(caminho) and os.path.getsize(caminho), "o arquivo pronto está vazio ou sumiu")
@@ -323,6 +339,8 @@ def conferir(caminho, alvo=None, sem_codigo=False):
         feito = ["JSON válido"]
     elif low.endswith((".mp3", *CABECAS)):
         feito = midia(caminho)
+    elif low.endswith(".srt"):
+        feito = legenda(caminho)
     else:
         feito = [f"{os.path.getsize(caminho)} bytes"]
     return feito
