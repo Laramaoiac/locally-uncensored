@@ -226,7 +226,6 @@ class Ouvido:
             i = j
         return r
 
-
     def _ouvir(self, jan, som, lingua):
         x = np.zeros(JANELA * HZ, np.float32)
         for t, entra in jan:
@@ -262,6 +261,12 @@ def repetido(texto):
     """O modelo entrou em laço e repete a mesma coisa?"""
     b = texto.encode()
     return len(b) > 60 and len(b) / len(zlib.compress(b)) > 2.4
+
+
+def pulou(trecho, lingua, palavras):
+    """O detector ouviu voz, e o modelo escreveu quase nada? Ninguém fala tão devagar: ele pulou."""
+    dura = trecho.ate - trecho.de
+    return trecho.voz > 0.6 and dura > 1 and len(palavras) < dura * (2 if lingua in SEM_ESPACO else 0.6)
 
 
 # O que o Whisper escreve quando não há fala: ele aprendeu com legendas da internet.

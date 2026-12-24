@@ -202,24 +202,37 @@ def ouvir_fila(fila, modelo, idioma, fios):
                 achou = quem.janela(j, som, idioma)
                 return j, quem.janela(j, som, reserva, 0) if achou is None and reserva else achou
 
+            reserva = {}
+
             def anotar(j, achou):
-                """Guarda o que se ouviu na janela J e devolve o que ficou por ouvir: não deu para ter certeza da língua, ou tinha voz e saiu sem palavras."""
-                tem = {id(t) for t, _, _ in achou or ()}
-                for t, li, ps in achou or ():
-                    falou[t.arq].append((t.de, li, ps))
-                    votos[li] += t.ate - t.de
-                return [t for t, _ in j if achou is None or (len(j) > 1 and id(t) not in tem and t.voz > 0.6 and t.ate - t.de > 1)]
+                """Guarda o que se ouviu na janela J. Devolve [(trecho, sozinho?)] do que ouvir de novo: tudo, se não houve certeza da língua; senão, as
+                falas que saíram quase sem palavras e as vizinhas, que podem ter ficado com as palavras delas."""
+                if achou is None:
+                    return [(t, False) for t, _ in j]
+                ditas = {id(t): (li, ps) for t, li, ps in achou}
+                puladas = {k for k, (t, _) in enumerate(j) if len(j) > 1 and o.pulou(t, *ditas.get(id(t), (None, ())))}
+                volta, um_so = [], len({t.arq for t, _ in j}) == 1
+                for k, (t, _) in enumerate(j):
+                    dita = ditas.get(id(t))
+                    if puladas & {k - 1, k, k + 1}:
+                        volta.append((t, um_so))
+                        if dita and k not in puladas:
+                            reserva[id(t)] = dita
+                    elif dita := dita or reserva.get(id(t)):
+                        falou[t.arq].append((t.de, *dita))
+                        votos[dita[0]] += t.ate - t.de
+                return volta
             with concurrent.futures.ThreadPoolExecutor(tarefas) as p:
                 resto = []
                 for n, f in enumerate(concurrent.futures.as_completed([p.submit(uma, j) for j in js]), 1):
                     resto += anotar(*f.result())
                     andou(visto + peso * n / len(js), i + len(lote) * n // len(js))
-                # Numa janela com várias falas o modelo às vezes pula uma. O que ficou por ouvir vai arquivo por arquivo e, depois, trecho por
-                # trecho; quando nem assim há certeza da língua, vale a que mais aparece.
-                for junto in (lambda t: t.arq, id):
+                # Numa janela com várias falas o modelo às vezes pula uma, ainda mais se for em outra língua. O que ficou por ouvir vai arquivo por
+                # arquivo e, depois, trecho por trecho; quando nem assim há certeza da língua, vale a que mais aparece.
+                for por_arquivo in (True, False):
                     grupos = collections.defaultdict(list)
-                    for t in sorted(resto, key=lambda t: (t.arq, t.de)):
-                        grupos[junto(t)].append(t)
+                    for t, sozinho in sorted(resto, key=lambda x: (x[0].arq, x[0].de)):
+                        grupos[t.arq if por_arquivo and not sozinho else id(t)].append(t)
                     geral = votos.most_common(1)[0][0] if votos else "en"
                     resto = [t for x in p.map(lambda j, li=geral: uma(j, li), [k for g in grupos.values() for k in o.janelas(g)]) for t in anotar(*x)]
             dito += sum(t.ate - t.de for t in ts)
