@@ -6,6 +6,7 @@ Usa as ferramentas que achar no PATH; o caso que precisa de uma que não há é 
 
 import concurrent.futures
 import fcntl
+import glob
 import json
 import os
 import platform
@@ -245,7 +246,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("jogo-gpak", None, "semiautomatico", conteudo("recursos/data/classes.gon", "vida 30"), ""),
     ("roteador.img", "recursos", "automatico", pasta("extraido/etc/hostname"), "extrair"),
     ("captura.pcap", None, "semiautomatico", pasta("estrutura.txt"), "kaitai"),
-    ("pasta-do-isaac", None, "semiautomatico", manual("tboi-recomp"), "r2"),
+    ("pasta-do-isaac", None, "manual", manual("tboi-recomp"), "r2"),
     ("escondido-xor.bin", None, "automatico", etapa("abrir", "ok", "5ac31190"), ""),
     ("escondido.b64", None, "automatico", None, ""),
     ("save.dat", None, "automatico", None, ""),
@@ -273,6 +274,8 @@ def ha(precisa):
         elif f[0] == "@":
             d = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
             ok = os.path.isdir(d) and any(n.startswith(f[1:] + "-") for n in os.listdir(d))
+        elif f == "aapt2":  # na bancada ele só existe dentro do SDK, e o motor sabe disso
+            ok = bool(shutil.which(f) or glob.glob("/opt/android-sdk/build-tools/*/aapt2"))
         else:
             ok = bool(shutil.which(f))
         if not ok:
@@ -453,20 +456,24 @@ def parede():
         ("descompilado", por("dano.js", b"// de FUN_140012340\nfunction dano(a) { return a }\n"), "manual", ("dano.js: linha 1: saída do Ghidra",)),
         ("livre", livre, "automatico", ("não comparados: motor.js",)),
         ("biblioteca sem avisar", copiar("motor.js", "motor.js"), "manual", ("motor.js: arquivo igual", '"livres"')),
+        ("página limpa", lambda d: None, "automatico", ("nada do original no projeto",), "web"),
+        ("página com arquivo igual", copiar("bola.png", "heroi.png"), "manual", ("heroi.png: arquivo igual, byte a byte",), "web"),
     ]
     r = []
 
-    def um(nome, mexer, espera, textos, projeto="original.saida/projeto"):
+    def um(nome, mexer, espera, textos, para="apk", projeto="original.saida/projeto"):
         t0, d = time.time(), os.path.join(base, re.sub(r"\W", "-", nome))
+        saida = f"{os.path.basename(d)}.{para}.saida"
         try:
             shutil.copytree(os.path.join(base, projeto), d)
             mexer(d)
-            rel, t = motor(d, "apk", os.path.basename(d) + ".apk.saida")
+            rel, t = motor(d, para, saida)
             exigir(rel["resultado"] == espera, f"deu {rel['resultado']}, esperava {espera}: {t[-900:]}")
             disse(*textos)(rel, t)
+            exigir(bool(rel["pronto"]) == (espera == "automatico"), f"pronto: {rel['pronto']}")
             for p in rel["pronto"]:
-                ns = nomes(os.path.join(base, os.path.basename(d) + ".apk.saida", p["caminho"]))
-                exigir("assets/www/jogo.js" in ns and not any("limpa.json" in n for n in ns), f"dentro do APK: {ns}")
+                ns = nomes(os.path.join(base, saida, p["caminho"]))
+                exigir(any(n.endswith("jogo.js") for n in ns) and not any("limpa.json" in n for n in ns), f"dentro do resultado: {ns}")
         except (Falhou, OSError, ValueError, KeyError, subprocess.SubprocessError) as x:
             r.append(("parede " + nome, "ERRO", f"{type(x).__name__} {x}", time.time() - t0))
         else:
@@ -477,6 +484,18 @@ def parede():
         return [("parede", "ERRO", f"{type(x).__name__} {x}", 0)]
     for c in casos:
         um(*c)
+
+    # pelo terminal, um projeto que não nasceu aqui: a pasta e o zip dela, com o original na mão
+    solto = os.path.join(base, "solto")
+    os.makedirs(solto)
+    por("jogo.js", b"const meu = 'nada de ninguem aqui, so meu';")(solto)
+    for nome, mexer, espera, texto in (("solto limpo", lambda: None, 0, "LIMPO"), ("solto com cópia", lambda: copiar("bola.png", "b.png")(solto), 1, "b.png: arquivo igual")):
+        mexer()
+        shutil.make_archive(os.path.join(base, "solto"), "zip", solto)
+        for alvo in (solto, solto + ".zip"):
+            t0 = time.time()
+            rc, t = executar([sys.executable, "-I", MOTOR, "conferir", alvo, original])
+            r.append((f"parede {nome} {os.path.basename(alvo)}", *(("ok", "") if rc == espera and texto in t else ("ERRO", f"saiu com {rc}: {t}")), time.time() - t0))
     os.rename(original, original + "-mudou")
     um("sem o original", lambda d: None, "automatico", ("não achei o original",))
     return r

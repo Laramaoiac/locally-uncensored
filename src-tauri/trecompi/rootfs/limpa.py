@@ -288,19 +288,25 @@ FORA_PROJETO = re.compile(r"^limpa\.json$|(^|/)(node_modules|\.git|\.trabalho)/"
 
 
 def conferir(projeto, original=None):
-    """{achados: [(arquivo, o quê)], cobertura: [frases]}. Compara o PROJETO (pasta com limpa.json) com o original."""
-    with open(os.path.join(projeto, "limpa.json"), encoding="utf-8") as f:
-        d = json.load(f)
-    b = base64.b64decode(d["digitais"])
+    """{achados: [(arquivo, o quê)], cobertura: [frases]}. Compara o PROJETO (pasta, zip ou APK) com o ORIGINAL; sem ele, com o que o limpa.json diz."""
+    marca, d = os.path.join(projeto, "limpa.json"), {}
+    if os.path.isfile(marca):
+        with open(marca, encoding="utf-8") as f:
+            d = json.load(f)
+    b = base64.b64decode(d.get("digitais", ""))
     digitais, livres = {b[i:i + 6] for i in range(0, len(b), 6)}, d.get("livres", [])
+    if original:
+        ficha, agora = medir(original)
+        digitais.update(agora)
+        d["arquivos"] = ficha["arquivos"]
     original = original or d["original"]
     achados, cobertura, textos, pulados, total = [], [], [], [], 0
-    arqs = [(rel, c) for rel, c in jogos.arquivos(projeto) if not FORA_PROJETO.search(rel)]
-    postos = [rel for rel, _ in arqs if any(fnmatch.fnmatch(rel, p) for p in livres)]
-    for rel, c in arqs:
+    arqs = [i for i in itens(projeto) if not FORA_PROJETO.search(i.nome)]
+    postos = [i.nome for i in arqs if any(fnmatch.fnmatch(i.nome, p) for p in livres)]
+    for rel, _, abrir in arqs:
         if rel in postos:
             continue
-        with open(c, "rb") as f:
+        with abrir() as f:
             b = f.read()
         if len(b) >= 16 and hashlib.sha256(b).digest()[:6] in digitais:
             achados.append((rel, "arquivo igual, byte a byte, a um do original"))
@@ -360,7 +366,7 @@ def _trechos(textos, original, achados):
     lidos, faltou, vistos = 0, 0, set()
     if not janelas:
         return 0, 0
-    for i in itens(original):
+    for i in sorted(itens(original), key=lambda i: tipo_de(i.nome) not in ("dados", "código", "shader")):
         if tipo_de(i.nome) in MIDIA or i.tamanho < MINIMO:
             continue
         if lidos + i.tamanho > LIMITE_CODIGO:
@@ -423,8 +429,8 @@ class Limpa:
 
 def comando(argv):
     """motor conferir PROJETO [ORIGINAL]"""
-    if not 1 <= len(argv) <= 2 or not os.path.isfile(os.path.join(argv[0], "limpa.json")):
-        print("uso: motor conferir PROJETO [ORIGINAL]   (PROJETO é a pasta com o limpa.json)")
+    if not (len(argv) == 1 and os.path.isfile(os.path.join(argv[0], "limpa.json")) or len(argv) == 2 and all(map(os.path.exists, argv))):
+        print("uso: motor conferir PROJETO [ORIGINAL]\n     PROJETO é a pasta feita pelo \"Refazer do zero\"; com ORIGINAL, pode ser qualquer pasta, zip ou APK")
         return 2
     r = conferir(*argv)
     for a, o in r["achados"]:
@@ -470,7 +476,7 @@ REGRAS = r'''# A parede
 
 1. Quem escreve em `projeto/` não abre o original por dentro. Trabalhando com mais gente, separe: uma pessoa preenche a ficha, outra escreve.
 2. A parede roda sozinha antes do APK e da página, e a qualquer hora com `motor conferir projeto`.
-3. Ela acha arquivo igual, trecho igual e marca de descompilador. No teste da Mesa, achou 92 de cada 100 trechos copiados de 150 letras e 97 de cada 100 de 300;
+3. Ela acha arquivo igual, trecho igual e marca de descompilador. No teste da Mesa, achou 91 de cada 100 trechos copiados de 150 letras e 97 de cada 100 de 300;
    cópia menor que 63 letras, imagem redesenhada por cima, tradução e som regravado ela não acha.
 '''
 

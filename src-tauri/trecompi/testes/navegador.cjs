@@ -161,7 +161,7 @@ async function azul(p) {
 }
 
 (async () => {
-  const nav = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  const nav = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND'] });
   const r = await Promise.all(Object.entries(CASOS).filter(([s]) => fs.existsSync(path.join(PASTA, 'saidas', s.split(' ')[0]))).map(([s, f]) => pagina(nav, s, f)));
   await nav.close();
   process.exit(r.reduce((a, b) => a + b, 0) ? 1 : 0);
