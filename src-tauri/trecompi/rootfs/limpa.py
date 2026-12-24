@@ -617,13 +617,13 @@ function paragrafo(g, s, x, y, larg, tam, cor, onde) {
 /* ---- botões: a cena chama botao() a cada quadro; o toque procura no que foi desenhado por último ---- */
 const Botoes = [];
 let apertado = null;
-function area(x, y, l, a, acao) { Botoes.push({ x, y, l, a, acao }); }
+function area(x, y, l, a, acao, s) { Botoes.push({ x, y, l, a, acao, s }); }
 function botao(g, x, y, l, a, s, acao, o) {
   o = o || {};
   const desce = apertado && !o.fora && apertado.x === x && apertado.y === y ? 2 : 0;
   caixa(g, x, y + desce, l, a, 12, o.fora ? "#26222f" : o.cor || Cores.painel, o.marcado ? Cores.destaque : Cores.borda);
   texto(g, s, x + l / 2, y + a / 2 + desce, o.tam || 20, o.fora ? "#6b6379" : o.corTexto || Cores.texto, "center", 600);
-  if (!o.fora) area(x, y, l, a, acao);
+  if (!o.fora) area(x, y, l, a, acao, s);
 }
 
 /* ---- som: um tom curto por acontecimento ---- */
