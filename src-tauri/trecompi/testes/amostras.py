@@ -1,8 +1,9 @@
 """Cria um arquivo pequeno e verdadeiro de cada tipo que o motor converte.
 
-uso: python3 -I amostras.py PASTA      (só usa o que está aqui; aapt2, javac, ffmpeg, repak e mkfs.ext4, se houver)
+uso: python3 -I amostras.py PASTA      (só usa o que está aqui; aapt2, javac, ffmpeg, repak, mkfs.ext4 ou mksquashfs, se houver)
 """
 
+import glob
 import io
 import json
 import marshal
@@ -395,7 +396,8 @@ def criar(pasta):
     os.remove(j("config.arm64_v8a.apk"))
     with zipfile.ZipFile(MODELO) as z:
         grava("codigo.dex", z.read("classes.dex"))
-    aapt2 = shutil.which("aapt2")
+    aapt2 = [shutil.which("aapt2"), *glob.glob("/opt/android-sdk/build-tools/*/aapt2")]  # na bancada, só dentro do SDK
+    aapt2 = next(filter(None, aapt2), None)
     if aapt2:
         proto = j("proto.apk")
         subprocess.run([aapt2, "convert", "--output-format", "proto", "-o", proto, MODELO], check=True)
@@ -484,9 +486,12 @@ def criar(pasta):
             z.write(j("unreal.apk"), "org.trecompi.web.apk")
             z.write(j("main.1.org.trecompi.web.obb"), "Android/obb/org.trecompi.web/main.1.org.trecompi.web.obb")
         os.remove(j("main.1.org.trecompi.web.obb"))
-    if shutil.which("mkfs.ext4"):
+    # A bancada não tem o mkfs.ext4, mas tem o do SquashFS, o outro formato comum em roteador.
+    disco = {"mkfs.ext4": ["-q", "-d", j("raiz"), j("roteador.img"), "2M"], "mksquashfs": [j("raiz"), j("roteador.img"), "-quiet", "-noappend"]}
+    faz = next(filter(shutil.which, disco), None)
+    if faz:
         solta("raiz", {"etc/hostname": "aparelho\n", "www/index.html": "<!doctype html>roteador"})
-        subprocess.run(["mkfs.ext4", "-q", "-d", j("raiz"), j("roteador.img"), "2M"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([faz, *disco[faz]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         shutil.rmtree(j("raiz"))
     if shutil.which("javac"):
         dest = j("classes")
