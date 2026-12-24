@@ -2,19 +2,23 @@ package org.trecompi.web;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -29,6 +33,7 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -41,6 +46,10 @@ import java.util.Properties;
  * a página tem uma origem fixa (os jogos salvos ficam) e fetch, WebAssembly e
  * áudio funcionam. Os nomes não diferenciam maiúsculas (os jogos de Windows
  * contam com isso); a lista deles está em assets/trecompi-arquivos.txt.
+ *
+ * Com site=1 em trecompi.properties, em vez de jogo é a cópia de um site: as
+ * barras do aparelho ficam, a página rola e o Voltar vai à página anterior. Com
+ * aovivo=ENDEREÇO, abre o site de verdade e só usa a cópia quando falta internet.
  */
 public final class Principal extends Activity {
     private static final String HOST = "jogo.invalid";
@@ -56,28 +65,43 @@ public final class Principal extends Activity {
     private WebChromeClient.CustomViewCallback fecharCheia;
     private ValueCallback<Uri[]> escolha;
     private long ultimoVoltar;
+    private boolean site;
+    private String aoVivo = "";
 
     @Override
     protected void onCreate(Bundle estado) {
-        super.onCreate(estado);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (Build.VERSION.SDK_INT >= 28) {
-            getWindow().getAttributes().layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
         Properties opcoes = new Properties();
         try (InputStream in = getAssets().open("trecompi.properties")) {
             opcoes.load(new InputStreamReader(in, "UTF-8"));
         } catch (IOException ignorado) {
             // Sem opções: vale o padrão.
         }
+        site = "1".equals(opcoes.getProperty("site"));
+        aoVivo = opcoes.getProperty("aovivo", "").trim();
+        if (site) {
+            setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+        }
+        super.onCreate(estado);
+        if (site) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            getWindow().setStatusBarColor(Build.VERSION.SDK_INT >= 23 ? 0xFFFFFFFF : 0xFF000000);
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        if (!site && Build.VERSION.SDK_INT >= 28) {
+            getWindow().getAttributes().layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         lerLista();
 
         tela = new WebView(this);
-        tela.setBackgroundColor(0xFF000000);
-        tela.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        tela.setVerticalScrollBarEnabled(false);
-        tela.setHorizontalScrollBarEnabled(false);
+        tela.setBackgroundColor(site ? 0xFFFFFFFF : 0xFF000000);
+        if (!site) {
+            tela.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            tela.setVerticalScrollBarEnabled(false);
+            tela.setHorizontalScrollBarEnabled(false);
+        }
         WebSettings s = tela.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -87,7 +111,16 @@ public final class Principal extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setTextZoom(100);
+        if (site) {
+            s.setBuiltInZoomControls(true);
+            s.setDisplayZoomControls(false);
+            tela.setDownloadListener((endereco, agente, disposicao, tipo, tamanho) -> baixar(Uri.parse(endereco), tipo));
+        } else {
+            s.setTextZoom(100);
+        }
+        if (!aoVivo.isEmpty()) {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(tela, true);
+        }
         tela.setWebViewClient(new Cliente());
         tela.setWebChromeClient(new Janela());
 
@@ -100,7 +133,7 @@ public final class Principal extends Activity {
         setContentView(raiz);
         tela.requestFocus();
         if (estado == null || tela.restoreState(estado) == null) {
-            tela.loadUrl("https://" + HOST + "/" + opcoes.getProperty("inicio", "index.html"));
+            tela.loadUrl(aoVivo.isEmpty() ? "https://" + HOST + "/" + opcoes.getProperty("inicio", "index.html") : aoVivo);
         }
     }
 
@@ -121,7 +154,7 @@ public final class Principal extends Activity {
     @Override
     public void onWindowFocusChanged(boolean foco) {
         super.onWindowFocusChanged(foco);
-        if (!foco) {
+        if (!foco || site) {
             return;
         }
         if (Build.VERSION.SDK_INT >= 30) {
@@ -172,6 +205,14 @@ public final class Principal extends Activity {
             fecharCheia.onCustomViewHidden();
             return;
         }
+        if (site) {
+            if (tela.canGoBack()) {
+                tela.goBack();
+            } else {
+                finish();
+            }
+            return;
+        }
         long agora = SystemClock.uptimeMillis();
         if (agora - ultimoVoltar < 2000) {
             finish();
@@ -196,6 +237,46 @@ public final class Principal extends Activity {
         }
     }
 
+    /** Um arquivo que a página não mostra (um PDF, um zip): vai para Downloads e abre no aplicativo dele. */
+    private void baixar(Uri u, String tipo) {
+        if (!HOST.equals(u.getHost()) || Build.VERSION.SDK_INT < 29) {
+            abrirFora(HOST.equals(u.getHost()) && !aoVivo.isEmpty() ? Uri.parse(aoVivo).buildUpon().path(u.getPath()).build() : u);
+            return;
+        }
+        String caminho = achar(u.getPath().replaceFirst("^/+", ""));
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, caminho.substring(caminho.lastIndexOf('/') + 1));
+        v.put(MediaStore.MediaColumns.MIME_TYPE, tipo);
+        Uri dest = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        try (InputStream in = getAssets().open("www/" + caminho); OutputStream out = getContentResolver().openOutputStream(dest)) {
+            byte[] b = new byte[1 << 16];
+            for (int n = in.read(b); n > 0; n = in.read(b)) {
+                out.write(b, 0, n);
+            }
+            Toast.makeText(this, "Salvo em Downloads", Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(dest, tipo).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (IOException | ActivityNotFoundException | NullPointerException ignorado) {
+            // Sem aplicativo para abrir: o arquivo fica em Downloads.
+        }
+    }
+
+    private void abrirFora(Uri u) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, u));
+        } catch (ActivityNotFoundException ignorado) {
+            // Sem navegador: o link não faz nada.
+        }
+    }
+
+    /** Dois endereços do mesmo dono: site.com, www.site.com e conta.site.com. */
+    private static boolean parentes(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        String curto = a.replaceFirst("^www\\.", ""), outro = b.replaceFirst("^www\\.", "");
+        return curto.equals(outro) || curto.endsWith("." + outro) || outro.endsWith("." + curto);
+    }
+
     private String achar(String caminho) {
         String baixo = caminho.toLowerCase(Locale.ROOT);
         String real = arquivos.get(baixo);
@@ -212,6 +293,9 @@ public final class Principal extends Activity {
         caminho = caminho == null ? "" : caminho.replaceAll("/+", "/").replaceFirst("^/", "");
         if (caminho.isEmpty() || caminho.endsWith("/")) {
             caminho += "index.html";
+        }
+        if (site && !arquivos.containsKey(caminho.toLowerCase(Locale.ROOT)) && arquivos.containsKey(caminho.toLowerCase(Locale.ROOT) + "/index.html")) {
+            caminho += "/index.html";
         }
         caminho = achar(caminho);
         Map<String, String> cab = new HashMap<>();
@@ -245,6 +329,13 @@ public final class Principal extends Activity {
             cab.put("Content-Length", String.valueOf(tamanho));
             return new WebResourceResponse(tipo(caminho), texto(caminho) ? "utf-8" : null, 200, "OK", cab, in);
         } catch (IOException | NumberFormatException e) {
+            if (site && pedido.isForMainFrame()) {
+                try {
+                    return new WebResourceResponse("text/html", "utf-8", 404, "Not Found", cab, getAssets().open("www/404.html"));
+                } catch (IOException ignorado) {
+                    // Sem página de erro: vai a resposta vazia.
+                }
+            }
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", cab, new ByteArrayInputStream(new byte[0]));
         }
     }
@@ -332,15 +423,26 @@ public final class Principal extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest pedido) {
             Uri u = pedido.getUrl();
-            if (!pedido.isForMainFrame() || HOST.equals(u.getHost())) {
+            if (!pedido.isForMainFrame() || HOST.equals(u.getHost()) || !aoVivo.isEmpty() && parentes(u.getHost(), Uri.parse(aoVivo).getHost())) {
                 return false;
             }
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, u));
-            } catch (ActivityNotFoundException ignorado) {
-                // Sem navegador: o link não faz nada.
+            // Entrar com a conta de outro lugar começa num desvio do próprio site, e só funciona se continuar aqui dentro.
+            if (!aoVivo.isEmpty() && pedido.isRedirect()) {
+                return false;
             }
+            abrirFora(u);
             return true;
+        }
+
+        /** O site de verdade não abriu: a mesma página, na cópia. */
+        @Override
+        public void onReceivedError(WebView v, WebResourceRequest pedido, WebResourceError erro) {
+            Uri u = pedido.getUrl();
+            if (!aoVivo.isEmpty() && pedido.isForMainFrame() && !HOST.equals(u.getHost())) {
+                String consulta = u.getEncodedQuery();
+                v.loadUrl("https://" + HOST + u.getEncodedPath() + (consulta == null ? "" : "?" + consulta));
+                Toast.makeText(Principal.this, "Sem internet: esta é a cópia guardada", Toast.LENGTH_LONG).show();
+            }
         }
     }
 

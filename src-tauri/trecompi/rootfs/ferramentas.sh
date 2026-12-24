@@ -565,6 +565,38 @@ addon_legendas() {
   rm -rf "$t"
 }
 
+# Clona o que está num endereço: um site, um repositório, uma biblioteca, um
+# arquivo. Os programas das páginas rodam no Chromium sem tela do Debian, que no
+# fim abre a cópia com a internet fechada e compara com o original.
+addon_clonar() {
+  local dest=$BENCH/clonar nav p
+  build_deps chromium-headless-shell
+  nav=$(dpkg -L chromium-headless-shell | while IFS= read -r p; do
+    if [[ -f $p && ! -L $p && $(head -c 4 "$p" | tr -d '\0') == $'\x7fELF' && ${p##*/} != *.so* ]]; then echo "$p"; fi
+  done | head -n 1)
+  [[ -n $nav ]] || { dpkg -L chromium-headless-shell; return 1; }
+  echo "navegador: $nav"
+  rm -rf "$dest"
+  mkdir -p "$dest/navegador" "$dest/lib"
+  cp -aL "${nav%/*}/." "$dest/navegador/"
+  # As línguas da interface: a janela não aparece.
+  find "$dest/navegador" -path '*locales*' -name '*.pak*' ! -name 'en-US.pak*' ! -name 'pt-BR.pak*' -delete
+  # A NSS abre estas pelo nome, então o ldd não as vê.
+  for p in softokn3 freebl3 freeblpriv3 nssckbi nssdbm3; do
+    find /usr/lib -name "lib$p.*" -exec cp -L {} "$dest/lib/" \;
+  done
+  bundle_libs "$dest" "$dest/navegador/${nav##*/}"
+  build_deps_done
+  check_libs "$dest" "$dest/navegador/${nav##*/}"
+  printf '#!/bin/sh\nLD_LIBRARY_PATH=%s/lib exec %s/navegador/%s "$@"\n' "$dest" "$dest" "${nav##*/}" >"$dest/chrome-headless-shell"
+  chmod 755 "$dest/chrome-headless-shell"
+  install -m 644 "$HERE/portes/clonar/clonar.py" "$HERE/portes/clonar/navegador.py" "$HERE/portes/clonar/paginas.py" \
+    "$HERE/portes/clonar/rede.py" "$HERE/portes/clonar/ponte.js" "$dest/"
+  wrapper clonar "CLONAR_NAVEGADOR=\${CLONAR_NAVEGADOR-$dest/chrome-headless-shell} exec /opt/venv/bin/python3 -I $dest/clonar.py \"\$@\""
+  du -sh "$dest" "$dest/navegador" "$dest/lib"
+  clonar --provar
+}
+
 # mpv, com as bibliotecas do nosso FFmpeg. Sem tela e sem som no celular ele
 # serve para conferir arquivos; com o `tela` ele abre a janela.
 addon_mpv() {
