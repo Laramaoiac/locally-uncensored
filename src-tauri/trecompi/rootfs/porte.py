@@ -83,12 +83,12 @@ def _texto(b, o):
 
 
 def ler(b):
-    """(máquina, pastas de dados, seções, [(dll, [funções])], [dlls sob demanda]) de um PE."""
+    """(máquina, é DLL?, pastas de dados, seções, [(dll, [funções])], [dlls sob demanda]) de um PE."""
     try:
         o = struct.unpack_from("<I", b, 60)[0]
         if b[:2] != b"MZ" or b[o:o + 4] != b"PE\0\0":
             raise Invalido("não é um programa de Windows")
-        maq, nsec, opt = struct.unpack_from("<HH12xH", b, o + 4)
+        maq, nsec, opt, carac = struct.unpack_from("<HH12xHH", b, o + 4)
         ini = o + 24
         largo = struct.unpack_from("<H", b, ini)[0] == 0x20B
         dirs = ini + (112 if largo else 96)
@@ -127,7 +127,7 @@ def ler(b):
             depois.append(_texto(b, pos(nome)))
     except (struct.error, IndexError):
         raise Invalido("cabeçalho cortado ou estragado") from None
-    return maq, pastas, secs, pede, depois
+    return maq, bool(carac & 0x2000), pastas, secs, pede, depois
 
 
 def _bits(b):
@@ -140,8 +140,8 @@ def olhar(caminho):
     if os.path.getsize(caminho) < 64:
         raise Invalido("não é um programa de Windows")
     with open(caminho, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as b:
-        maq, pastas, secs, pede, depois = ler(b)
-        impede = []
+        maq, dll, pastas, secs, pede, depois = ler(b)
+        impede = ["é uma DLL: a árvore traduz só o .exe"] if dll else []
         if maq != 0x8664:
             impede.append(f"é de {provas.MAQUINAS.get(('pe', maq), hex(maq))}: o tradutor é só para x86-64")
         if pastas[14]:
