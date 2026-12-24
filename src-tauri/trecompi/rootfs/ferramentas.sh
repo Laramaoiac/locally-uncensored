@@ -650,6 +650,7 @@ addon_rastreio() {
   src=$(scratch_copy strace)
   (cd "$src" && ./bootstrap && ./configure --prefix="$dest" --disable-gcc-Werror --enable-mpers=no && make -j"$(nproc)" && make install)
   rm -rf "$src"
+  gcc -O2 -Wall -o "$dest/bin/semfiltro" "$HERE/portes/depurar/semfiltro.c"
   install -m 755 "$HERE/portes/depurar/strace.sh" /opt/bin/strace
 
   src=$(scratch_copy heaptrack)
@@ -690,6 +691,7 @@ addon_rastreio() {
   printf '%s\n' '#include <stdlib.h>' 'int main(void) { for (int i = 0; i < 100; i++) malloc(1000); return 0; }' >"$t/t.c"
   gcc -g -O0 -o "$t/t" "$t/t.c"
   (cd "$t" && strace -c -o "$t/conta" ./t && grep -q execve "$t/conta")
+  (cd "$t" && "$dest/bin/semfiltro" strace -o "$t/conta2" ./t && grep -q execve "$t/conta2")
   (cd "$t" && heaptrack -o "$t/h" ./t >/dev/null && heaptrack_print "$(find "$t" -name 'h*' | sed -n 1p)" | grep -q 'total memory leaked: 100')
   says procdump procdump --help
   says tracy tracy-capture -h

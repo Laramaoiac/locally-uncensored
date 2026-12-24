@@ -279,8 +279,8 @@ def ver_sistema(cmd, pasta, tempo):
         return ["Sistema: sem o strace nesta bancada (baixe os complementos)."]
     arq = os.path.join(pasta, "sistema.txt")
     with open(os.path.join(pasta, "sistema.log"), "w") as log:
-        # -D: sem ele o strace às vezes trava na largada dentro do PRoot. Em
-        # troca, o programa acaba antes de o strace fechar o registro.
+        # -D, que dentro do PRoot é preciso (veja strace.sh): o programa pode
+        # acabar antes de o strace fechar o registro.
         rodar(["strace", "-D", "-f", "-C", "-s", "256", "-o", arq, *cmd], tempo, mandar(signal.SIGTERM), stdout=log, stderr=subprocess.STDOUT)
     for _ in range(100):
         if os.path.exists(arq) and re.search(rb" total\s*$", ler_fim(arq)):
