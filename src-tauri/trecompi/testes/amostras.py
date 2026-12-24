@@ -170,6 +170,29 @@ def bola():
     return formatos.png(32, 32, p)
 
 
+def pe64(dlls, codigo=b"\xc3" * 64):
+    """Um .exe de 64 bits com o cabeçalho, o CODIGO e a tabela de importação. Não roda: serve para ser lido."""
+    base, d = 0x100000, bytearray(20 * (len(dlls) + 1))
+    for i, (dll, funcs) in enumerate(dlls.items()):
+        nomes = []
+        for f in funcs:
+            nomes.append(base + len(d))
+            d += b"\0\0" + f.encode() + b"\0"
+        lista = base + len(d)
+        d += struct.pack(f"<{len(nomes) + 1}Q", *nomes, 0)
+        struct.pack_into("<5I", d, 20 * i, lista, 0, 0, base + len(d), lista)
+        d += dll.encode() + b"\0"
+    pdata = base + len(d)
+    d += struct.pack("<3I", 0x1000, 0x1000 + len(codigo), 0)
+    pastas = [0] * 32
+    pastas[2:4], pastas[6:8] = (base, 20 * len(dlls) + 20), (pdata, 12)
+    cab = b"MZ" + b"\0" * 58 + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 2, 0, 0, 0, 240, 0x22)
+    cab += struct.pack("<H", 0x20B) + b"\0" * 14 + struct.pack("<I", 0x1000) + b"\0" * 4 + struct.pack("<Q", 0x140000000) + b"\0" * 76 + struct.pack("<I32I", 16, *pastas)
+    for nome, va, dados, onde, tipo in ((b".text", 0x1000, codigo, 0x400, 0x60000020), (b".rdata", base, d, 0x400 + len(codigo), 0x40000040)):
+        cab += struct.pack("<8s4I12xI", nome, len(dados), va, len(dados), onde, tipo)
+    return cab.ljust(0x400, b"\0") + codigo + bytes(d)
+
+
 def gpak(arquivos):
     itens = [(n.encode(), d.encode() if isinstance(d, str) else d) for n, d in arquivos.items()]
     return struct.pack("<I", len(itens)) + b"".join(struct.pack("<H", len(n)) + n + struct.pack("<I", len(d)) for n, d in itens) + b"".join(d for _, d in itens)
@@ -441,6 +464,12 @@ def criar(pasta):
     grava("cortado.gpak", recursos[:-20])
     solta("jogo-gpak", {"Mewgenics.exe": b"MZ" + b"\0" * 62, "resources.gpak": recursos})
     solta("pasta-do-isaac", {"isaac-ng.exe": b"MZ" + b"\0" * 62, "resources/leia.txt": "dados"})
+    # Programas de Windows para a triagem do porte: um que serve, um a que faltam funções e três que não servem.
+    grava("serve.exe", pe64({"KERNEL32.dll": ["ExitProcess", "GetProcAddress"], "OPENGL32.dll": ["wglGetProcAddress"]}))
+    grava("falta.exe", pe64({"KERNEL32.dll": ["ExitProcess"], "USER32.dll": ["CreateWindowExW", "DefWindowProcW"]}))
+    grava("direct3d.exe", pe64({"KERNEL32.dll": ["ExitProcess"], "d3d11.dll": ["D3D11CreateDevice"]}))
+    grava("cifrado.exe", pe64({"KERNEL32.dll": ["ExitProcess"]}, os.urandom(1 << 16)))
+    solta("jogo-com-dll", {"Jogo.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "motor.dll": ["Comecar"]}), "Motor.dll": b"MZ" + b"\0" * 62, "dados.txt": "fase"})
     if shutil.which("repak"):
         solta("jogo-unreal", {"Jogo/Content/Textos/pt.txt": "Olá", "Jogo/Config/DefaultGame.ini": "[/Script/Jogo]\nVida=3\n"})
         subprocess.run(["repak", "pack", "-q", "--version", "V11", j("jogo-unreal"), j("jogo.pak")], check=True, stdout=subprocess.DEVNULL)

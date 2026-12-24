@@ -25,6 +25,7 @@ import destinos
 import formatos
 import jogos
 import modulos
+import porte
 import provas
 from fontes import MIDIA, Fontes
 from formatos import HERMES_MAGIC, seguro
@@ -1165,6 +1166,7 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             self.proximo(f"{os.path.basename(alvo)} é uma parte do jogo: rode o motor no APK inteiro, que tem o que falta para abrir o código.")
         if ident["tipo"] == "pe":
             self.projeto_do_jogo([os.path.basename(alvo)])
+            self.triagem_do_porte(alvo)
             self.proximo("Programa de Windows: roda no Android pelo winlator (app à parte) ou no Linux com Box64 + Wine.")
         if self.completo or self.destino == "codigo":
             self.nativo_em_c(alvo)
@@ -1172,6 +1174,16 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             self.manual(SEM_COMPLETO + "passa o código nativo para C aproximado, com o Ghidra. Não é o código original: os nomes se perderam.")
 
     r_macho = r_pe = r_elf
+
+    def triagem_do_porte(self, exe):
+        """Antes de alguém começar um porte: o que impede, e o que falta no runtime da árvore."""
+        try:
+            r = porte.olhar(exe)
+        except (porte.Invalido, OSError):
+            return
+        self.interna("porte", "Ver se dá para portar (x86-64 para C)", lambda: porte.escrever(r, os.path.join(self.saida, "porte.json")), saida="porte.json")
+        if r["ok"]:
+            self.proximo(porte.proximo(r))
 
     def binario(self, arq):
         out = os.path.join(self.saida, "binario.txt")
