@@ -31,6 +31,7 @@ from formatos import HERMES_MAGIC, seguro
 from identidade import FORA_FONTE, MOTORES, PECAS_JUNTAS, analisar_pasta, identificar, macho_cifrado, nomes_da_pasta, prioridade_abi
 from nucleo import (DUMPER7, HERMES_DEC, Falha, Nucleo, Pulada, Rota, achar, contar_arquivos, dica_ferramenta, extrair_tar_seguro,
                     extrair_zip_seguro, ler_cabeca, porta_livre, python3, tamanho_legivel, tem_arquivos)
+from limpa import Limpa
 from pacotes import Pacotes
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
@@ -74,7 +75,7 @@ def achar_todos(pasta, *sufixos):
     return sorted(os.path.join(r, a) for r, _, fs in os.walk(pasta) for a in fs if a.lower().endswith(sufixos))
 
 
-class Motor(Fontes, Pacotes, Nucleo):
+class Motor(Fontes, Pacotes, Limpa, Nucleo):
     MOTORES = MOTORES
 
     def rodar(self):
@@ -88,6 +89,8 @@ class Motor(Fontes, Pacotes, Nucleo):
             destinos.escolheu(self.cerebro, self.ident, self.alvo, self.destino)
         if (self.destino or "").startswith("modulo:"):
             self.modulo(*self.destino.split(":")[1:])
+        elif self.destino == "limpa":
+            self.do_zero()
         else:
             self.receita(self.alvo, self.ident)
         return self.relatorio()
@@ -1406,6 +1409,8 @@ class Motor(Fontes, Pacotes, Nucleo):
         if not jogo:
             return
         if jogo.motor == "web" and os.path.isdir(jogo.raiz):
+            if not self.parede(jogo.raiz):
+                return
             self.raiz_web(jogo)
         if self.quer("apk"):
             dest = os.path.join(self.dir("pronto"), nome_arquivo(jogo.nome) + ".apk")

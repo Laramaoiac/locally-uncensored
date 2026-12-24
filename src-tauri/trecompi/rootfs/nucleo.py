@@ -108,6 +108,7 @@ DESTINOS = {
     "mp4": ("Vídeo MP4", "um arquivo .mp4"), "webm": ("Vídeo WebM", "um arquivo .webm"),
     "mp3": ("Som MP3", "um arquivo .mp3"), "ogg": ("Som OGG", "um arquivo .ogg"), "wav": ("Som WAV", "um arquivo .wav"),
     "png": ("Imagem PNG", "um arquivo .png"), "jpg": ("Imagem JPEG", "um arquivo .jpg"),
+    "limpa": ("Refazer do zero", "a ficha do original e um projeto novo que já abre, sem abrir o código dele"),
 }
 
 

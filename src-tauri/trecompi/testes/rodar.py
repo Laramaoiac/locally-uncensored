@@ -153,6 +153,16 @@ def manual(texto):
     return f
 
 
+def ficha(*dentro, sem=()):
+    """O "Refazer do zero": a ficha diz DENTRO, nada do original (SEM) vaza para ela, e o projeto novo veio junto."""
+    def f(saida, p, r):
+        tem("limpa", "ficha/OBSERVAR.md", "ficha/REGRAS.md", "projeto/index.html", "projeto/base.js", "projeto/limpa.json")(saida, p, r)
+        with open(os.path.join(saida, "ficha", "FICHA.md"), encoding="utf-8") as g:
+            t = g.read()
+        disse(*dentro, sem=sem)(r, t.split("\n", 1)[1])
+    return f
+
+
 APK = ("AndroidManifest.xml", "classes.dex")
 CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de que precisa
     ("ola.c", "linux", "automatico", programa("Ana\n2 3\n", "Oi, Ana! 2 + 3 = 5"), "zig"),
@@ -242,6 +252,11 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("ruido.bin", None, "falhou", None, ""),
     ("notas.txt", None, "manual", None, ""),
     ("nada.wasm", "web", "manual", None, ""),
+    ("rpgmaker-mv.zip", "limpa", "automatico", ficha("jogo RPG Maker MV/MZ", "| 32x32 ", sem=("rpg_core", "bola.png")), ""),
+    ("jogo-gpak", "limpa", "automatico", ficha("Pasta · recursos de jogo (.gpak)", "| animação |", "| 320x240 |", sem=("classes", "gato", "30")), ""),
+    ("jogo.love", "limpa", "automatico", ficha("LÖVE"), ""),
+    ("filme.swf", "limpa", "automatico", ficha("| 320x240 |"), ""),
+    ("simples.apk", "limpa", "automatico", ficha(), ""),
 ]
 
 
@@ -393,6 +408,80 @@ def vigia():
     return [vigiado(*c[:4], calor=c[4], **c[5]) for c in casos]
 
 
+SEGREDO = "o dragao de vidro so acorda quando a ultima vela da torre norte apaga sozinha"  # 77 letras do original
+
+
+def parede():
+    """O projeto do "Refazer do zero" só vira APK sem nada do original dentro."""
+    base = os.path.join(PASTA, "saidas", "parede")
+    shutil.rmtree(base, ignore_errors=True)
+    original = os.path.join(base, "original")
+    os.makedirs(os.path.join(original, "dados"))
+    shutil.copy(os.path.join(PASTA, "amostras", "bola.png"), original)
+    with open(os.path.join(original, "dados", "falas.json"), "w") as f:
+        json.dump({"falas": [f"fala numero {n} de enchimento" for n in range(300)] + [SEGREDO]}, f)
+    with open(os.path.join(original, "motor.js"), "w") as f:
+        f.write("/* biblioteca livre que o original tambem usa */ function soma(a, b) { return a + b }\n" * 3)
+
+    def motor(alvo, para, saida):
+        r = subprocess.run([sys.executable, "-I", MOTOR, alvo, "--para", para, "--saida", os.path.join(base, saida)], env=AMBIENTE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=60)
+        with open(os.path.join(base, saida, "relatorio.json"), encoding="utf-8") as f:
+            return json.load(f), r.stdout.decode(errors="replace")
+
+    def por(nome, conteudo):
+        def f(d):
+            with open(os.path.join(d, nome), "wb") as g:
+                g.write(conteudo)
+        return f
+
+    def copiar(nome, novo):
+        return lambda d: shutil.copy(os.path.join(original, nome), os.path.join(d, novo))
+
+    def livre(d):
+        copiar("motor.js", "motor.js")(d)
+        with open(os.path.join(d, "limpa.json"), encoding="utf-8") as f:
+            j = json.load(f)
+        with open(os.path.join(d, "limpa.json"), "w", encoding="utf-8") as f:
+            json.dump({**j, "livres": ["motor.js"]}, f)
+
+    casos = [
+        ("limpo", lambda d: None, "automatico", ("nada do original no projeto", "trecho a trecho")),
+        ("arquivo igual", copiar("bola.png", "heroi.png"), "manual", ("heroi.png: arquivo igual, byte a byte",)),
+        ("trecho igual", por("falas.js", f'"use strict";\nconst x = 1; // {SEGREDO[2:-8]}!\n'.encode()), "manual", ("falas.js: linha 2: 67 letras seguidas iguais",)),
+        ("trecho curto", por("falas.js", f"const x = 1; // {SEGREDO[5:60]}!\n".encode()), "automatico", ()),
+        ("descompilado", por("dano.js", b"// de FUN_140012340\nfunction dano(a) { return a }\n"), "manual", ("dano.js: linha 1: saída do Ghidra",)),
+        ("livre", livre, "automatico", ("não comparados: motor.js",)),
+        ("biblioteca sem avisar", copiar("motor.js", "motor.js"), "manual", ("motor.js: arquivo igual", '"livres"')),
+    ]
+    r = []
+
+    def um(nome, mexer, espera, textos, projeto="original.saida/projeto"):
+        t0, d = time.time(), os.path.join(base, re.sub(r"\W", "-", nome))
+        try:
+            shutil.copytree(os.path.join(base, projeto), d)
+            mexer(d)
+            rel, t = motor(d, "apk", os.path.basename(d) + ".apk.saida")
+            exigir(rel["resultado"] == espera, f"deu {rel['resultado']}, esperava {espera}: {t[-900:]}")
+            disse(*textos)(rel, t)
+            for p in rel["pronto"]:
+                ns = nomes(os.path.join(base, os.path.basename(d) + ".apk.saida", p["caminho"]))
+                exigir("assets/www/jogo.js" in ns and not any("limpa.json" in n for n in ns), f"dentro do APK: {ns}")
+        except (Falhou, OSError, ValueError, KeyError, subprocess.SubprocessError) as x:
+            r.append(("parede " + nome, "ERRO", f"{type(x).__name__} {x}", time.time() - t0))
+        else:
+            r.append(("parede " + nome, "ok", "", time.time() - t0))
+    try:
+        motor(original, "limpa", "original.saida")
+    except (OSError, ValueError, subprocess.SubprocessError) as x:
+        return [("parede", "ERRO", f"{type(x).__name__} {x}", 0)]
+    for c in casos:
+        um(*c)
+    os.rename(original, original + "-mudou")
+    um("sem o original", lambda d: None, "automatico", ("não achei o original",))
+    return r
+
+
 def main():
     filtro = sys.argv[2:]
     if not os.path.isdir(os.path.join(PASTA, "amostras")):
@@ -401,7 +490,8 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("TESTES_JUNTOS", os.cpu_count() or 2))) as ex:
         parada = ex.submit(cancelar) if not filtro or "cancelar" in filtro else None
         vigias = ex.submit(vigia) if not filtro or "vigia" in filtro else None
-        r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else [])
+        paredes = ex.submit(parede) if not filtro or "parede" in filtro else None
+        r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else []) + (paredes.result() if paredes else [])
     for nome, estado, porque, t in r:
         if estado != "ok" or os.environ.get("TESTES_TUDO"):
             print(f"{estado:<7}{nome:<32}{t:5.1f}s  {porque}")

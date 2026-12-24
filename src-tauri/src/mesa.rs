@@ -53,6 +53,7 @@ const MOTOR_FILES: &[(&str, &[u8])] = motor_files![
     "identidade.py",
     "receitas.py",
     "pacotes.py",
+    "limpa.py",
     "fontes.py",
     "destinos.py",
     "modulos.py",

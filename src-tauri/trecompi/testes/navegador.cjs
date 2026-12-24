@@ -20,7 +20,7 @@ function abrir(saida, nome) {
 
 async function pagina(nav, nome, usar) {
   const [saida, antes] = nome.split(' ');
-  const raiz = abrir(saida, nome.replace(' ', '-'));
+  const raiz = abrir(saida, nome.replace(/[ /]/g, '-'));
   const erros = [];
   const ctx = await nav.newContext({ viewport: { width: 412, height: 780 }, hasTouch: true });
   const p = await ctx.newPage();
@@ -43,7 +43,7 @@ async function pagina(nav, nome, usar) {
     console.log(`ok     ${nome} (${Date.now() - inicio} ms)`);
     return 0;
   } catch (e) {
-    await p.screenshot({ path: path.join(PASTA, 'paginas', nome + '.png') });
+    await p.screenshot({ path: path.join(PASTA, 'paginas', nome.replace(/[ /]/g, '-') + '.png') });
     console.log(`ERRO   ${nome}: ${String(e).slice(0, 700)}\n       na tela: ${(await p.evaluate(() => document.body.innerText)).slice(-400)}`);
     return 1;
   } finally {
@@ -100,6 +100,39 @@ const CASOS = {
   'ola-c-apk sem-espera': async (p) => {
     await tela(p, 'Oi, Ana! 2 + 3 = 5');
     if (!p.prompts[0].endsWith('Nome:') || !p.prompts[1].includes('Dois numeros:')) throw new Error('o prompt não mostra o console: ' + JSON.stringify(p.prompts));
+  },
+  // O projeto que o "Refazer do zero" cria: joga uma partida inteira por toques e abre um pacote pelo leitor.
+  'parede/limpo.apk.saida': async (p) => {
+    const tocar = async (x, y) => { const e = await p.evaluate(() => Tela.escala); await p.touchscreen.tap(x * e, y * e); };
+    await p.waitForFunction(() => Tela.a > 0);
+    await tocar(270, (await p.evaluate(() => Tela.a)) * 0.55 + 32);
+    await p.waitForFunction(() => Tabuleiro.eu);
+    for (let n = 0; n < 60 && !(await p.evaluate(() => Tabuleiro.fim)); n++) {
+      const [x, y] = await p.evaluate(() => {
+        const t = Tabuleiro, { colunas, linhas } = REGRAS.tabuleiro, l = Math.min((Tela.l - 40) / colunas, (Tela.a - 190) / linhas);
+        const perto = [...t.inimigos].sort((a, b) => t.dist(a, t.eu) - t.dist(b, t.eu))[0];
+        let alvo = perto;
+        if (t.dist(t.eu, perto) > 1) {
+          const casas = [];
+          for (let c = 0; c < colunas; c++) for (let k = 0; k < linhas; k++) if (t.dist(t.eu, { c, l: k }) <= REGRAS.passos && t.dist(t.eu, { c, l: k }) && !t.inimigos.some((i) => i.c === c && i.l === k)) casas.push({ c, l: k });
+          alvo = casas.sort((a, b) => t.dist(a, perto) - t.dist(b, perto))[0];
+        }
+        return [(Tela.l - l * colunas) / 2 + (alvo.c + 0.5) * l, 80 + (alvo.l + 0.5) * l];
+      });
+      await tocar(x, y);
+      await p.waitForTimeout(30);
+    }
+    if (!(await p.evaluate(() => Tabuleiro.fim))) throw new Error('a partida não acabou');
+    await p.addScriptTag({ url: 'leitor.js' });
+    const zip = execFileSync('python3', ['-I', '-c', 'import io,sys,zipfile\nb=io.BytesIO()\nz=zipfile.ZipFile(b,"w",zipfile.ZIP_DEFLATED)\nz.writestr("a/b.txt","ola "*500)\nz.writestr("ç.txt","1",zipfile.ZIP_STORED)\nz.close()\nsys.stdout.buffer.write(b.getvalue())']);
+    const abre = (b) => p.evaluate(async (s) => {
+      const k = await abrirPacote(new File([Uint8Array.from(atob(s), (c) => c.charCodeAt(0))], 'x'));
+      return Promise.all(k.nomes.map(async (n) => [n, await (await k.ler(n)).text()]));
+    }, b.toString('base64'));
+    const g = Object.fromEntries(await abre(fs.readFileSync(path.join(PASTA, 'amostras/resources.gpak')))), z = Object.fromEntries(await abre(zip));
+    if (g['data/classes.gon'] !== 'vida 30\n' || g['vazio.txt'] !== '' || z['a/b.txt'] !== 'ola '.repeat(500) || z['ç.txt'] !== '1') throw new Error('o leitor abriu errado: ' + JSON.stringify([g, z]).slice(0, 300));
+    const cortado = await abre(fs.readFileSync(path.join(PASTA, 'amostras/cortado.gpak'))).catch((e) => String(e));
+    if (!String(cortado).includes('cortado')) throw new Error('o pacote cortado passou: ' + JSON.stringify(cortado).slice(0, 200));
   },
   'filme-swf-apk sem-webgl2': (p) => azul(p),
   'filme-swf-apk sem-placa': (p) => azul(p),

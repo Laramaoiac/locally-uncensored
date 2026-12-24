@@ -10,6 +10,7 @@ uso: motor ARQUIVO [--para X] [--saida PASTA] [--completo] [--sem-reempacotar] [
      motor destinos ARQUIVO [--json]          em que este arquivo pode virar
      motor continuar PASTA_DE_SAIDA           segue um trabalho interrompido sem refazer o que já terminou
      motor recompilar PASTA_DE_SAIDA          remonta o APK depois de você mexer em apktool/
+     motor conferir PROJETO [ORIGINAL]        projeto do "Refazer do zero": algo do original passou para ele?
      motor aparelho [--json]                  núcleos, memória e calor medidos agora, e o esforço que dá
      motor identificar ARQUIVO [--json]       só diz o que é
      motor receitas | ferramentas [--json]    o que o motor sabe fazer; o que há na bancada
@@ -31,12 +32,13 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import destinos  # noqa: E402
 import esforco  # noqa: E402
+import limpa  # noqa: E402
 from diario import Diario, pedido_de  # noqa: E402
 from identidade import MOTORES, identificar  # noqa: E402
 from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro, marca  # noqa: E402
 from receitas import Motor  # noqa: E402
 
-MOTOR_REVISAO = 4
+MOTOR_REVISAO = 5
 Motor.REVISAO = MOTOR_REVISAO
 SINAIS = (signal.SIGTERM, signal.SIGINT)  # como a Mesa e o terminal mandam parar
 
@@ -79,6 +81,8 @@ internet, M = manual: o motor diz o que é e escreve o plano):
   Zip, 7z, rar, tar, instalador
                             A  extrai e segue com o que achar dentro
   ELF, Mach-O, EXE nativo   S  C aproximado (Ghidra), que serve de guia para portar
+  Qualquer jogo ou app      A  "Refazer do zero" (--para limpa): mede o original por fora e cria um projeto novo que já
+                               abre; a parede confere se nada do original passou para ele
   ROM N64, EBOOT PS3        M  N64Recomp e Vajra precisam de configuração por jogo
   Outro qualquer            A  procura arquivos, compressão e cifra simples lá dentro; descreve os campos (Kaitai, ImHex)
 
@@ -302,6 +306,8 @@ def main(argv):
         return (recompilar if c == "recompilar" else continuar)(resto)
     if c == "aparelho":
         return aparelho("--json" in resto)
+    if c == "conferir":
+        return limpa.comando(resto)
     return rodar(resto, True) if c == "converter" else rodar(resto if c == "rodar" else argv)
 
 

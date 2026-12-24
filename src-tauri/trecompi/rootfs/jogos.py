@@ -577,7 +577,7 @@ class Montador:
 
 
 # O que não vai para dentro de uma página publicada: o motor de PC, o que é do desenvolvedor e o que é segredo.
-FORA_WEB = re.compile(r"^save/|(^|/)(node_modules|\.git|\.github|\.vscode|\.idea|locales|swiftshader)/|\.(exe|dll|pdb|so|dylib|pak|bin\.br|lnk)$|"
+FORA_WEB = re.compile(r"^save/|(^|/)limpa\.json$|(^|/)(node_modules|\.git|\.github|\.vscode|\.idea|locales|swiftshader)/|\.(exe|dll|pdb|so|dylib|pak|bin\.br|lnk)$|"
                       r"(^|/)(icudtl\.dat|natives_blob\.bin|snapshot_blob\.bin|v8_context_snapshot\.bin|debug\.log)$|"
                       r"(^|/)(\.env[^/]*|\.npmrc|\.htpasswd|id_(rsa|dsa|ecdsa|ed25519)[^/]*|credentials[^/]*|secrets?\.[^/]*)$|\.(pem|p12|pfx|jks|keystore)$", re.I)
 
