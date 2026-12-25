@@ -417,7 +417,7 @@ def falso(argv):
         lista = json.load(f)
     assert len(lista) == len(set(lista)), "texto repetido na lista"
     with open(o["--saida"], "w", encoding="utf-8") as f:
-        json.dump({t: [corrigidas.get(t) or ja(t, {"pt-BR": "Já", "es": "Ya"}[o["--para"]]), None] for t in lista}, f)
+        json.dump({t: [corrigidas.get(t) or ja(t, {"pt-BR": "Já", "es": "Ya", "ru": "Уже"}[o["--para"]]), None] for t in lista}, f)
 
 
 class Trabalho:

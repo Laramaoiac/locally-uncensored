@@ -1,7 +1,7 @@
 """letras PEDIDO.json: completa as fontes de letra de um programa com o que um texto novo usa e elas não têm.
 
 O pedido é {"usa": as letras do texto novo, "antes": as do texto de antes, "fontes": [[entrada, saída], ...]}. Uma fonte em que
-o texto de antes não caberia (só de números, só de símbolos) fica como está.
+o texto de antes não caberia (só de números, só de símbolos) fica como está. Com a entrada vazia, a saída é uma fonte nova.
 
 As acentuadas saem da própria fonte: a letra dela, com o acento por cima. O que não dá para montar assim vem de uma fonte
 livre, no tamanho e no peso desta. Se a fonte não tem o alfabeto do texto, a livre vira a base, porque é ela que sabe juntar as
@@ -268,7 +268,7 @@ def recortar(fonte, letras, jogo, saida):
     s = subset.Subsetter(o)
     s.populate(text="".join(letras) + "\u200c\u200d\u25cc")
     s.subset(f)
-    if "name" in jogo.f:  # há quem procure a fonte pelo nome dela
+    if jogo and "name" in jogo.f:  # há quem procure a fonte pelo nome dela
         for i in (1, 2, 3, 4, 6, 16, 17):
             f["name"].removeNames(nameID=i)
         f["name"].names += [n for n in jogo.f["name"].names if n.nameID in (1, 2, 3, 4, 6, 16, 17)]
@@ -276,8 +276,28 @@ def recortar(fonte, letras, jogo, saida):
     return Fonte(saida)
 
 
+def nova(saida, usa, antes):
+    """Grava em SAIDA uma fonte livre só com o que estes textos usam."""
+    precisa = com_as_formas({c for c in unicodedata.normalize("NFC", usa + antes) if c.isprintable()} | {chr(c) for c in range(32, 127)})
+    livres = Reservas(False)
+    melhor = max(livres, key=lambda x: sum(ord(c) in x.cmap for c in precisa))
+    base = recortar(melhor, precisa, None, saida + ".base")
+    base.f = TTFont(base.caminho, fontNumber=0)
+    m, faltam = Montagem(base, list(livres), melhor), ""
+    for c in sorted(precisa - {chr(x) for x in base.cmap}):
+        if d := m.copiar(c):
+            m.por(c, d)
+        elif not c.isspace():
+            faltam += c
+    m.gravar(saida)
+    os.remove(saida + ".base")
+    return {"montadas": "", "de_fora": "".join(c for c in usa if c not in faltam), "base": melhor.nome, "faltam": "".join(c for c in faltam if c in usa)}
+
+
 def completar(entrada, saida, usa, antes):
     """Grava em SAIDA a fonte ENTRADA com as letras de USA."""
+    if not os.path.getsize(entrada):
+        return nova(saida, usa, antes)
     jogo = Fonte(entrada)
     if not jogo.cmap or not {"glyf", "CFF "} & set(jogo.f.keys()):
         return {"igual": "é de símbolos, ou de um tipo que não dá para completar"}
@@ -328,7 +348,7 @@ def uma(x):
     try:
         r = completar(*x)
     except (TTLibError, OSError, KeyError, AssertionError, ValueError, IndexError, AttributeError, TypeError, ZeroDivisionError) as e:
-        return f"{nome}: não deu para mexer nela ({type(e).__name__}: {e})"
+        return f"aviso: {nome}: não deu para completar a letra ({type(e).__name__}: {e})"
     if "igual" in r:
         return f"{nome}: {r['igual']}"
 

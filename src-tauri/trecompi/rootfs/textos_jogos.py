@@ -26,9 +26,10 @@ class Jogo(textos.Leitor):
         super().__init__()
         self.meus, self.vistos, self.pronta = set(), set(), None
         self.completadas = {}  # {nome: bytes} das fontes de letra que ganharam o que faltava
+        self.ruins = []  # os arquivos que não aceitaram a tradução
 
-    def letras(self):
-        """{nome: como ler} das fontes de letra que estão dentro dos pacotes do jogo."""
+    def letras(self, usa):
+        """{nome: como ler} das fontes de letra que estão dentro dos pacotes do jogo. USA: as letras do texto novo."""
         return {}
 
     def texto(self, onde, t):
@@ -373,7 +374,7 @@ class Renpy(Jogo):
         """O arquivo da FONTE que um script cita, se ela é do jogo."""
         return next((n for n in (fonte, "fonts/" + fonte) if n in self.dentro), None)
 
-    def letras(self):
+    def letras(self, usa):
         return {self.longo(n): self.dentro[n] for f in self.fontes_usadas if (n := self.onde(f))}
 
     def fracas(self, precisa):
@@ -393,7 +394,104 @@ class Renpy(Jogo):
         return {self.longo("zz_traducao.json"): json.dumps(dados, ensure_ascii=False).encode(), self.longo("zz_traducao.rpyc"): _rpyc(_LINGUA_RENPY, self.chave_dos_scripts, self.campos)}
 
 
-MOTORES = (Renpy,)
+# ─── LÖVE ───────────────────────────────────────────────────────────────────
+
+# Quem recebe estes textos não os mostra a quem joga: são arquivos, moldes de busca, avisos para quem fez o jogo.
+_NAO_MOSTRA = re.compile(r"(?:^print|(?:^|[.:])(?:require|error|assert|new(?:Image|Font|ImageFont|BMFont|Shader|Source|File|FileData|ImageData|Video|Canvas|Thread)|setNewFont|p?open|g?match|find|gsub|rep|byte|sub|isDown|"
+                         r"load(?:file|string)?|dofile|read|write|append|lines|getInfo|exists|is(?:File|Directory)|setTitle|setIdentity|createDirectory|mkdir|remove|rename|setBlendMode|setDefaultFilter|send|getenv|execute|date|"
+                         r"log|trace|debug|warn|info|[gs]et_?[Ii]tem|declare|class|extend))$")
+_CAMPO_DE_TELA = re.compile(r"(?:^|_|[a-z](?=[A-Z]))(?:text|title|name|label|desc\w*|message|msg|tooltip|hint|caption|dialog\w*|lines?|say|prompt|button|header|subtitle|question|answer|options?|quote|help|plural|singular|display\w*)\d*$", re.I)
+_ALINHAR = {"center", "left", "right", "justify"}
+_SHADER = re.compile(r"\b(?:vec[234]|uniform|varying|extern|float|sampler2D)\b.*[;{]", re.S)
+_LETRAS_DO_LOVE = {c for a, b in ((0x20, 0x7e), (0xa0, 0xff), (0x106, 0x107), (0x10c, 0x10d), (0x111, 0x111), (0x11e, 0x11f), (0x130, 0x131), (0x141, 0x142), (0x152, 0x153), (0x15e, 0x161), (0x178, 0x178), (0x17d, 0x17e),
+                                  (0x2013, 0x2014), (0x2018, 0x201a), (0x201c, 0x201e), (0x2020, 0x2022), (0x2026, 0x2026), (0x2039, 0x203a), (0x20ac, 0x20ac), (0x2122, 0x2122)) for c in range(a, b + 1)}
+
+
+def _so_de_ler(t):
+    """T não serve para mais nada num programa: é uma frase inteira, ou leva marcas de cor e de efeito."""
+    return len(re.findall(r"[^\W\d_]{2,}", t)) > 3 or bool(re.search(r"\w[^\W\d_]\s+\S.*[^\W\d_][.!?…]", t, re.S)) or bool(re.match(r"\[[^\]\n]+\][^\[\]]*\w|\{[^}\n]+\}[^{}]*\w|<[^>\n]+>[^<>]*\w", t))
+
+
+class Love(Jogo):
+    """Os textos do código de um jogo LÖVE. As frases inteiras são trocadas no próprio código. As curtas podem ter outro uso nele: o jogo
+    ganha um script que as troca na hora de desenhar, e a lógica não muda."""
+    nome = "LÖVE"
+
+    @classmethod
+    def achar(cls, lugar, para):
+        raizes = [n[:-8] for n in lugar.nomes if n == "main.lua" or n.endswith("/main.lua")]
+        return [cls(lugar, para, r) for r in raizes if not any(r != o and r.startswith(o) for o in raizes) and (r + "conf.lua" in lugar.nomes or b"love." in lugar.ler(r + "main.lua"))]
+
+    def __init__(self, lugar, para, raiz):
+        super().__init__()
+        self.lugar, self.raiz, self.arquivo, self.compilado, self.no_codigo = lugar, raiz, raiz + "main.lua", False, {}
+        scripts, chaves, padrao, propria = {}, set(), False, False
+        for n in sorted(n for n in lugar.nomes if n.startswith(raiz) and n.lower().endswith(".lua")):
+            b = lugar.ler(n)
+            if b[:3] in (b"\x1bLJ", b"\x1bLu"):
+                self.compilado = True
+                self.meus.add(n)
+            elif textos.ler(n, b) is None:  # as tabelas de textos, uma por língua, são do leitor delas
+                self.meus.add(n)
+                try:
+                    scripts[n] = textos.decodificar(b)[2]
+                except ValueError:
+                    continue
+                padrao = padrao or bool(re.search(r"\bsetNewFont\s*\(\s*[\d)]|\bnewFont\s*\(\s*[\d)]", scripts[n]))
+                propria = propria or bool(re.search(r"\bnew(?:Image|BM)?Font\b", scripts[n]))
+        self.letra_padrao = padrao or not propria
+        _, de_outras = textos.conjuntos(list(scripts), para)
+        for n, s in scripts.items():
+            if n in de_outras or os.path.basename(n) in ("zz_traducao.lua", "conf.lua"):
+                continue
+            for x in textos.lua(s):
+                if x.uso:
+                    chaves.add(x.texto)
+                    continue
+                de_tela = _CAMPO_DE_TELA.search(x.campo) or re.search(r"(?:^|[.:])(?:printf?|newText|setf?|addf?|say|speak|talk|notify|showMessageBox)$", x.quem)
+                if x.texto not in _ALINHAR and not _NAO_MOSTRA.search(x.quem) and not _SHADER.search(x.texto) and not _ARQUIVO.search(x.texto) and (de_tela or frase(x.texto)):
+                    self.texto(f"{n[len(raiz):]}:{s.count(chr(10), 0, x.ini) + 1}", x.texto)
+                    if _so_de_ler(x.texto):
+                        self.no_codigo.setdefault(n, []).append(x)
+        self.no_codigo = {n: xs for n, todos in self.no_codigo.items() if (xs := [x for x in todos if x.texto not in chaves])}
+        if self.compilado:
+            self.avisos.append("parte do código deste jogo já vem compilada: os textos que estão ali ficaram como eram")
+
+    def letras(self, usa):
+        """A letra que vem com o LÖVE só escreve com o alfabeto latino: em outro, o jogo ganha uma."""
+        return {self.raiz + "zz_letra.ttf": lambda: b""} if self.letra_padrao and any(ord(c) not in _LETRAS_DO_LOVE for c in usa) else {}
+
+    def gravar(self, trocas):
+        def limpo(t):
+            return t.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        de = {self.itens[c]: t for c, t in self.novos(trocas).items()}
+        outras = sorted({c for t in de.values() for c in t if ord(c) > 127})
+        sem = {c: textos.caber(c, set(range(32, 127)))[0] for c in outras}
+        r = {}
+        for n, xs in self.no_codigo.items():
+            marca, codec, s = textos.decodificar(self.lugar.ler(n))
+            partes, p = [], 0
+            for x in xs:
+                if x.texto in de:
+                    partes += [s[p:x.ini], textos.em_lua(de[x.texto])]
+                    p = x.fim
+            if partes and codec == "utf-8" and textos.esqueleto_lua(novo := "".join(partes) + s[p:]) == textos.esqueleto_lua(s):
+                r[n] = marca + novo.encode("utf-8", "surrogateescape")
+        trocados = {x.texto for n in r for x in self.no_codigo[n]} - {x.texto for n, xs in self.no_codigo.items() if n not in r for x in xs}
+        linhas = [("=sem", " ".join(f"{c}={x}" for c, x in sem.items() if x != c)), ("=alta", " ".join(f"{c}={c.upper()}" for c in outras if c.upper() != c and len(c.upper()) == 1)),
+                  ("=usa", "".join(c for c in outras if c.isalpha())), *((limpo(a), limpo(b) + ("\t1" if a in trocados else "")) for a, b in de.items())]
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "traducao.lua"), "rb") as f:
+            r |= {self.raiz + "zz_traducao.lua": f.read(), self.raiz + "zz_traducao.txt": "".join(f"{a}\t{b}\n" for a, b in linhas).encode("utf-8", "surrogateescape")}
+        b, chama = r.get(self.arquivo) or self.lugar.ler(self.arquivo), b'pcall(require, "zz_traducao")'
+        if b[:1] == b"\x1b":  # compilado: quem abre é outro, e chama este
+            r |= {self.raiz + "zz_main.lua": b, self.arquivo: chama + b' return love.filesystem.load("zz_main.lua")(...)\n'}
+        elif chama not in b[:80]:
+            bom = b[:3] if b[:3] == b"\xef\xbb\xbf" else b""
+            r[self.arquivo] = bom + chama + b" " + b[len(bom):]
+        return r
+
+
+MOTORES = (Renpy, Love)
 
 
 def achar(lugar, para):

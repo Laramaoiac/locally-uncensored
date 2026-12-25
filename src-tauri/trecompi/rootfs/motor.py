@@ -48,7 +48,7 @@ from identidade import MOTORES, endereco, identificar  # noqa: E402
 from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro, lingua_da_mesa, marca, pasta_do_aparelho  # noqa: E402
 from receitas import Motor  # noqa: E402
 
-MOTOR_REVISAO = 10
+MOTOR_REVISAO = 11
 Motor.REVISAO = MOTOR_REVISAO
 SINAIS = (signal.SIGTERM, signal.SIGINT)  # como a Mesa e o terminal mandam parar
 

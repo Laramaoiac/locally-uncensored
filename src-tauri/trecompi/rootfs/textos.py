@@ -150,7 +150,8 @@ _CAMPOS = re.compile(r"(?:^|_|(?<=[a-z])(?=[A-Z]))(?:text|title|desc|description
 _NAO_CAMPOS = re.compile(r"(?:^|_|(?<=[a-z])(?=[A-Z]))(?:id|ids|key|keys|type|class|file|filename|path|src|url|uri|href|icon|image|img|sprite|sound|audio|music|font|color|colour|style|tag|tags|code|ref|"
                          r"target|event|action|script|command|function|method|layer|layout|anim|animation|locale|lang|language|version|format|mime|hash|token|package|model|texture|shader|material|namespace|schema|engine)$", re.I)
 _NOME = re.compile(r"(?:^|_|(?<=[a-z])(?=[A-Z]))names?$", re.I)  # só vale ao lado de uma descrição
-_DE_CODIGO = re.compile(r"(?:^|/)(?:META-INF|org|com|net|io|kotlin|kotlinx|okhttp3|javax?|google|node_modules|site-packages|jre|licen[sc]es?)/|(?:^|/)[^/]*licen[sc]e[^/]*$|(?:^|/)(?:notice|copying|robots|authors)\b", re.I)
+_DE_CODIGO = re.compile(r"(?:^|/)(?:META-INF|org|com|net|io|kotlin|kotlinx|okhttp3|javax?|google|node_modules|site-packages|jre|licen[sc]es?)/|(?:^|/)[^/]*licen[sc]e[^/]*$|(?:^|/)(?:notice|copying|robots|authors)\b"
+                        r"|(?:^|/)(?:package(?:-lock)?|tsconfig|composer|bower)\.json$", re.I)
 TRADUZIVEL = re.compile(r"(?:^|/)(?:i18n|l10n|intl|locales?|langs?|languages?|localizations?|localisations?|translations?|strings?|messages?|dialogs?|dialogues?|textos?|texts?|subtitles?|"
                         r"story|stories|quests?|conversations?|[^/]*[._-](?:strings|lang|i18n|text|dialog|dialogue)|[a-z]{2}(?:[-_][A-Za-z]{2,4})?|english|"
                         r"[^/]*[._-](?:en|en[-_]us|english))(?:/|\.\w+$)", re.I)
@@ -1456,13 +1457,103 @@ def caber(texto, letras):
     return "".join(r), faltam
 
 
+# ─── Lua ────────────────────────────────────────────────────────────────────
+
+_LUA = re.compile(r"--\[(=*)\[.*?(?:\]\1\]|\Z)|--[^\n]*|\[(?P<nivel>=*)\[(?P<longo>.*?)\](?P=nivel)\]|\"(?P<duplas>(?:[^\"\\\n]|\\.)*)\"|'(?P<simples>(?:[^'\\\n]|\\.)*)'|(?P<nome>[A-Za-z_]\w*)|"
+                  r"0[xX][\da-fA-F.]+\w*|\d[\w.]*|\.\.\.?|\S", re.S)
+_ESCAPES_LUA = re.compile(rb"\\(?:x([\da-fA-F]{2})|u\{([\da-fA-F]+)\}|(\d{1,3})|(z)\s*|(.))", re.S)
+_PALAVRAS_LUA = set("and break do else elseif end false for function goto if in local nil not or repeat return then true until while".split())
+NaLua = collections.namedtuple("NaLua", "ini fim texto uso quem campo caminho")
+
+
+def _escapes_lua(t):
+    def um(m):
+        if m[1]:
+            return bytes((int(m[1], 16),))
+        if m[2]:
+            return chr(int(m[2], 16)).encode("utf-8", "surrogatepass")
+        if m[3]:
+            return bytes((int(m[3]) & 255,))
+        return b"" if m[4] else {b"n": b"\n", b"t": b"\t", b"r": b"\r", b"a": b"\a", b"b": b"\b", b"f": b"\f", b"v": b"\v"}.get(m[5], m[5])
+    return _ESCAPES_LUA.sub(um, t.encode("utf-8", "surrogateescape")).decode("utf-8", "surrogateescape")
+
+
+def lua(s):
+    """Cada texto de um código em Lua: o lugar dele, a função que o recebe, o nome do campo em que entra e o caminho até ele nas tabelas.
+
+    USO é "chave" no que dá nome a um campo e no que só é comparado."""
+    ts, abertos = [m for m in _LUA.finditer(s) if not m[0].startswith("--")], []
+
+    def v(i):
+        return ts[i][0] if 0 <= i < len(ts) else ""
+
+    def e_nome(i):
+        return 0 <= i < len(ts) and ts[i]["nome"] and v(i) not in _PALAVRAS_LUA
+
+    def dito(m):
+        if m["longo"] is not None:
+            return m["longo"].removeprefix("\r").removeprefix("\n")
+        return next((_escapes_lua(m[k]) for k in ("duplas", "simples") if m[k] is not None), None)
+
+    def quem(i):
+        """O nome da função chamada logo antes de I: love.graphics.print."""
+        r = []
+        while e_nome(i) and (r.append(v(i)) or v(i - 1) in (".", ":")) and v(i - 1):
+            r.append(v(i - 1))
+            i -= 2
+        return "".join(reversed(r)).lstrip(".:")
+
+    def campo(i):
+        if v(i - 1) == "=" and v(i - 2) not in ("=", "~", "<", ">"):
+            return v(i - 2) if e_nome(i - 2) else (dito(ts[i - 3]) or v(i - 3)) if v(i - 2) == "]" else ""
+        if abertos and abertos[-1][0] == "{" and v(i - 1) in ("{", ",", ";"):
+            abertos[-1][3] += v(i - 1) != "{"
+            return str(abertos[-1][3])
+        return ""
+    for i, m in enumerate(ts):
+        t = dito(m)
+        if t is None:
+            if m[0] in ("(", "{", "["):
+                abertos.append([m[0], quem(i - 1) if m[0] == "(" else "", campo(i) if m[0] == "{" else "", 1])
+            elif m[0] in (")", "}", "]") and abertos:
+                abertos.pop()
+            continue
+        uso = "chave" if v(i - 1) == "[" and v(i + 1) == "]" or v(i - 1) == "=" and v(i - 2) in ("=", "~") or v(i + 1) in ("=", "~") and v(i + 2) == "=" else ""
+        c, topo = "" if uso else campo(i), abertos[-1] if abertos else ("", "", "", 0)
+        yield NaLua(m.start(), m.end(), t, uso, quem(i - 1) if e_nome(i - 1) else topo[1] if topo[0] == "(" else "", c, ".".join(filter(None, (*(a[2] for a in abertos if a[0] == "{"), c))))
+
+
+def esqueleto_lua(s):
+    """O código sem os textos e os comentários."""
+    return ["" if m["longo"] is not None or m["duplas"] is not None or m["simples"] is not None else m[0] for m in _LUA.finditer(s) if not m[0].startswith("--")]
+
+
+def em_lua(t):
+    return '"' + t.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n") + '"'
+
+
+class Lua(Trechos):
+    """Um .lua que só tem uma tabela de textos."""
+    nome = "tabela em Lua"
+    por_nome = True
+
+    def __init__(self, dados, _=""):
+        super().__init__(dados)
+        if not re.match(r"\s*(?:return\b|(?:local\s+)?[A-Za-z_][\w.]*\s*=)\s*\{", re.sub(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", "", self.s, flags=re.S)) or any(m["nome"] in ("function", "if", "for", "while", "require") for m in _LUA.finditer(self.s)):
+            raise ValueError("tem código")
+        for x in lua(self.s):
+            if not x.uso and vale(x.texto):
+                self.achou(x.caminho, x.ini, x.fim, x.texto, em_lua)
+
+
 # ─── escolher o leitor ──────────────────────────────────────────────────────
 
 GAMEMAKER = (".win", ".droid", ".unx", ".ios")
+FONTE = re.compile(r"\.(?:ttf|otf|woff2?|ufont)$", re.I)  # .ufont é um .ttf com o nome que a Unreal dá
 DOCUMENTOS = (".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm", ".odt", ".ods", ".odp", ".odg", ".epub")
 SOLTOS = {".json": Json, ".arb": Json, ".csv": Csv, ".tsv": Csv, ".po": Po, ".pot": Po, ".properties": Propriedades, ".lang": Propriedades, ".ini": Propriedades, ".strings": Apple, ".yml": Yaml,
           ".yaml": Yaml, ".resx": XmlDeTextos, ".xlf": XmlDeTextos, ".xliff": XmlDeTextos, ".ts": XmlDeTextos, ".xml": XmlDeTextos, ".srt": Legendas, ".vtt": Legendas, ".ass": Legendas,
-          ".ssa": Legendas, ".sbv": Legendas, ".html": Html, ".htm": Html, ".xhtml": Html, ".txt": Corrido, ".md": Corrido, ".markdown": Corrido, ".rpy": Renpy, ".locres": Locres}
+          ".ssa": Legendas, ".sbv": Legendas, ".html": Html, ".htm": Html, ".xhtml": Html, ".txt": Corrido, ".md": Corrido, ".markdown": Corrido, ".rpy": Renpy, ".locres": Locres, ".lua": Lua}
 
 
 def pelo_nome(nome):
@@ -1488,7 +1579,7 @@ def ler(nome, dados, sozinho=False):
     else:
         leitor = SOLTOS.get(ext)
         # No meio de um programa, um .txt, um .xml ou um .ini costuma ser outra coisa.
-        if not sozinho and (_DE_CODIGO.search(nome) or leitor in (Corrido, Propriedades, XmlDeTextos, Yaml) and not TRADUZIVEL.search(nome)):
+        if not sozinho and (_DE_CODIGO.search(nome) or leitor in (Corrido, Propriedades, XmlDeTextos, Yaml, Lua) and not TRADUZIVEL.search(nome)):
             return None
         if ext == ".ts" and b"<TS" not in dados[:600]:
             return None

@@ -2,6 +2,7 @@
 que o `motor traduzir` entrega. Quem roda é o traducoes.py; T é um Trabalho dele.
 """
 
+import hashlib
 import json
 import os
 import pickle
@@ -218,4 +219,362 @@ def renpy_vivo(t):
         raise Falta("sem o Ren'Py da bancada")
 
 
-CASOS = (renpy, renpy_no_apk, renpy_trancado, renpy_vivo)
+# ─── Unreal ─────────────────────────────────────────────────────────────────
+
+
+def texto_unreal(t):
+    return struct.pack("<i", len(t) + 1) + t.encode() + b"\0" if t.isascii() else struct.pack("<i", -len(t) - 1) + (t + "\0").encode("utf-16-le")
+
+
+def locres(textos_, v=1):
+    """Um .locres da versão 1: {"espaço/chave": texto}."""
+    espacos, lista = {}, list(dict.fromkeys(textos_.values()))
+    for k, t in textos_.items():
+        e, c = k.split("/")
+        espacos.setdefault(e, []).append((c, lista.index(t)))
+    corpo = struct.pack("<I", len(espacos)) + b"".join(texto_unreal(e) + struct.pack("<I", len(cs)) + b"".join(texto_unreal(c) + struct.pack("<Ii", zlib.crc32(c.encode()), i) for c, i in cs) for e, cs in espacos.items())
+    cab = bytes.fromhex("0e147475674a03fc4a15909dc3377f1b") + bytes([v])
+    return cab + struct.pack("<q", len(cab) + 8 + len(corpo)) + corpo + struct.pack("<i", len(lista)) + b"".join(map(texto_unreal, lista))
+
+
+def locmeta(*linguas):
+    return bytes.fromhex("4fee4ca1684855836c4c46bd70da507c") + b"\2" + texto_unreal(linguas[0]) + texto_unreal(f"{linguas[0]}/Game.locres") + struct.pack("<i", len(linguas)) + b"".join(map(texto_unreal, linguas)) + struct.pack("<I", 0)
+
+
+def pak(t, nome, itens, *opcoes):
+    """Um .pak feito pelo repak com ITENS."""
+    pasta = os.path.join(t.pasta, "monta-" + os.path.basename(nome))
+    for n, b in itens.items():
+        t.por(os.path.join(pasta, n), b)
+    alvo = os.path.join(t.pasta, nome)
+    os.makedirs(os.path.dirname(alvo), exist_ok=True)
+    subprocess.run(["repak", "pack", "-q", *(opcoes or ("--version", "V11")), pasta, alvo], check=True, stdout=subprocess.DEVNULL)
+    return alvo
+
+
+def do_pak(caminho):
+    """{nome: conteúdo} do que há num .pak."""
+    return {n: subprocess.run(["repak", "get", caminho, n], check=True, stdout=subprocess.PIPE).stdout for n in subprocess.run(["repak", "list", caminho], check=True, stdout=subprocess.PIPE).stdout.decode().split("\n") if n}
+
+
+INGLES, FRANCES = {"Menu/Start": "Start game", "Menu/Quit": "Quit", "/3F2A": "You found the old key."}, {"Menu/Start": "Commencer", "Menu/Quit": "Quitter", "/3F2A": "Vous avez trouvé la vieille clé."}
+VILA = {"Vila/Content/Localization/Game/en/Game.locres": locres(INGLES), "Vila/Content/Localization/Game/fr/Game.locres": locres(FRANCES), "Vila/Content/Localization/Game/Game.locmeta": locmeta("en", "fr"),
+        "Vila/Content/Dados/localization/en.json": b'{"dica": "Talk to the old man near the well."}', "Vila/Content/UI/Letra.ufont": fonte(), "Vila/Config/DefaultGame.ini": b"[/Script/EngineSettings.GeneralProjectSettings]\nProjectName=Vila Velha\n",
+        "Engine/Content/Localization/Engine/en/Engine.locres": locres({"E/A": "Failed to compile the material."})}
+
+
+def unreal(t):
+    """O jogo ganha um .pak a mais, que ele carrega por cima, com a língua nova e o inglês trocado; o que já existe não muda."""
+    if not shutil.which("repak"):
+        raise Falta("sem o repak")
+    principal = pak(t, "Vila/Vila/Content/Paks/pakchunk0-Windows.pak", VILA, "--version", "V11", "--compression", "Zlib")
+    pak(t, "Vila/Vila/Content/Paks/pakchunk0-Windows_0_P.pak", {"Vila/Content/Localization/Game/en/Game.locres": locres({**INGLES, "Menu/Credits": "Credits and thanks"})})
+    t.por("Vila/Vila.exe", b"MZ" + b"\0" * 62)
+    t.motor("traduzir", os.path.join(t.pasta, "Vila")).disse("descompacte por cima")
+    d = de_dentro(t.pronto["traduz"])
+    assert list(d) == ["Vila/Content/Paks/pakchunk0-Windows_9_P.pak"], list(d)
+    x = do_pak(t.por("novo.pak", d["Vila/Content/Paks/pakchunk0-Windows_9_P.pak"]))
+    base = "Vila/Content/Localization/Game/"
+    esperado = {base + "en/Game.locres", base + "pt-BR/Game.locres", base + "Game.locmeta", "Vila/Content/Dados/localization/en.json"} | ({"Vila/Content/UI/Letra.ufont"} if shutil.which("letras") else set())
+    assert set(x) == esperado, set(x) ^ esperado
+    lido = textos.ler("Game.locres", x[base + "en/Game.locres"]).itens
+    assert lido == {k.removeprefix("/"): "Já " + v for k, v in {**INGLES, "Menu/Credits": "Credits and thanks"}.items()}, lido
+    assert x[base + "pt-BR/Game.locres"] == x[base + "en/Game.locres"] and x[base + "Game.locmeta"] == locmeta("en", "fr", "pt-BR"), x[base + "Game.locmeta"]
+    if shutil.which("letras"):
+        assert ord("á") in textos.letras_da_fonte(x["Vila/Content/UI/Letra.ufont"])
+    t.corrigir({"Quit": "Sair"})
+    x = do_pak(t.por("novo.pak", next(iter(de_dentro(t.pronto["traduz"]).values()))))
+    assert textos.ler("Game.locres", x[base + "en/Game.locres"]).itens["Menu/Quit"] == "Sair"
+    # Um .pak sozinho: sai o que vai ao lado dele. E um jogo que já tem a língua passa a abrir com a tradução dele mesmo.
+    t.motor("traduzir", principal, saida="so").disse("na mesma pasta do pakchunk0-Windows.pak")
+    assert os.path.basename(t.pronto["traduz"]) == "pakchunk0-Windows_9_P.pak" and base + "pt-BR/Game.locres" in do_pak(t.pronto["traduz"]), t.pronto
+    ja = pak(t, "Ja/Content/Paks/Ja-Windows.pak", {n: b for n, b in VILA.items() if "Localization/Game" in n} | {base + "pt-BR/Game.locres": locres({k: "Aqui está o texto do jogo" for k in INGLES})})
+    t.motor("traduzir", ja, saida="ja").disse("já vinham traduzidos no próprio arquivo")
+    x = do_pak(t.pronto["traduz"])
+    assert list(x) == [base + "en/Game.locres"] and set(textos.ler("Game.locres", x[base + "en/Game.locres"]).itens.values()) == {"Aqui está o texto do jogo"}, x
+
+
+def unreal_no_apk(t):
+    """No Android os .pak vão num .obb, sozinho ou dentro do APK, e a Unreal só lê o que está ali sem comprimir."""
+    if not shutil.which("repak"):
+        raise Falta("sem o repak")
+    with open(pak(t, "Vila-Android.pak", VILA), "rb") as f:
+        dentro = {"Vila/Content/Paks/Vila-Android_ASTC.pak": f.read()}
+    obb = os.path.join(t.pasta, "main.1.com.prova.vila.obb")
+    with zipfile.ZipFile(obb, "w", zipfile.ZIP_STORED) as z:
+        for n, b in dentro.items():
+            z.writestr(n, b)
+
+    def conferir(caminho):
+        with zipfile.ZipFile(caminho) as z:
+            assert {i.filename: i.compress_type for i in z.infolist()} == {"Vila/Content/Paks/Vila-Android_ASTC.pak": 0, "Vila/Content/Paks/Vila-Android_ASTC_9_P.pak": 0}, z.infolist()
+            assert z.read("Vila/Content/Paks/Vila-Android_ASTC.pak") == dentro["Vila/Content/Paks/Vila-Android_ASTC.pak"]
+            x = do_pak(t.por("do-obb.pak", z.read("Vila/Content/Paks/Vila-Android_ASTC_9_P.pak")))
+        assert "Já Quit" in textos.ler("Game.locres", x["Vila/Content/Localization/Game/pt-BR/Game.locres"]).itens.values()
+    t.motor("traduzir", obb)
+    assert os.path.basename(t.pronto["traduz"]) == "main.1.com.prova.vila.obb", t.pronto
+    conferir(t.pronto["traduz"])
+    with zipfile.ZipFile(amostras.MODELO) as z:
+        base = {n: z.read(n) for n in ("AndroidManifest.xml", "classes.dex", "resources.arsc")}
+    with open(obb, "rb") as f:
+        base |= {"lib/arm64-v8a/libUnreal.so": amostras.elf(), "assets/main.obb.png": f.read()}
+    t.motor("traduzir", t.zipar("vila.apk", base), saida="no-apk")
+    conferir(t.por("do-apk.obb", de_dentro(t.pronto["traduz"])["assets/main.obb.png"]))
+
+
+# ─── pacotes de programas ───────────────────────────────────────────────────
+
+
+def asar(itens, soltos=()):
+    """Um .asar; os de SOLTOS ficam fora dele, na pasta .unpacked, como os módulos nativos."""
+    raiz, corpo = {"files": {}}, b""
+    for n, b in itens.items():
+        no = raiz
+        *pastas, nome = n.split("/")
+        for p in pastas:
+            no = no["files"].setdefault(p, {"files": {}})
+        x = no["files"][nome] = {"size": len(b)}
+        if n in soltos:
+            x["unpacked"] = True
+            continue
+        x |= {"integrity": {"algorithm": "SHA256", "hash": hashlib.sha256(b).hexdigest(), "blockSize": 4 << 20, "blocks": [hashlib.sha256(b).hexdigest()]}, "offset": str(len(corpo))}
+        corpo += b
+    j = json.dumps(raiz, separators=(",", ":")).encode()
+    cheio = j + b"\0" * (-len(j) % 4)
+    return struct.pack("<IIII", 4, len(cheio) + 8, len(cheio) + 4, len(j)) + cheio + corpo
+
+
+def do_asar(b):
+    """{nome: conteúdo}, com a conta de cada arquivo conferida."""
+    tam, = struct.unpack_from("<I", b, 12)
+    base, r = 8 + struct.unpack_from("<I", b, 4)[0], {}
+
+    def andar(no, pre):
+        for nome, x in no["files"].items():
+            if "files" in x:
+                andar(x, pre + nome + "/")
+            elif "offset" in x:
+                r[pre + nome] = c = b[base + int(x["offset"]):base + int(x["offset"]) + x["size"]]
+                assert len(c) == x["size"] and x["integrity"]["hash"] == hashlib.sha256(c).hexdigest() and x["integrity"]["blocks"][0] == x["integrity"]["hash"], pre + nome
+            else:
+                r[pre + nome] = None
+    andar(json.loads(b[16:16 + tam]), "")
+    return r
+
+
+PROGRAMA = {"package.json": b'{"name": "notas", "main": "main.js", "description": "A small notebook"}', "main.js": b"require('electron')", "index.html": b"<html><body><h1>My notes</h1><p>Write something every day.</p></body></html>",
+            "locales/en.json": b'{"save": "Save the note", "open": "Open a file"}', "locales/fr.json": b'{"save": "Enregistrer la note", "open": "Ouvrir un fichier"}', "vazio.txt": b"",
+            "node_modules/x/README.md": b"# How to use this module\n", "build/nativo.node": b"\x7fELF", "zz/ultimo.bin": bytes(range(256))}
+
+
+def programa_electron(t):
+    """O .asar volta com os textos trocados e o resto igual, com as contas certas; e o programa que o confere ganha um aviso."""
+    pacote = asar(PROGRAMA, ("build/nativo.node",))
+    for n, b in {"Notas.exe": b"MZ" + b"\0" * 90, "resources/app.asar": pacote, "resources/default_app.asar": asar({"index.html": b"<html><body><p>To run a local app, execute this.</p></body></html>"}), "resources/app.asar.unpacked/build/nativo.node": b"\x7fELF"}.items():
+        t.por("Notas/" + n, b)
+    t.motor("traduzir", os.path.join(t.pasta, "Notas"))
+    d = de_dentro(t.pronto["traduz"])
+    assert list(d) == ["resources/app.asar"], list(d)
+    x = do_asar(d["resources/app.asar"])
+    assert "confere o pacote" not in t.tela and {n for n in PROGRAMA if x.get(n) != PROGRAMA[n]} == {"index.html", "locales/en.json", "build/nativo.node"} and x["build/nativo.node"] is None, x
+    assert json.loads(x["locales/en.json"]) == {"save": "Já Save the note", "open": "Já Open a file"} and "Já Write something every day." in x["index.html"].decode()
+    assert set(x) - set(PROGRAMA) == {"locales/pt-BR.json"} and x["locales/pt-BR.json"] == x["locales/en.json"], set(x)
+    # Sozinho, volta com o mesmo nome. E um programa com a conferência ligada.
+    t.motor("traduzir", os.path.join(t.pasta, "Notas/resources/app.asar"), saida="so")
+    assert os.path.basename(t.pronto["traduz"]) == "app.asar" and do_asar(open(t.pronto["traduz"], "rb").read()) == x
+    t.por("Notas/Notas.exe", b"MZ" + b"\0" * 90 + b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX\x01\x0800001000")
+    t.motor("traduzir", os.path.join(t.pasta, "Notas"), saida="confere").disse("confere o pacote dele")
+
+
+def jogo_nw(t):
+    """Um jogo do RPG Maker num package.nw, e outro colado no fim do .exe: o programa continua inteiro."""
+    mapa = {"events": [None, {"id": 1, "pages": [{"list": [{"code": 101, "indent": 0, "parameters": ["", 0, 0, 2]}, {"code": 401, "indent": 0, "parameters": ["Welcome to the village."]}, {"code": 0, "indent": 0, "parameters": []}]}]}]}
+    sistema = {"gameTitle": "Vila", "currencyUnit": "Gold", "terms": {"messages": {"victory": "%1 was victorious!"}, "commands": ["Fight"], "basic": ["Level"], "params": ["Attack"]}}
+    dentro = {"package.json": '{"main": "www/index.html"}', "www/index.html": "<html><head><script src=\"js/rpg_core.js\"></script></head></html>", "www/js/rpg_core.js": "//", "www/data/Map001.json": json.dumps(mapa), "www/data/System.json": json.dumps(sistema)}
+    nw = t.zipar("Jogo/package.nw", dentro)
+    t.por("Jogo/Jogo.exe", b"MZ" + b"\0" * 90)
+    t.motor("traduzir", os.path.join(t.pasta, "Jogo"))
+    d = de_dentro(t.pronto["traduz"])
+    assert list(d) == ["package.nw"], list(d)
+
+    def conferir(caminho):
+        x = de_dentro(caminho)
+        assert set(x) == set(dentro) and "Já Welcome to the village." in x["www/data/Map001.json"].decode() and json.loads(x["www/data/System.json"])["terms"]["messages"]["victory"] == "Já %1 was victorious!", x
+    conferir(t.por("novo.nw", d["package.nw"]))
+    with open(nw, "rb") as f:
+        inicio, junto = b"MZ" + bytes(range(256)) * 40, f.read()
+    exe = t.por("Colado/Jogo.exe", inicio + junto)
+    t.por("Colado/nw.dll", b"MZ")
+    t.motor("traduzir", os.path.join(t.pasta, "Colado"), saida="colado")
+    d = de_dentro(t.pronto["traduz"])
+    assert list(d) == ["Jogo.exe"] and d["Jogo.exe"].startswith(inicio), list(d)
+    conferir(t.por("novo.exe", d["Jogo.exe"]))
+    t.motor("traduzir", exe, saida="exe")
+    with open(t.pronto["traduz"], "rb") as f:
+        assert f.read().startswith(inicio + b"PK"), "o programa se perdeu"
+    conferir(t.pronto["traduz"])
+
+
+# ─── LÖVE ───────────────────────────────────────────────────────────────────
+
+JOGO_LOVE = {
+    "conf.lua": """function love.conf(t)
+  t.window.width, t.window.height, t.window.title = 320, 200, "Old Village"
+  t.modules.audio, t.modules.sound = false, false
+end
+function love.errorhandler(x) print("ERRO " .. x) end
+""",
+    "nomes.lua": """local n = {}
+n.itens = { { nome = "rusty key", id = "key_01", desc = "Opens the old gate." }, { nome = "Magic lamp", id = "lamp_01" } }
+function n.achar(i) return n.itens[i] end
+return n
+""",
+    "lang/en.lua": """-- the texts of the game
+return {
+  menu = { start = "Start game", ["quit now"] = 'Quit the "game"', order = { "First chapter", "Second chapter" } },
+  sprite = "spr_door.png",
+}
+""",
+    "lang/fr.lua": """return {
+  menu = { start = "Commencer la partie", ["quit now"] = "Quitter le jeu", order = { "Premier chapitre", "Deuxième chapitre" } },
+}
+""",
+    "main.lua": """-- Old Village
+local nomes, textos = require("nomes"), require("lang.en")
+local vez, letra, texto = 0, nil, nil
+local FALA, AVISO = "Closed village road", "The old bridge fell down last night."
+function love.load()
+  letra = love.graphics.newFont("letra.ttf", 20)
+  texto = love.graphics.newText(letra, "Press any key to begin")
+  texto:add("Good luck, traveller!", 0, 30)
+  if not nomes.achar(1) then error("The item list is empty") end
+end
+function love.draw()
+  local g, item = love.graphics, nomes.achar(1)
+  vez = vez + 1
+  if vez == 1 then
+    g.print(textos.menu.start, 1, 1)
+    g.print("Score: " .. vez * 10, 1, 1)
+    g.print(string.format("Level %d of %s", 3, "Magic lamp"), 1, 1)
+    g.printf("You found the " .. item.nome .. " in the well", 1, 1, 200, "center")
+    g.print(("Inventory is full"):upper(), letra, 1, 1)
+    g.print({{1, 0, 0}, "Danger ahead! ", {1, 1, 1}, item.desc}, 1, 1)
+    g.print("Good luck,\\ntraveller!", 1, 1)
+    g.print(12345, 1, 1)
+    g.print("Player One", letra, g.getWidth() - 105, 1)
+    g.print("Rusty old axe", letra, g.getWidth() - 100, 1)
+    if textos.sprite ~= "Closed for now." then g.print(AVISO, 1, 1) end
+    g.print("[red]Closed for now.", 1, 1)
+    g.print("Closed for now.", 1, 1)
+    print("LARGURA", letra:getWidth("Good luck, traveller!") == letra:getWidth(TRADUZIDO), select(2, letra:getWrap(FALA, 1000))[1])
+    g.setFont(letra)
+    g.print("Good luck, traveller!", 1, 1)
+  elseif vez <= #FALA + 1 then
+    g.print(FALA:sub(1, vez - 1), 1, 1)
+  else
+    love.event.quit()
+  end
+end
+"""}
+ESPIAO = """local g = love.graphics
+local o_largura = debug.getregistry().Font.getWidth
+TRADUZIDO = "Já Good luck, traveller!"
+local function junto(t) if type(t) ~= "table" then return tostring(t) end local r = "" for _, x in ipairs(t) do if type(x) == "string" then r = r .. x end end return r end
+for _, n in ipairs({"print", "printf"}) do
+  local o = g[n]
+  g[n] = function(t, a, x, y, r, sx, sy, ...)
+    print("TELA " .. junto(t):gsub("\\n", "|"))
+    if type(a) == "userdata" and sx then print("ESTREITO", t, sx * o_largura(a, t) < 106, sy) end
+    return o(t, a, x, y, r, sx, sy, ...)
+  end
+end
+local novo = g.newText
+g.newText = function(f, t) print("TELA " .. junto(t)) return novo(f, t) end
+local Texto = debug.getregistry().Text or debug.getregistry().TextBatch
+local add = Texto.add
+Texto.add = function(eu, t, ...) print("TELA " .. junto(t)) return add(eu, t, ...) end
+"""
+
+
+def love(t):
+    """A tabela de textos é trocada no lugar; o código fica igual, com um script a mais e a chamada dele na primeira linha."""
+    jogo = {**JOGO_LOVE, "letra.ttf": fonte()}
+    for n, b in jogo.items():
+        t.por("Vila/" + n, b)
+    t.motor("traduzir", os.path.join(t.pasta, "Vila"))
+    x = de_dentro(t.pronto["traduz"])
+    assert set(x) == {"main.lua", "zz_traducao.lua", "zz_traducao.txt", "lang/en.lua", "lang/pt-BR.lua", "nomes.lua"} | ({"letra.ttf"} if shutil.which("letras") else set()), set(x)
+    novo = JOGO_LOVE["main.lua"]
+    for f in ("The old bridge fell down last night.", "Good luck, traveller!", "[red]Closed for now.", "Press any key to begin", "Danger ahead! "):  # as frases mudam no código; o que ele compara, não
+        assert f'"{f}"' in novo
+        novo = novo.replace(f'"{f}"', f'"Já {f}"')
+    assert x["main.lua"].decode() == 'pcall(require, "zz_traducao") ' + novo.replace(r'"Good luck,\ntraveller!"', r'"Já Good luck,\ntraveller!"'), x["main.lua"].decode()
+    assert 'start = "Já Start game", ["quit now"] = "Já Quit the \\"game\\"", order = { "Já First chapter", "Já Second chapter" }' in x["lang/en.lua"].decode() and '"spr_door.png"' in x["lang/en.lua"].decode(), x["lang/en.lua"].decode()
+    linhas = [l.split("\t") for l in x["zz_traducao.txt"].decode().splitlines()]
+    tabela, no_codigo = {l[0]: l[1] for l in linhas if len(l) == 2}, {l[0] for l in linhas if len(l) == 3}
+    esperado = {"rusty key", "Magic lamp", "Closed village road", "Closed for now.", "Score: ", "Level %d of %s", "You found the ", " in the well", "Inventory is full", "Player One", "Rusty old axe"}
+    assert set(tabela) - {"=sem", "=alta", "=usa"} == esperado and "Good luck, traveller!" in no_codigo, (set(tabela) ^ esperado, no_codigo)
+    assert "á=a" in tabela["=sem"] and "á=Á" in tabela["=alta"] and tabela["Player One"] == "Já Player One", tabela
+    # No .love, e colado no fim do programa de Windows.
+    t.motor("traduzir", t.zipar("vila.love", jogo), saida="love")
+    assert de_dentro(t.pronto["traduz"])["zz_traducao.txt"] == x["zz_traducao.txt"] and set(de_dentro(t.pronto["traduz"])) == set(jogo) | set(x)
+    with open(os.path.join(t.pasta, "vila.love"), "rb") as f:
+        t.por("Vila.exe", b"MZ" + bytes(4000) + f.read())
+    t.motor("traduzir", os.path.join(t.pasta, "Vila.exe"), saida="exe")
+    with open(t.pronto["traduz"], "rb") as f:
+        assert f.read(4002) == b"MZ" + bytes(4000) and set(de_dentro(t.pronto["traduz"])) == set(jogo) | set(x)
+
+
+def jogar_love(t, jogo):
+    """As linhas que o jogo traduzido escreve em cada LÖVE daqui, o da bancada e o do sistema."""
+    motores = {os.path.realpath(c) for c in (shutil.which("love"), "/usr/bin/love") if c and os.path.exists(c)}
+    if not motores or not shutil.which("xvfb-run"):
+        raise Falta("sem o love e o xvfb-run")
+    for n, b in de_dentro(t.pronto["traduz"]).items():
+        t.por(f"{jogo}/{n}", b)
+    t.por(jogo + "/espiao.lua", ESPIAO)
+    with open(os.path.join(t.pasta, jogo, "main.lua"), "rb") as f:
+        t.por(jogo + "/main.lua", b'require("espiao") ' + f.read())
+    casa = os.path.join(t.pasta, "casa")
+    os.makedirs(casa)
+    for motor in sorted(motores):
+        p = subprocess.run(["xvfb-run", "-a", motor, os.path.join(t.pasta, jogo)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90, env={"PATH": os.environ["PATH"], "HOME": casa, "LIBGL_ALWAYS_SOFTWARE": "1"})
+        yield p.stdout.decode("utf-8", "replace").splitlines()
+
+
+def love_outro_alfabeto(t):
+    """A letra que vem com o LÖVE não escreve em russo: o jogo ganha uma fonte só com as letras que a tradução usa."""
+    if not shutil.which("letras"):
+        raise Falta("sem o letras")
+    t.por("Casa/main.lua", 'function love.draw() love.graphics.print("Start the game", 1, 1) love.event.quit() end\n')
+    t.por("Casa/conf.lua", JOGO_LOVE["conf.lua"])
+    t.por("Casa/estragada.ttf", b"nada")
+    t.motor("traduzir", os.path.join(t.pasta, "Casa"), "--lingua", "ru")
+    t.disse("Estragada.ttf: não deu para completar a letra", "1 fonte ganhou as letras")
+    for linhas in jogar_love(t, "Casa"):
+        assert "TELA Уже Start the game" in linhas, "\n".join(linhas)[-3000:]
+
+
+def love_vivo(t):
+    """O jogo traduzido joga sozinho no motor de verdade, e um espião diz o que chegou à tela."""
+    for n, b in {**JOGO_LOVE, "letra.ttf": fonte(ALFABETO + "áÁ")}.items():
+        t.por("Vila/" + n, b)
+    t.motor("traduzir", os.path.join(t.pasta, "Vila"))
+    for linhas in jogar_love(t, "Vila"):
+        do_love(linhas)
+
+
+def do_love(linhas):
+    tela = [x[5:] for x in linhas if x.startswith("TELA ")]
+    esperado = ["Já Press any key to begin", "Já Good luck, traveller!", "Já Start game", "Já Score: 10", "Já Level 3 of Já Magic lamp", "Já You found the Já rusty keyJá  in the well", "JÁ INVENTORY IS FULL", "Já Danger ahead! Já Opens the old gate.",
+                "Já Good luck,|traveller!", "12345", "Já Player One", "Já Rusty old axe", "Já The old bridge fell down last night.", "Já [red]Closed for now.", "Já Closed for now.", "Já Good luck, traveller!"]
+    assert tela[:len(esperado)] == esperado, "\n".join(linhas)[-3000:]
+    assert "LARGURA\ttrue\tJá Closed village road" in linhas, linhas
+    # A tradução que passaria da borda vai mais estreita; o texto que já passava em inglês fica como estava.
+    assert [x for x in linhas if x.startswith("ESTREITO")] == ["ESTREITO\tJá Player One\ttrue\t1"], [x for x in linhas if x.startswith("ESTREITO")]
+    # O texto que aparece letra por letra: em inglês só nas primeiras, e daí em diante é a tradução que cresce.
+    cresce = tela[len(esperado):]
+    assert cresce[-1] == "Já Closed village road" and all(cresce[-1].startswith(x) for x in cresce[4:]) and all(len(a) <= len(b) for a, b in zip(cresce[4:], cresce[5:])), cresce
+
+
+CASOS = (renpy, renpy_no_apk, renpy_trancado, renpy_vivo, unreal, unreal_no_apk, programa_electron, jogo_nw, love, love_outro_alfabeto, love_vivo)

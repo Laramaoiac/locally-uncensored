@@ -21,6 +21,7 @@ import apk
 import idioma
 import textos
 import textos_jogos
+import textos_pacotes
 from documentos import ABERTO
 from identidade import identificar, nomes_da_pasta
 from nucleo import Falha, achar, chave, dica_ferramenta, tamanho_legivel, tradutor_aqui
@@ -30,10 +31,7 @@ NAO_SAIU = "não saiu uma tradução que preste: ficou o original"
 # O que o programa grava enquanto roda, as peças da cópia de um site, e a ficha do app, onde só há o nome dele.
 _FORA = re.compile(r"(?:^|/)(?:\.[^/]+|__MACOSX|saves?|logs?|cache|_copia)/|(?:^|/)AndroidManifest\.xml$", re.I)
 # O programa acha estes arquivos pelo nome: a versão traduzida sai com o mesmo.
-_PELO_NOME = re.compile(r"\.(?:win|droid|unx|ios|locres|arsc|strings|pak|rpy|properties|lang)$", re.I)
-
-
-_FONTE = re.compile(r"\.(?:ttf|otf|woff2?)$", re.I)
+_PELO_NOME = re.compile(r"\.(?:win|droid|unx|ios|locres|arsc|strings|pak|asar|nw|obb|rpy|properties|lang)$", re.I)
 
 
 def milhar(n):
@@ -45,6 +43,7 @@ def milhar(n):
 
 class Solto:
     """Um arquivo só."""
+    soltar = None  # quem dá as pastas de trabalho
 
     def __init__(self, caminho):
         self.caminho, self.nomes = caminho, [os.path.basename(caminho)]
@@ -69,29 +68,6 @@ class Pasta(Solto):
         return os.path.join(self.raiz, n)
 
 
-class Pacote(Solto):
-    """Um zip, lido sem descompactar."""
-
-    def __init__(self, caminho, soltar):
-        self.caminho, self.z, self.soltar = caminho, zipfile.ZipFile(caminho), soltar
-        self.nomes = [i.filename for i in self.z.infolist() if not i.is_dir()]
-        if any(i.flag_bits & 1 for i in self.z.infolist()):
-            raise Falha("o pacote tem senha")
-
-    def arquivo(self, n):
-        """N fora do zip, para quem precisa de um arquivo de verdade."""
-        dest = os.path.join(self.soltar("do-zip"), os.path.basename(n))
-        with self.z.open(n) as de, open(dest, "wb") as para:
-            shutil.copyfileobj(de, para, 1 << 20)
-        return dest
-
-    def tamanho(self, n):
-        return self.z.getinfo(n).file_size
-
-    def ler(self, n):
-        return self.z.read(n)
-
-
 class Colheita:
     """Os textos de um lugar: o leitor de cada arquivo e o que o próprio programa já traz na língua pedida."""
 
@@ -100,7 +76,7 @@ class Colheita:
         self.leitores, self.copias, self.ja, self.ruins = {}, {}, [], []
         self.escolher = {}  # os arquivos que fazem o jogo abrir na língua pedida, quando ele já a traz
         self.servem = idioma.servem(para)
-        jogos = [] if sozinho else textos_jogos.achar(lugar, para)
+        jogos = [] if sozinho and not textos_pacotes.PACOTE.search(lugar.nomes[0]) else [*textos_jogos.achar(lugar, para), *textos_pacotes.achar_pacotes(lugar, para, Colheita)]
         self.meus = {n for x in jogos for n in x.meus}
         bons = [n for n in lugar.nomes if n not in self.meus and (sozinho or textos.pelo_nome(n) and not _FORA.search(n))]
         juntos, de_outras = textos.conjuntos(bons, para)
@@ -165,6 +141,7 @@ class Colheita:
                 continue
             if isinstance(x, textos_jogos.Jogo):
                 r |= x.gravar(trocas)
+                self.ruins += x.ruins
                 continue
             b = x.gravar(trocas, self.para) if isinstance(x, textos.Recursos) else x.gravar(trocas)
             if not self.confere(x, n, b, trocas):
@@ -215,6 +192,7 @@ class Traducao:
         lingua, r = idioma.nome(self.lingua), {}
 
         def colher():
+            lugar.soltar = self.soltar
             c = r["c"] = Colheita(lugar, self.lingua, sozinho)
             if pular:
                 pular(c)
@@ -249,7 +227,7 @@ class Traducao:
         def gravar():
             r["mudou"] = c.gravar({k: t for k, (t, _) in novos.items()})
             if r["mudou"]:
-                r["mudou"] |= letras
+                r["mudou"] |= {n: b for n, b in letras.items() if "|" not in n}  # as de dentro de um pacote já foram com ele
             self.linhas = (*self.linhas, *((n, k, t, *novos[n, k]) for n, x in c.leitores.items() for k, t in x.itens.items()))
             self.escrever_tabela()
             if c.ruins and not r["mudou"]:
@@ -268,11 +246,11 @@ class Traducao:
         def letras(ts):
             return "".join(sorted({x for t in ts for x in idioma.sem_codigos(t) if x > " "}))
         usa, antes = letras(t for t, _ in novos.values()), letras(t for x in c.leitores.values() for t in x.itens.values())
-        fontes = {n: functools.partial(lugar.ler, n) for n in lugar.nomes if _FONTE.search(n) and n not in c.meus and not _FORA.search(n) and lugar.tamanho(n) < textos.GRANDE}
+        fontes = {n: functools.partial(lugar.ler, n) for n in lugar.nomes if textos.FONTE.search(n) and n not in c.meus and not _FORA.search(n) and lugar.tamanho(n) < textos.GRANDE}
         jogos = [x for x in c.leitores.values() if isinstance(x, textos_jogos.Jogo)]
         for x in jogos:
-            fontes |= x.letras()
-        if c.sozinho or not fontes or set(usa) <= set(antes) or not achar("letras"):
+            fontes |= x.letras(usa)
+        if not fontes or set(usa) <= set(antes) or not achar("letras"):
             return {}
         pasta, feitas = self.soltar("letras"), {}
         pares = {n: [os.path.join(pasta, f"{i}{d}", os.path.basename(n)) for d in ("", "-nova")] for i, n in enumerate(fontes)}
@@ -288,7 +266,7 @@ class Traducao:
         def prontas():
             return [n for n, (_, para) in pares.items() if os.path.isfile(para)]
         if self.externa("letras", "Completar a letra do jogo", ["letras", pedido], precisa=["letras"], principal=False,
-                        resumo_ok=lambda: f"{len(prontas())} fontes ganharam as letras que faltavam" if prontas() else "não faltava nenhuma"):
+                        resumo_ok=lambda: ("1 fonte ganhou" if len(prontas()) == 1 else f"{len(prontas())} fontes ganharam") + " as letras que faltavam" if prontas() else "não deu para completar" if self.disse("aviso") else "não faltava nenhuma"):
             for n in prontas():
                 with open(pares[n][1], "rb") as f:
                     feitas[n] = f.read()
@@ -411,7 +389,7 @@ class Traducao:
                     rotulo = nomes.get((a.dado >> 24, a.dado >> 16 & 255, a.dado & 65535), f"0x{a.dado:08x}")
                     for k in [k for k in x.itens if re.split("[#@]", k)[0] == rotulo]:
                         del x.itens[k]
-        r["lugar"] = Pacote(base, self.soltar)
+        r["lugar"] = textos_pacotes.DentroDoZip(base, self.soltar)
         mudou = self.passar_textos(r["lugar"], pular=sem_o_nome)
         if not mudou:
             return base
@@ -466,8 +444,11 @@ class Traducao:
         elif os.path.lexists(c):
             os.remove(c)
         os.makedirs(os.path.dirname(c), exist_ok=True)
-        with open(c, "wb") as f:
-            f.write(b)
+        if isinstance(b, str):
+            shutil.copyfile(b, c)
+        else:
+            with open(c, "wb") as f:
+                f.write(b)
 
     def voltar_ao_original(self):
         """Desfaz o que `trocar` guardou, para traduzir de novo a partir dali."""
@@ -485,7 +466,10 @@ class Traducao:
         dest = os.path.join(self.dir("pronto"), self.nome_base() + ".zip")
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
             for n, b in mudou.items():
-                z.writestr(n, b)
+                if isinstance(b, str):
+                    z.write(b, n)
+                else:
+                    z.writestr(n, b)
         self.saiu("traduz", dest, nome=f"Os {len(mudou)} arquivos traduzidos" if len(mudou) > 1 else "O arquivo traduzido")
         self.proximo("O .zip traz só o que mudou, nas mesmas pastas: descompacte por cima da pasta original, depois de guardar uma cópia dela.")
 
@@ -494,7 +478,7 @@ class Traducao:
         r = {}
 
         def abrir():
-            r["lugar"] = Pacote(alvo, self.soltar)
+            r["lugar"] = textos_pacotes.DentroDoZip(alvo, self.soltar)
             return f"{milhar(len(r['lugar'].nomes))} arquivos"
         if not self.interna("abrir", "Abrir o pacote", abrir):
             return self.trancado("O pacote não abriu. Se tiver senha, extraia com ela no terminal da Mesa e rode o motor na pasta.")
@@ -504,28 +488,10 @@ class Traducao:
         ext, tam = os.path.splitext(alvo)[1] or ".zip", os.path.getsize(alvo)
         if tam > apk.LIMITE - (64 << 20) or shutil.disk_usage(self.saida).free < tam * 1.1:
             return self.so_o_que_mudou(mudou)
-        dest = os.path.join(self.dir("pronto"), self.nome_base() + ext)
+        dest = os.path.join(self.dir("pronto"), os.path.basename(alvo) if _PELO_NOME.search(alvo) else self.nome_base() + ext)
 
         def montar():
-            w = apk.EscritorApk(dest + ".parcial")
-            try:
-                resta = dict(mudou)
-                for i in r["lugar"].z.infolist():
-                    # Um .jar assinado com um arquivo trocado não abre: sem a assinatura, abre.
-                    if i.is_dir() or i.filename in w.nomes or ext.lower() == ".jar" and apk.ASSINATURA_V1.match(i.filename) and not i.filename.endswith(".MF"):
-                        continue
-                    if i.filename in resta:
-                        w.por(i.filename, resta.pop(i.filename), i.compress_type != 0)
-                    else:
-                        w.copiar(r["lugar"].z, i)
-                for n, b in resta.items():
-                    w.por(n, b)
-                w.fechar()
-            except BaseException:
-                w.abortar()
-                os.remove(dest + ".parcial")
-                raise
-            os.replace(dest + ".parcial", dest)
+            r["lugar"].refazer(mudou, dest)
             return f"{len(mudou)} arquivos trocados, e os outros copiados como estavam ({tamanho_legivel(os.path.getsize(dest))})"
         if self.interna("pacote-traduzido", "Montar o pacote com os textos novos", montar, saida=dest):
             self.saiu("traduz", dest)
@@ -563,7 +529,13 @@ class Traducao:
         if not mudou:
             return
         nome, ext = os.path.splitext(os.path.basename(alvo))
-        dest = os.path.join(self.dir("pronto"), nome + ext if _PELO_NOME.search(alvo) else self.nome_base() + ext)
-        with open(dest, "wb") as f:
-            f.write(next(iter(mudou.values())))
+        (n, b), dest = next(iter(mudou.items())), os.path.join(self.dir("pronto"), nome + ext if _PELO_NOME.search(alvo) else self.nome_base() + ext)
+        if isinstance(b, str):
+            if os.path.basename(n) != nome + ext:  # um pacote a mais, que vai ao lado do original
+                dest = os.path.join(self.dir("pronto"), os.path.basename(n))
+                self.proximo(f"Ponha o {os.path.basename(n)} na mesma pasta do {nome + ext}: o jogo carrega os dois, e o novo vale por cima.")
+            shutil.copyfile(b, dest)
+        else:
+            with open(dest, "wb") as f:
+                f.write(b)
         self.saiu("traduz", dest)
