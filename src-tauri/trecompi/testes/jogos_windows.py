@@ -90,10 +90,8 @@ def testar(filtros):
     ap = Aparelho(android, p["pacote"], p["visual"])
     shell("settings put secure immersive_mode_confirmations confirmed")  # o balão "tela cheia" do Android, que cobre o jogo
     certos, errados = 0, 0
-    for nome, caso in CASOS.items():
-        if filtros and not any(x in nome for x in filtros):
-            continue
-        t0 = time.time()
+    for nome in [n for x in filtros for n in CASOS if x in n] or CASOS:  # um filtro repetido repete o caso
+        caso, t0 = CASOS[nome], time.time()
         print(f"::group::{nome}", flush=True)
         try:
             visto, ok = caso(ap), True
@@ -114,6 +112,7 @@ def testar(filtros):
 class Aparelho:
     def __init__(self, android, pacote, visual):
         self.a, self.pacote, self.visual, self.do_app = android, pacote, visual, f"/data/data/{pacote}/files/registro.txt"
+        self.barra = ""  # onde o caso "toque" a deixou
         self.como_raiz = shlex.split(os.environ.get("RAIZ", "docker exec redroid /system/bin/sh -c"))
 
     def raiz(self, cmd):
@@ -226,8 +225,9 @@ class Aparelho:
         print("--- registro do app ---\n" + self.raiz("tail -c 6000 " + self.do_app))
         print("--- registro do jogo ---\n" + self.registro()[-1500:])
         print("--- na tela ---\n" + self.a.texto_da_tela()[:600])
-        print("--- logcat ---\n" + "\n".join(x for x in adb("logcat", "-d", "-v", "brief").decode(errors="replace").splitlines()
-                                              if re.search(r"AndroidRuntime|FATAL|DEBUG|winlator|vortek|vulkan|" + re.escape(self.pacote), x, re.I))[-7000:])
+        t = "\n".join(x[:240] for x in adb("logcat", "-b", "main,system,crash,events", "-d", "-v", "time").decode(errors="replace").splitlines()
+                      if re.search(r"FATAL|DEBUG|winlator|vortek|" + re.escape(self.pacote), x, re.I) and "SwiftShader" not in x)
+        print("--- logcat ---\n" + (t if len(t) < 9000 else t[:5000] + "\n[...]\n" + t[-4000:]))
         print("--- programas ---\n" + self.raiz("ps -A -o PID,RSS,PCPU,ARGS | grep -v '\\[' | sort -k3 -nr | head -14"))
         for p in subprocess.run(["pgrep", "-f", "^Joguinho-Win64-Shipping"], capture_output=True, text=True).stdout.split() if shutil.which("gdb") else ():
             r = subprocess.run(["sudo", "gdb", "-batch", "-p", p, "-ex", f"set sysroot /proc/{p}/root", "-ex", "thread apply all bt 14"],
@@ -261,7 +261,8 @@ def toque(ap):
     exigir(all(abs(int(x) - 640) < 6 and abs(int(y) - 360) < 6 for x, y in c), f"o toque caiu fora do lugar: {c}")
     shell("input swipe 640 660 860 660 900")
     b = ap.esperar_jogo(r"barra (\d+)", 20)
-    exigir(72 <= int(b[1]) <= 78, f"arrastei a barra até 75 e ela parou em {b[1]}")
+    exigir(74 <= int(b[1]) <= 76, f"arrastei a barra até 75 e ela parou em {b[1]}")
+    ap.barra = f"barra={b[1]}"
     return f"dois toques na moeda contaram 2, e a barra arrastada parou em {b[1]}"
 
 
@@ -289,7 +290,7 @@ def sair_e_guardar(ap):
 def segunda_vez(ap):
     ap.abrir()
     levou, linha, q = ap.jogando(200)
-    exigir("moedas=3" in linha and "barra=75" in linha.replace("74", "75").replace("76", "75"), f"o jogo salvo não voltou: {linha}")
+    exigir("moedas=3" in linha and ap.barra in linha, f"o jogo salvo não voltou: {linha}")
     ap.sair()
     return f"direto no jogo em {levou:.0f} s, sem tela nenhuma antes, com o jogo salvo ({linha.split(' linha')[0]})"
 
@@ -335,7 +336,7 @@ def jogo_fora_do_apk(ap):
     adb("push", os.path.join(APKS, "Joguinho.zip"), "/sdcard/Download/Joguinho.zip", tempo=120)
     ap.a.toca("Procurar em Download")
     ap.texto("O jogo já está no app", 120)
-    ap.a.toca("Apagar") if "Apagar" in ap.a.texto_da_tela() else ap.a.toca("APAGAR")
+    ap.a.toca("APAGAR")
     _, linha, _ = ap.jogando(200)
     exigir("Joguinho.zip" not in shell("ls /sdcard/Download"), "o .zip continuou em Download")
     ap.sair()

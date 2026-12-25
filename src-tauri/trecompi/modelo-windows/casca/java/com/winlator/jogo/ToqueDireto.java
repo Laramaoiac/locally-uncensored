@@ -90,6 +90,7 @@ public final class ToqueDireto {
             case MotionEvent.ACTION_UP:
                 boolean rapido = SystemClock.uptimeMillis() - comeco < TOQUE;
                 if (maisDedos == 1) {
+                    mover(p);  // o arrasto acaba onde o dedo saiu, não na última amostra
                     if (!embaixo) apertar();
                     relogio.postDelayed(subir, Math.max(0, desde + MINIMO - SystemClock.uptimeMillis()));
                 }

@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.text.format.Formatter;
 import android.view.WindowManager;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -20,7 +21,6 @@ import com.winlator.MainActivity;
 
 import java.io.File;
 import java.util.Collections;
-import java.util.Locale;
 
 /** O ícone do jogo abre aqui. Se está tudo pronto, vai direto para o jogo, sem mostrar nada. */
 public final class JogoActivity extends Activity {
@@ -186,7 +186,7 @@ public final class JogoActivity extends Activity {
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("O jogo já está no app")
-                .setMessage(String.format(new Locale("pt", "BR"), "Apagar %s, que não faz mais falta, e liberar %.1f GB?", zip.getName(), zip.length() / 1e9))
+                .setMessage("Apagar " + zip.getName() + ", que não faz mais falta, e liberar " + Formatter.formatShortFileSize(this, zip.length()) + "?")
                 .setPositiveButton("Apagar", (d, b) -> zip.delete())
                 .setNegativeButton("Deixar lá", null)
                 .setOnDismissListener(d -> abrir())
