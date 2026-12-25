@@ -697,4 +697,123 @@ def godot_vivo(t):
     assert [x[5:] for x in s.splitlines() if x.startswith("TELA ")] == ["pt_BR", 'Já The road to the "village" is closed.', "Já Play", "Já Quit the game", "Já Magic lamp", "Já You found a rusty key!"], s[-3000:]
 
 
-CASOS = (renpy, renpy_no_apk, renpy_trancado, renpy_vivo, unreal, unreal_no_apk, programa_electron, jogo_nw, love, love_outro_alfabeto, love_vivo, godot, godot_vivo)
+def _u(t):
+    """Um texto do jeito que a Unity o guarda."""
+    t = t if isinstance(t, bytes) else t.encode()
+    return struct.pack("<I", len(t)) + t + bytes(-len(t) % 4)
+
+
+def unity_arquivo(objetos, externos=()):
+    """Um arquivo de cenas da Unity 2021, sem a descrição dos campos, como nos jogos prontos. OBJETOS: {número: (classe, conteúdo)}."""
+    classes = sorted({c for c, _ in objetos.values()})
+    m = b"2021.3.16f1\0" + struct.pack("<i?i", 19, False, len(classes))
+    for c in classes:
+        m += struct.pack("<i?h", c, False, -1) + (bytes(16) if c == 114 else b"") + bytes(16)
+    m += struct.pack("<i", len(objetos))
+    dados = b""
+    for i, (c, b) in objetos.items():
+        m += bytes(-(len(m) + 48) % 4)
+        dados += bytes(-len(dados) % 8)
+        m += struct.pack("<qqIi", i, len(dados), len(b), classes.index(c))
+        dados += b
+    m += struct.pack("<ii", 0, len(externos)) + b"".join(b"\0" + bytes(16) + struct.pack("<i", 0) + e.encode() + b"\0" for e in externos) + struct.pack("<i", 0) + b"\0"
+    ini = -(-(48 + len(m)) // 16) * 16
+    return struct.pack(">4IB3x", 0, 0, 22, 0, 0) + struct.pack(">Iqqq", len(m), ini + len(dados), ini, 0) + m + bytes(ini - 48 - len(m)) + dados
+
+
+def unity_jogo():
+    """{nome: conteúdo} de um jogo com um texto de cada tipo."""
+    classes = [("UnityEngine.UI", "Text"), ("TMPro", "TextMeshProUGUI"), ("UnityEngine.UI", "Dropdown"), ("TMPro", "TMP_FontAsset"), ("Vila", "Falas"), ("UnityEngine.UI", "Button")]
+    scripts = {i: (115, _u(c) + bytes(20) + _u(c) + _u(e) + _u("Assembly-CSharp.dll")) for i, (e, c) in enumerate(classes, 1)}
+
+    def aponta(arquivo, i):
+        return struct.pack("<iq", arquivo, i)
+
+    def mono(classe, resto):
+        return 114, aponta(0, 1) + struct.pack("<I", 1) + aponta(1, [c for _, c in classes].index(classe) + 1) + struct.pack("<I", 0) + resto
+    grafico = aponta(0, 0) + struct.pack("<4fI4f2I", 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0)
+    letra = aponta(0, 0) + struct.pack("<10If", 30, 0, 0, 10, 40, 4, 0, 1, 0, 0, 1.0)
+    ascii_so = b"".join(struct.pack("<3If", 1, c, c, 1.0) for c in range(32, 127))
+    cena = {
+        1: (1, struct.pack("<I", 0) + struct.pack("<I", 5) + _u("Main Door") + struct.pack("<H?x", 0, True)),
+        2: mono("Text", grafico + letra + _u("Press any key")),
+        3: mono("TextMeshProUGUI", grafico + _u("The door is not open") + struct.pack("<I", 0) + aponta(0, 5) + bytes(80)),
+        4: mono("Dropdown", bytes(40) + _u("Normal") + _u("Highlighted") + bytes(24) + struct.pack("<I", 2) + _u("Very easy") + aponta(0, 0) + _u("Very hard") + aponta(0, 0) + bytes(16)),
+        5: mono("TMP_FontAsset", bytes(60) + struct.pack("<I", 95) + ascii_so + bytes(40)),
+        6: mono("Falas", _u("Main Door") + _u("An old friend waits") + struct.pack("<I", 7) + _u("vila/fundo.png") + _u("Fire Bomb Button")),
+        7: (49, _u("dialogue") + _u(json.dumps({"id": "a1", "text": "Who goes there?"}))),
+        8: (102, aponta(0, 1) + _u("Way out") + bytes(48)),
+        9: mono("Button", _u("Some inner thing")),
+    }
+    s = [t.encode() for t in ("You found a rusty key!", "Collection was modified; enumeration operation may not execute.", "Mouse X", "Main Door", "Horizontal", "Fire Bomb Button")]
+    lista, dados = b"", b"".join(s)
+    for i, t in enumerate(s):
+        lista += struct.pack("<2I", len(t), sum(map(len, s[:i])))
+    meta = struct.pack("<6I", 0xFAB11BAF, 29, 64, len(lista), 64 + len(lista), len(dados)) + bytes(40) + lista + dados + b"o resto, que nao muda"
+    return {"globalgamemanagers": unity_arquivo({1: (13, struct.pack("<I", 1) + _u("Fire Bomb Button") + bytes(40))}), "globalgamemanagers.assets": unity_arquivo(scripts),
+            "level0": unity_arquivo(cena, ["globalgamemanagers.assets"]), "il2cpp_data/Metadata/global-metadata.dat": meta}
+
+
+def unity(t):
+    """Cada texto da tela muda no lugar dele, e os nomes que o jogo usa por dentro ficam."""
+    if not shutil.which("unity-textos"):
+        raise Falta("sem o unity-textos")
+    import textos_unity
+    from portes.unity import codigo
+    jogo = unity_jogo()
+    sabe = {"Press any key", "The door is not open", "Very easy", "Very hard", "An old friend waits", "Who goes there?", "Way out", "You found a rusty key!"}
+    sem_mudar = {"Main Door", "vila/fundo.png", "Fire Bomb Button", "Some inner thing", "Highlighted"}
+
+    def conferir(x):
+        cena, meta = x["level0"], codigo.Metadados(x["il2cpp_data/Metadata/global-metadata.dat"])
+        for a in sabe - {"You found a rusty key!", "Who goes there?", "The door is not open"}:
+            assert _u("Já " + a) in cena and _u(a) not in cena, a
+        # A fonte desse texto não tem o acento, e não sabe desenhar o que falta.
+        assert _u("Ja The door is not open") in cena and '"text": "Já Who goes there?"'.encode() in cena, cena
+        assert all(_u(a) in cena for a in sem_mudar)
+        # O que não coube na caixa encolhe: o Text passa a ajustar o tamanho, de 10 até o de antes.
+        p = cena.index(_u("Já Press any key"))
+        assert struct.unpack("<5I", cena[p - 44:p - 24]) == (30, 0, 1, 10, 30)
+        assert list(meta.textos.values()) == ["Já You found a rusty key!", "Collection was modified; enumeration operation may not execute.", "Mouse X", "Main Door", "Horizontal", "Fire Bomb Button"], meta.textos
+        assert b"o resto, que nao muda" in meta.b
+    for n, b in jogo.items():
+        t.por("solto/Vila_Data/" + n, b)
+    t.motor("traduzir", os.path.join(t.pasta, "solto"))
+    with zipfile.ZipFile(t.pronto["traduz"]) as z:
+        x = {n.split("Vila_Data/")[-1]: z.read(n) for n in z.namelist()}
+    assert set(x) == {"level0", "il2cpp_data/Metadata/global-metadata.dat"}, set(x)
+    conferir(x)
+    # Num APK, com o mesmo jogo.
+    with zipfile.ZipFile(amostras.MODELO) as z:
+        base = {n: z.read(n) for n in ("AndroidManifest.xml", "classes.dex", "resources.arsc")}
+    t.motor("traduzir", t.zipar("Vila.apk", {**base, "lib/arm64-v8a/libunity.so": amostras.elf(), **{"assets/bin/Data/" + n.replace("il2cpp_data", "Managed"): b for n, b in jogo.items()}}), saida="unity-apk")
+    with zipfile.ZipFile(t.pronto["traduz"]) as z:
+        conferir({n[len("assets/bin/Data/"):].replace("Managed", "il2cpp_data"): z.read(n) for n in z.namelist() if n.startswith("assets/bin/Data/")})
+    # No .data de um jogo de navegador.
+    cab, p = b"", 20 + sum(12 + len(n) for n in jogo)
+    for n, b in jogo.items():
+        cab += struct.pack("<3I", p, len(b), len(n)) + n.encode()
+        p += len(b)
+    t.motor("traduzir", t.por("Vila.data", textos_unity.DadosDaWeb.MARCA + struct.pack("<I", 20 + len(cab)) + cab + b"".join(jogo.values())), saida="unity-web")
+    d = textos_unity.DadosDaWeb(t.pronto["traduz"], None)
+    conferir({n: d.ler(n) for n in d.nomes})
+
+
+def unity_mono_vivo(t):
+    """As frases de uma DLL do Mono: a DLL trocada roda no Mono de verdade e diz as novas."""
+    if not all(map(shutil.which, ("unity-textos", "mcs", "mono"))):
+        raise Falta("sem o unity-textos e o Mono")
+    fonte = t.por("a.cs", """using System; class A { static string Um(int n) { return "You have " + n + " coins"; }
+static void Main() { Console.OutputEncoding = new System.Text.UTF8Encoding(false); string s = "It is time to go"; Console.WriteLine(s + s.Length); Console.WriteLine("Horizontal"); Console.WriteLine("The end is near"); } }""")
+    t.por("solto/Vila_Data/globalgamemanagers", unity_arquivo({1: (1, bytes(8) + _u("Nada") + bytes(4))}))
+    os.makedirs(d := os.path.join(t.pasta, "solto", "Vila_Data", "Managed"))
+    subprocess.run(["mcs", f"-out:{d}/Assembly-CSharp.dll", fonte], check=True, timeout=120)
+    t.motor("traduzir", os.path.join(t.pasta, "solto"))
+    with zipfile.ZipFile(t.pronto["traduz"]) as z:
+        n, = z.namelist()
+        novo = t.por("b.exe", z.read(n))
+    r = subprocess.run(["mono", novo], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode("utf-8", "replace")
+    assert r.split("\n")[:3] == ["Já It is time to go19", "Horizontal", "Já The end is near"], r
+
+
+CASOS = (renpy, renpy_no_apk, renpy_trancado, renpy_vivo, unreal, unreal_no_apk, programa_electron, jogo_nw, love, love_outro_alfabeto, love_vivo, godot, godot_vivo, unity, unity_mono_vivo)

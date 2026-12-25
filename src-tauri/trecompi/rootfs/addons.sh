@@ -60,7 +60,7 @@ DUMPER7_NDK_SHA256=dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa5
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
   dumper7
-  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas clonar documentos letras mpv
+  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas clonar documentos letras unity mpv
   gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
   zig decompilar apks ffdec modelos windows
   motor"
@@ -129,7 +129,7 @@ declare -A ADDON_DEPS=(
   [pince]="apt apt2" [graficos]="apt apt2" [rr]="apt apt2" [bpf]="apt apt2" [imhex]="apt apt2" [love]="apt apt2"
   [easyrpg]="apt apt2" [scummvm]="apt apt2" [retroarch]="apt apt2"
   [midia]="apt apt2 ffmpeg" [legendas]="apt apt2 ffmpeg" [mpv]="apt apt2 ffmpeg" [clonar]="apt apt2"
-  [documentos]="apt apt2" [letras]="apt apt2"
+  [documentos]="apt apt2" [letras]="apt apt2" [unity]="apt apt2"
   [depurar]="apt gdb rastreio"
   [tela]=apt2
   [motor]="apt zig"
@@ -1052,7 +1052,7 @@ addon_motor() {
   # Um por um: a chave da peça só vê os arquivos escritos por extenso.
   install -m 755 "$HERE/motor.py" "$dest/"
   install -m 644 "$HERE/nucleo.py" "$HERE/esforco.py" "$HERE/diario.py" "$HERE/identidade.py" "$HERE/receitas.py" "$HERE/fontes.py" "$HERE/documentos.py" "$HERE/destinos.py" "$HERE/modulos.py" \
-    "$HERE/provas.py" "$HERE/plano.py" "$HERE/formatos.py" "$HERE/apk.py" "$HERE/jogos.py" "$HERE/windows.py" "$HERE/pacotes.py" "$HERE/limpa.py" "$HERE/clone.py" "$HERE/porte.py" "$HERE/idioma.py" "$HERE/textos.py" "$HERE/textos_jogos.py" "$HERE/textos_pacotes.py" "$HERE/textos_godot.py" "$HERE/traducao.py" "$HERE/traducao.lua" "$HERE/cerebro.py" "$HERE/cerebro.pesos" \
+    "$HERE/provas.py" "$HERE/plano.py" "$HERE/formatos.py" "$HERE/apk.py" "$HERE/jogos.py" "$HERE/windows.py" "$HERE/pacotes.py" "$HERE/limpa.py" "$HERE/clone.py" "$HERE/porte.py" "$HERE/idioma.py" "$HERE/textos.py" "$HERE/textos_jogos.py" "$HERE/textos_pacotes.py" "$HERE/textos_godot.py" "$HERE/textos_unity.py" "$HERE/traducao.py" "$HERE/traducao.lua" "$HERE/cerebro.py" "$HERE/cerebro.pesos" \
     "$HERE/compat.h" "$HERE/console.html" "$HERE/modelo-web.apk" "$HERE/injetor.dex" "$dest/"
   wrapper motor "exec /opt/venv/bin/python3 -I $dest/motor.py \"\$@\""
   # A memória e a chave de assinatura desta prova não podem ir para o celular.

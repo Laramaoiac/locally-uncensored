@@ -496,5 +496,6 @@ MOTORES = (Renpy, Love)
 
 def achar(lugar, para):
     """Os leitores dos jogos que há em LUGAR."""
-    from textos_godot import Godot  # ele parte da classe Jogo
-    return [x for m in (*MOTORES, Godot) for x in m.achar(lugar, para)]
+    from textos_godot import Godot  # estes partem da classe Jogo
+    from textos_unity import Unity
+    return [x for m in (*MOTORES, Godot, Unity) for x in m.achar(lugar, para)]

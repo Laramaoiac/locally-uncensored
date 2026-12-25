@@ -20,6 +20,7 @@ CTRANSLATE2_VERSION=4.9.4
 SENTENCEPIECE_VERSION=0.2.3
 NUMPY_VERSION=2.5.5
 FONTTOOLS_VERSION=4.69.1
+UNITYPY_VERSION=1.10.18
 BROTLI_VERSION=1.2.1
 PILLOW_VERSION=13.0.0
 # O detector de voz Silero, tirado do pacote oficial do PyPI.
@@ -1328,6 +1329,19 @@ addon_documentos() {
   command -v rsvg-convert ddjvu gs fluidsynth openmpt123 mdb-export assimp
   rm -rf "$t"
   du -sh "$dest" /usr/lib/libreoffice /usr/bin/pandoc /usr/share/tesseract-ocr
+}
+
+# O unity-textos abre os arquivos de um jogo Unity e troca os textos deles.
+addon_unity() {
+  local dest=$BENCH/unity
+  rm -rf "$dest"
+  mkdir -p "$dest/py"
+  /opt/venv/bin/python3 -m pip install -q --no-cache-dir --only-binary :all: --target "$dest/py" "UnityPy==$UNITYPY_VERSION"
+  rm -rf "$dest/py/bin" "$dest/py/share"
+  install -m 644 "$HERE/portes/unity/unity.py" "$HERE/portes/unity/codigo.py" "$HERE/portes/unity/frases-do-motor.bin" "$dest/"
+  wrapper unity-textos "exec /opt/venv/bin/python3 -I $dest/unity.py \"\$@\""
+  (cd "$dest" && /opt/venv/bin/python3 -I -c 'import sys; sys.path.insert(0, "'"$dest"'"); import unity, codigo; assert len(codigo.do_motor()) > 20000')
+  du -sh "$dest"
 }
 
 # O letras completa a fonte de um jogo com as letras de outra língua. As Noto e

@@ -343,6 +343,7 @@ class Unreal(Aninhado):
 
 PACOTE = re.compile(r"\.(?:asar|pak|pck)$", re.I)  # os que uma pessoa pode dar sozinhos, e que não são um zip
 _PROGRAMA = re.compile(r"\.(?:exe|x86_64|x86_32|arm64)$", re.I)
+_DA_WEB = re.compile(r"\.data(?:\.gz|\.unityweb)?$", re.I)
 _ZIPS = re.compile(r"\.(?:nw|love|obb|obb\.png)$", re.I)
 _DO_ELECTRON = re.compile(r"(?:^|/)(?:default_app|electron)\.asar$", re.I)
 # O Electron traz no programa a lista do que ele confere: esta marca, a versão da lista, o tamanho dela e um caractere por item.
@@ -354,6 +355,10 @@ def abrir(lugar, n, irmaos):
     baixo = n.lower()
     if baixo.endswith(".asar"):
         return None if _DO_ELECTRON.search(n) else DentroDoAsar(lugar.arquivo(n), lugar.soltar)
+    if _DA_WEB.search(n):
+        import textos_unity
+        c = lugar.arquivo(n)
+        return textos_unity.DadosDaWeb(c, lugar.soltar) if textos_unity.e_da_web(c) else None
     pasta = baixo.rpartition("/")[0] + "/" if "/" in baixo else ""
     if _ZIPS.search(n) or baixo.endswith(".exe") and (pasta + "love.dll" in irmaos or pasta + "nw.dll" in irmaos):
         c = lugar.arquivo(n)
@@ -382,7 +387,7 @@ def termina_em_pck(c):
 
 def e_pacote(lugar, n):
     """O arquivo N, dado sozinho, é um pacote de jogo?"""
-    return bool(PACOTE.search(n)) or bool(_PROGRAMA.search(n)) and termina_em_pck(lugar.arquivo(n))
+    return bool(PACOTE.search(n) or _DA_WEB.search(n)) or n.lower().endswith(".unity3d") or bool(_PROGRAMA.search(n)) and termina_em_pck(lugar.arquivo(n))
 
 
 def _godot(lugar, para, colher):
