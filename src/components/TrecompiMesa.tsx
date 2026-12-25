@@ -23,6 +23,7 @@ import {
   applyMotorEvent,
   duration,
   EFFORTS,
+  jobName,
   jobText,
   logLine,
   MESA_EVENT,
@@ -106,6 +107,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
   const [terminal, setTerminal] = useState<string | null>(null)
   const [showText, setShowText] = useState(false)
   const [failure, setFailure] = useState('')
+  const [address, setAddress] = useState('')
   const noticeRef = useRef(onNotice)
   noticeRef.current = onNotice
   const busyRef = useRef(false)
@@ -251,6 +253,23 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
     }
   }
 
+  const openAddress = async () => {
+    setFailure('')
+    try {
+      const job = await call<MesaJob>('mesa_address', { address })
+      setAddress('')
+      setSelected(job.id)
+      setRun(null)
+      onNotice(`${jobName(job)} está na Mesa. Toque em Rodar o motor para clonar.`)
+    } catch (e) {
+      const text = `Mesa: ${String(e)}`
+      setFailure(text)
+      onNotice(text, 'error')
+    } finally {
+      void refresh()
+    }
+  }
+
   const start = async (job: MesaJob, work: 'run' | 'continue' | 'rebuild' = 'run') => {
     setBusy(true)
     setFailure('')
@@ -264,7 +283,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
           : work === 'continue'
             ? await call<string>('mesa_continue', { job: job.id, esforco: esforco || null })
             : await call<string>('mesa_run', { job: job.id, completo, reempacotar, para: option?.id ?? null, esforco: esforco || null })
-      onNotice(`${job.name ?? 'Mesa'}: ${resultText(result)}`)
+      onNotice(`${jobName(job) ?? 'Mesa'}: ${resultText(result)}`)
     } catch (e) {
       const text = `Mesa: ${String(e)}`
       setFailure(text)
@@ -341,6 +360,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
   const choices = typeof known === 'object' ? known : null
   const option = choices?.destinos.find((d) => d.id === para) ?? null
   const isApk = !choices || ['apk', 'xapk', 'apks'].includes(choices.tipo)
+  const isAddress = choices?.tipo === 'endereco'
   const about = data?.nome ? data : choices
   const kind = shownRun?.kind ?? (about?.nome ? [about.nome, about.motor_nome].filter(Boolean).join(' · ') : null)
 
@@ -413,6 +433,35 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
           )}
           {status?.freeMib != null ? <span className="m-mesa-muted">{size(status.freeMib * 2 ** 20)} livres</span> : null}
         </div>
+        <form
+          className="m-mesa-address"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void openAddress()
+          }}
+        >
+          <input
+            type="text"
+            inputMode="url"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="Clonar um endereço: exemplo.com.br"
+            aria-label="Endereço de um site, repositório, biblioteca ou arquivo"
+            data-testid="m-mesa-address"
+          />
+          <button
+            type="submit"
+            className="m-tcb-bench"
+            disabled={!status?.ready || !address.trim()}
+            title="Copia o site, o repositório, a biblioteca (npm:nome) ou o arquivo que há no endereço"
+            data-testid="m-mesa-address-open"
+          >
+            Clonar
+          </button>
+        </form>
 
         {status && status.jobs.length > 0 ? (
           <ul className="m-mesa-jobs" data-testid="m-mesa-jobs">
@@ -425,7 +474,7 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                   onClick={() => setSelected(j.id)}
                   data-testid={`m-mesa-job-${j.id}`}
                 >
-                  <span className="m-mesa-job-name">{j.name ?? 'cópia incompleta'}</span>
+                  <span className="m-mesa-job-name">{jobName(j) ?? 'cópia incompleta'}</span>
                   <span className="m-mesa-muted">
                     {running === j.id ? 'rodando' : jobText(j)}
                     {j.engine ? ` · ${j.engine}` : j.kindName ? ` · ${j.kindName}` : ''}
@@ -444,8 +493,8 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
       </section>
 
       {job ? (
-        <section className="m-mesa-block" aria-label={job.name ?? 'Trabalho'} data-testid="m-mesa-job">
-          <div className="m-mesa-title">{job.name ?? 'Cópia incompleta'}</div>
+        <section className="m-mesa-block" aria-label={jobName(job) ?? 'Trabalho'} data-testid="m-mesa-job">
+          <div className="m-mesa-title">{jobName(job) ?? 'Cópia incompleta'}</div>
           {kind ? (
             <div className="m-mesa-muted" data-testid="m-mesa-kind">
               {kind}
@@ -487,7 +536,9 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
                     <input type="radio" name="m-mesa-para" checked={para === ''} onChange={() => setPara('')} data-testid="m-mesa-para-tudo" />
                     <span>
                       Tudo o que der
-                      <span className="m-mesa-muted m-mesa-option-text">abre, descompila e, se for APK, reempacota</span>
+                      <span className="m-mesa-muted m-mesa-option-text">
+                        {isAddress ? 'copia o que há no endereço e monta o que der com o que vier' : 'abre, descompila e, se for APK, reempacota'}
+                      </span>
                     </span>
                   </label>
                   {choices.destinos.map((d) => (
@@ -514,7 +565,11 @@ export function TrecompiMesa({ onNotice }: TrecompiMesaProps) {
               ) : null}
               <label className="m-mesa-check">
                 <input type="checkbox" checked={completo} onChange={(e) => setCompleto(e.target.checked)} data-testid="m-mesa-completo" />
-                <span>Completo: inclui Cpp2IL, AssetRipper, blutter e Anaconda (bem mais lento)</span>
+                <span>
+                  {isAddress
+                    ? 'Completo: até 1.500 páginas e 3 GB, em vez de 150 páginas e 400 MB (bem mais lento)'
+                    : 'Completo: inclui Cpp2IL, AssetRipper, blutter e Anaconda (bem mais lento)'}
+                </span>
               </label>
               {option || !isApk ? null : (
                 <label className="m-mesa-check">

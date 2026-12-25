@@ -147,6 +147,11 @@ function fakeInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknow
       return new Promise((resolve) => {
         finishImport = resolve as (j: MesaJob | null) => void
       })
+    case 'mesa_address': {
+      if (args?.address === 'nada') return Promise.reject('isso não parece um endereço')
+      status = { ...status, jobs: [{ ...JOB, id: '20261225-120000-aaaa-exemplo-com', name: 'exemplo.com.url', bytes: 44, engine: null, kindName: null }, ...status.jobs] }
+      return Promise.resolve(structuredClone(status.jobs[0]))
+    }
     case 'mesa_options':
       return optionsReply()
     case 'mesa_rebuild':
@@ -204,6 +209,34 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('a aba Mesa', () => {
+  it('põe um endereço na Mesa para clonar', async () => {
+    optionsReply = () =>
+      Promise.resolve({
+        tipo: 'endereco',
+        nome: 'Site',
+        motor_nome: null,
+        destinos: [{ id: 'aovivo', nome: 'APK do site ao vivo', descricao: 'abre o site de verdade', estado: 'baixa', motivo: 'precisa de internet' }],
+      })
+    const notices = await mount()
+    const campo = screen.getByTestId('m-mesa-address') as HTMLInputElement
+    const botao = screen.getByTestId('m-mesa-address-open') as HTMLButtonElement
+    expect(botao.disabled).toBe(true)
+
+    fireEvent.change(campo, { target: { value: 'nada' } })
+    await act(async () => fireEvent.click(botao))
+    expect(notices.at(-1)).toEqual(['Mesa: isso não parece um endereço', 'error'])
+    expect(campo.value).toBe('nada')
+
+    fireEvent.change(campo, { target: { value: 'exemplo.com' } })
+    await act(async () => fireEvent.submit(campo.form!))
+    await flush()
+    expect(calls.find(([c, a]) => c === 'mesa_address' && a?.address === 'exemplo.com')).toBeTruthy()
+    expect(campo.value).toBe('')
+    expect(screen.getByTestId('m-mesa-job').getAttribute('aria-label')).toBe('exemplo.com')
+    expect(screen.getByTestId('m-mesa-para-aovivo')).toBeTruthy()
+    expect(screen.queryByTestId('m-mesa-reempacotar')).toBeNull()
+  })
+
   it('abre um arquivo, roda o motor, acompanha as etapas e entrega o resultado', async () => {
     const notices = await mount()
     expect(screen.getByTestId('m-mesa-linux').textContent).toBe('Linux local pronto · motor revisão 2')

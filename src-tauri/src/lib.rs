@@ -1483,6 +1483,7 @@ pub fn run() {
             commands::trecompi::bench_local_cancel,
             commands::trecompi::mesa_status,
             commands::trecompi::mesa_import,
+            commands::trecompi::mesa_address,
             commands::trecompi::mesa_options,
             commands::trecompi::mesa_run,
             commands::trecompi::mesa_continue,

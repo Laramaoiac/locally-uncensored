@@ -703,6 +703,15 @@ pub async fn mesa_import(app: AppHandle, state: State<'_, Trecompi>, id: String,
     Ok(job.map(|j| serde_json::to_value(j).unwrap_or(Value::Null)))
 }
 
+/// Põe na Mesa um endereço da internet (site, repositório, biblioteca ou
+/// arquivo) para o motor clonar. Volta com o trabalho novo.
+#[tauri::command]
+pub async fn mesa_address(state: State<'_, Trecompi>, address: String) -> Result<Value, String> {
+    let mesa = state.mesa.clone();
+    let job = tauri::async_runtime::spawn_blocking(move || mesa.new_address_job(&address)).await.map_err(|e| e.to_string())??;
+    Ok(serde_json::to_value(job).unwrap_or(Value::Null))
+}
+
 #[cfg(mobile)]
 fn mesa_import_error(e: &str) -> String {
     if e.contains("being imported already") {

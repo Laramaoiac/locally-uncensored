@@ -19,6 +19,11 @@ export interface MesaJob {
   resumable: boolean
 }
 
+/** Um endereço da internet entra como atalho `.url`; na tela vai só o endereço. */
+export function jobName(job: Pick<MesaJob, 'name'>): string | null {
+  return job.name?.replace(/\.url$/, '') ?? null
+}
+
 export interface MesaStatus {
   ready: boolean
   blocked: string | null

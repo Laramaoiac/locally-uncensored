@@ -281,6 +281,17 @@ impl Mesa {
         Ok((id, entrada))
     }
 
+    /// Um trabalho cuja entrada é um endereço da internet, num atalho `.url`:
+    /// o motor copia o que há nele e segue com o que veio.
+    pub fn new_address_job(&self, text: &str) -> Result<MesaJob, String> {
+        let address = full_address(text).ok_or("isso não parece um endereço: use exemplo.com.br, https://… ou npm:nome")?;
+        let name = address_name(&address);
+        let (id, entrada) = self.new_job(&name)?;
+        std::fs::write(entrada.join(format!("{name}.url")), format!("[InternetShortcut]\nURL={address}\n"))
+            .map_err(|e| format!("não consegui guardar o endereço: {e}"))?;
+        Ok(self.job(&id))
+    }
+
     /// Apaga um trabalho (o arquivo copiado e tudo o que o motor gerou).
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let dir = self.job_dir(id)?;
@@ -777,6 +788,36 @@ fn new_id(name_hint: &str) -> String {
     }
 }
 
+/// O endereço do jeito que o motor reconhece (`endereco()` em identidade.py):
+/// `exemplo.com` ganha `https://`, e `npm:react` fica como está.
+fn full_address(text: &str) -> Option<String> {
+    const LIBRARIES: &[&str] = &["npm", "pip", "pypi", "crate", "cargo", "gem", "nuget", "composer", "pub", "maven"];
+    let t = text.trim();
+    if t.len() > 2000 || t.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\"".contains(c)) {
+        return None;
+    }
+    if let Some((scheme, rest)) = t.split_once("://") {
+        return (["http", "https"].contains(&scheme.to_ascii_lowercase().as_str()) && !rest.is_empty()).then(|| t.to_string());
+    }
+    if let Some((shop, name)) = t.split_once(':') {
+        if LIBRARIES.contains(&shop.to_ascii_lowercase().as_str()) {
+            return (!name.is_empty()).then(|| t.to_string());
+        }
+    }
+    let host = t.split(['/', '?', '#']).next().unwrap_or("");
+    (host.contains('.') && !host.starts_with('.') && !host.ends_with('.')).then(|| format!("https://{t}"))
+}
+
+fn address_name(address: &str) -> String {
+    let rest = address.split_once("://").map_or(address, |(_, r)| r);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let name: String = rest.chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '-' }).take(60).collect();
+    match name.trim_matches(['-', '.']) {
+        "" => "endereco".into(),
+        n => n.into(),
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
@@ -929,6 +970,34 @@ mod tests {
         assert_eq!(parse_options(out).unwrap()["destinos"][0]["id"], "apk");
         assert!(parse_options("{\"nome\": \"x\"}\n").is_none());
         assert!(parse_options("Traceback\n").is_none());
+    }
+
+    #[test]
+    fn an_address_becomes_a_shortcut_the_motor_reads() {
+        for (text, wanted) in [
+            (" exemplo.com.br ", Some("https://exemplo.com.br")),
+            ("www.exemplo.com/a?b=1#c", Some("https://www.exemplo.com/a?b=1#c")),
+            ("HTTP://exemplo.com", Some("HTTP://exemplo.com")),
+            ("npm:@babel/core", Some("npm:@babel/core")),
+            ("exemplo.com:8080/x", Some("https://exemplo.com:8080/x")),
+            ("", None),
+            ("npm:", None),
+            ("exemplo", None),
+            ("https://", None),
+            ("file:///etc/passwd", None),
+            ("exemplo.com\nURL=outro.com", None),
+        ] {
+            assert_eq!(full_address(text).as_deref(), wanted, "{text}");
+        }
+        let (dir, mesa) = scratch("endereco");
+        let job = mesa.new_address_job("https://www.exemplo.com/loja/../../fora?x=1").unwrap();
+        let name = job.name.clone().unwrap();
+        assert!(name.ends_with(".url") && !name.contains('/'), "{name}");
+        let text = std::fs::read_to_string(mesa.job_dir(&job.id).unwrap().join("entrada").join(&name)).unwrap();
+        assert_eq!(text, "[InternetShortcut]\nURL=https://www.exemplo.com/loja/../../fora?x=1\n");
+        assert!(mesa.new_address_job("nada").is_err());
+        assert_eq!(mesa.jobs().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
