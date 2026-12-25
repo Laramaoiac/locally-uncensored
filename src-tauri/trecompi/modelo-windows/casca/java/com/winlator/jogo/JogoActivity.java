@@ -24,7 +24,6 @@ import java.util.Locale;
 
 /** O ícone do jogo abre aqui. Se está tudo pronto, vai direto para o jogo, sem mostrar nada. */
 public final class JogoActivity extends Activity {
-    static final String FECHOU = "fechou";
     private static final int PERMISSAO = 1, ZIP = 2, PASTA = 3;
     private Perfil p;
     private TextView oque;
@@ -45,7 +44,8 @@ public final class JogoActivity extends Activity {
             return;
         }
         porAtalho();
-        if (getIntent().hasExtra(FECHOU)) fechouSozinho(getIntent().getLongExtra(FECHOU, 0));
+        String porque = Sessao.comoAcabou(this);
+        if (porque != null) fechouSozinho(porque);
         else if (Preparo.pronto(this, p)) abrir();
         else if (Perfil.escolhas(this).getBoolean(Preparo.PEDIR, false)) pedirJogo();
         else if (podeLer()) preparar();
@@ -206,12 +206,12 @@ public final class JogoActivity extends Activity {
         overridePendingTransition(0, 0);
     }
 
-    private void fechouSozinho(long durou) {
+    private void fechouSozinho(String porque) {
         int modo = Perfil.escolhas(this).getInt("modo", 0), quantos = p.modos.size();
         Tela t = new Tela(this, true);
         t.icone();
         t.titulo("O jogo fechou sozinho");
-        t.texto("Ficou aberto por " + durou / 1000 + " segundos. Agora: " + p.modo(this).nome + ".", 14, Tela.FRACO, 6);
+        t.texto(porque + " Agora: " + p.modo(this).nome + ".", 14, Tela.FRACO, 6);
         if (quantos > 1) {
             String outro = p.modos.get(Math.floorMod(modo + 1, quantos)).nome;
             t.botao("Tentar com " + outro, () -> {

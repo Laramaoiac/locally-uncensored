@@ -1,10 +1,11 @@
-// Um joguinho de Windows feito só para os testes: Direct3D 11, mouse, jogo salvo e registro,
-// no mesmo formato de pastas de um jogo em Unreal. Não tem nada de jogo nenhum de verdade.
+// Um joguinho de Windows feito só para os testes: Direct3D 11 (ou OpenGL, com -opengl), mouse, jogo salvo
+// e registro, no mesmo formato de pastas de um jogo em Unreal. Não tem nada de jogo nenhum de verdade.
 #define COBJMACROS
 #include <windows.h>
 #include <windowsx.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <GL/gl.h>
 #include <shlobj.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -146,6 +147,41 @@ static int abrir_placa(HWND j) {
     return 1;
 }
 
+// O OpenGL entra por LoadLibrary: o jogo continua sendo, para quem olha de fora, um jogo de Direct3D 11.
+static HDC tela_gl;
+#define GL_USA(f) static __typeof__(f) *p_##f
+GL_USA(glEnable); GL_USA(glScissor); GL_USA(glClearColor); GL_USA(glClear); GL_USA(glGetString); GL_USA(glViewport); GL_USA(glGetError);
+GL_USA(wglCreateContext); GL_USA(wglMakeCurrent);
+
+static int abrir_opengl(HWND j) {
+    HMODULE gl = LoadLibraryW(L"opengl32.dll");
+    #define PEGAR(f) if (!(p_##f = (__typeof__(p_##f)) (void *) GetProcAddress(gl, #f))) { dizer("ERRO sem " #f); return 0; }
+    PEGAR(glEnable) PEGAR(glScissor) PEGAR(glClearColor) PEGAR(glClear) PEGAR(glGetString) PEGAR(glViewport) PEGAR(glGetError)
+    PEGAR(wglCreateContext) PEGAR(wglMakeCurrent)
+    tela_gl = GetDC(j);
+    PIXELFORMATDESCRIPTOR f = {.nSize = sizeof f, .nVersion = 1, .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32};
+    if (!SetPixelFormat(tela_gl, ChoosePixelFormat(tela_gl, &f), &f)) { dizer("ERRO formato %lu", GetLastError()); return 0; }
+    HGLRC c = p_wglCreateContext(tela_gl);
+    if (!c || !p_wglMakeCurrent(tela_gl, c)) { dizer("ERRO contexto %lu", GetLastError()); return 0; }
+    dizer("placa %s, OpenGL %s", p_glGetString(GL_RENDERER), p_glGetString(GL_VERSION));
+    p_glViewport(0, 0, larg, alt);
+    p_glEnable(GL_SCISSOR_TEST);
+    return 1;
+}
+
+static void quadro_opengl(const float *fundo) {
+    p_glScissor(0, 0, larg, alt);
+    p_glClearColor(fundo[0], fundo[1], fundo[2], 1);
+    p_glClear(GL_COLOR_BUFFER_BIT);
+    for (int i = 0; i < nv; i += 6) {  // cada retângulo: o primeiro ponto e o último são os cantos
+        const Ponto *a = &v[i], *b = &v[i + 5];
+        p_glScissor((int) a->x, alt - (int) b->y, (int) (b->x - a->x), (int) (b->y - a->y));
+        p_glClearColor(a->r, a->g, a->b, 1);
+        p_glClear(GL_COLOR_BUFFER_BIT);
+    }
+    SwapBuffers(tela_gl);
+}
+
 static void quadro(int n) {
     float e = alt / 720.0f, mx = larg / 2.0f, my = alt / 2.0f;
     nv = 0;
@@ -158,12 +194,13 @@ static void quadro(int n) {
     ret(rato_x - 3 * e, rato_y - 12 * e, 6 * e, 24 * e, 1, 1, 1);
     ret(rato_x - 12 * e, rato_y - 3 * e, 24 * e, 6 * e, 1, 1, 1);
 
+    const float fundo[2][4] = {{0.05f, 0.08f, 0.2f, 1}, {0.2f, 0.05f, 0.18f, 1}};
+    if (tela_gl) { quadro_opengl(fundo[cor]); return; }
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *) pontos, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         memcpy(m.pData, v, nv * sizeof(Ponto));
         ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *) pontos, 0);
     }
-    const float fundo[2][4] = {{0.05f, 0.08f, 0.2f, 1}, {0.2f, 0.05f, 0.18f, 1}};
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &alvo, NULL);
     ID3D11DeviceContext_ClearRenderTargetView(ctx, alvo, fundo[cor]);
     ID3D11DeviceContext_Draw(ctx, nv, 0);
@@ -215,7 +252,7 @@ int WINAPI wWinMain(HINSTANCE eu, HINSTANCE antes, PWSTR linha, int como) {
     WNDCLASSW c = {.lpfnWndProc = janela, .hInstance = eu, .lpszClassName = L"Joguinho", .hCursor = LoadCursor(NULL, IDC_ARROW)};
     RegisterClassW(&c);
     HWND j = CreateWindowExW(0, L"Joguinho", L"Joguinho", WS_POPUP | WS_VISIBLE, 0, 0, larg, alt, NULL, NULL, eu, NULL);
-    if (!abrir_placa(j)) return 2;
+    if (!(wcsstr(linha, L"-opengl") ? abrir_opengl(j) : abrir_placa(j))) return 2;
     ShowWindow(j, como);
     SetForegroundWindow(j);
     int n = 0;

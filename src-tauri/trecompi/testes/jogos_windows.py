@@ -5,7 +5,9 @@ uso: python3 jogos_windows.py montar PASTA             num PC com o mingw: o jog
 
 O joguinho (joguinho_windows/) escreve num registro tudo o que acontece com ele, e o teste lê esse registro.
 Variáveis: MOTOR_MODELOS (pasta com o windows-*.apk), RAIZ (comando que roda uma linha como root no aparelho),
-MODO=opengl (os APKs abrem pelo OpenGL em vez do Vulkan) ou MODO=vulkan (só o primeiro APK), TESTES_FOTOS=1 (escreve as fotos no log, em base64).
+MODO=opengl (só o primeiro APK, e o joguinho desenha pelo OpenGL) ou MODO=vulkan (o driver das placas Adreno),
+PLACA (pasta com o Vulkan da Mesa que desenha pelo processador: entra no lugar do driver das Adreno, que o aparelho do teste não tem),
+TESTES_FOTOS=1 (escreve as fotos no log, em base64).
 """
 
 import json
@@ -22,8 +24,10 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [AQUI, os.path.join(os.path.dirname(AQUI), "rootfs")]
 PASTA = os.path.abspath(sys.argv[2])
 APKS = os.path.join(PASTA, "apks")
-CASA = "/data/data/{}/files/rootfs/home"
-REGISTRO = "*/.wine/drive_c/users/*/AppData/Local/Joguinho/Saved/Logs/Joguinho.log"
+RAIZ_DO_LINUX = "/data/data/{}/files/rootfs"
+DISCO_C = RAIZ_DO_LINUX + "/home/xuser/.wine/drive_c"
+REGISTRO = DISCO_C + "/users/xuser/AppData/Local/Joguinho/Saved/Logs/Joguinho.log"
+PLACA = os.environ.get("PLACA")
 AMARELO, VERMELHO = (255, 204, 25), (204, 25, 25)
 
 
@@ -49,13 +53,15 @@ def montar():
     def apk(nome, **muda):
         j = jogos.de_windows(windows.achar(jogo), "Joguinho.zip")
         if os.environ.get("MODO") == "opengl":
-            j.perfil["modos"] = [{"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d", "argumentos": "-dx11"}, *j.perfil["modos"]]
+            j.perfil["modos"] = [{"nome": f"OpenGL ({n})", "driver": n.lower(), "argumentos": "-opengl"} for n in ("Gladio", "VirGL")]
+        if os.environ.get("MODO") == "vulkan":
+            j.perfil["modos"] = [{"nome": "DirectX pelo Vulkan", "dxwrapper": "dxvk", "driver": "turnip,gladio", "argumentos": "-dx11"}, *j.perfil["modos"]]
         j.perfil.update(muda)
         jogos.montar(j, os.path.join(APKS, nome + ".apk"), chave, lambda n: None)
         with open(os.path.join(APKS, "pacote.json"), "w") as f:
             json.dump({"pacote": j.pacote, "modos": j.perfil["modos"]}, f)
     apk("principal")
-    if os.environ.get("MODO") != "vulkan":
+    if os.environ.get("MODO") != "opengl":
         apk("quebra", argumentos="Joguinho -quebrar")
         apk("fora", dentro=False)
         with open(os.path.join(jogo, "Joguinho/Content/Paks/Joguinho-Windows.ucas"), "ab") as f:
@@ -91,13 +97,16 @@ def testar(filtros):
         print("::endgroup::")
         certos, errados = certos + ok, errados + (not ok)
         print(f"{'CERTO ' if ok else 'ERRADO'} {nome} ({time.time() - t0:.0f} s): {visto}", flush=True)
+        if not ok and caso is primeira_vez:
+            print("o jogo não abriu: os outros casos dependem deste")
+            break
     print(f"{certos} certos, {errados} errados")
     return errados
 
 
 class Aparelho:
     def __init__(self, android, pacote):
-        self.a, self.pacote = android, pacote
+        self.a, self.pacote, self.do_app = android, pacote, f"/data/data/{pacote}/files/registro.txt"
         self.como_raiz = shlex.split(os.environ.get("RAIZ", "docker exec redroid /system/bin/sh -c"))
 
     def raiz(self, cmd):
@@ -119,6 +128,7 @@ class Aparelho:
     def abrir(self):
         adb("logcat", "-b", "all", "-c")
         tela = shell(f"cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {self.pacote}").split()[-1]
+        self.raiz("rm -f " + self.do_app)
         self.vezes = self.registro().count("abriu ")
         self.quando = time.time()
         r = shell(f"am start -W -n {tela}", 90)
@@ -126,7 +136,7 @@ class Aparelho:
         return tela
 
     def registro(self):
-        return self.raiz(f"cat {CASA.format(self.pacote)}/{REGISTRO}")
+        return self.raiz("cat " + REGISTRO.format(self.pacote))
 
     def partida(self):
         """O que o jogo escreveu desde que este `abrir` começou."""
@@ -150,10 +160,34 @@ class Aparelho:
 
     def jogando(self, prazo=240):
         """Espera a partida começar. Devolve (segundos até abrir, a linha de abertura, quadros por segundo)."""
-        self.esperar_jogo("abriu ", prazo)
+        if PLACA:
+            self.trocar_a_placa(prazo)
+        def abriu():
+            if "abriu " in self.partida():
+                return True
+            fim = self.raiz(f"grep '^durou ' {self.do_app}").strip()
+            exigir(not fim, f"o jogo fechou antes de abrir ({fim})")
+        self.esperar(abriu, prazo, "o jogo não abriu")
         levou = time.time() - self.quando
         q = self.esperar_jogo(r"quadros por segundo ([\d.]+)", 90)
         return levou, re.search(r"abriu (.*)", self.partida())[1], float(q[1])
+
+    def trocar_a_placa(self, prazo):
+        """No Windows recém-instalado, fecha o app já na primeira partida, põe a PLACA no lugar do driver das Adreno e abre de novo."""
+        libs, tmp = RAIZ_DO_LINUX.format(self.pacote) + "/usr/lib", "/data/local/tmp/placa"
+        if not self.raiz(f"ls {tmp}/libvulkan_freedreno.so"):
+            adb("push", PLACA, tmp, tempo=200)
+            self.raiz(f"mv {tmp}/libvulkan_lvp.so {tmp}/libvulkan_freedreno.so")
+        self.esperar(lambda: self.raiz(f"[ -s {libs}/libvulkan_freedreno.so ] && [ -s {libs}/libGL.so.1.7.0 ] && echo sim"), prazo, "os drivers de vídeo não foram instalados")
+        igual = f"cmp -s {tmp}/libvulkan_freedreno.so {libs}/libvulkan_freedreno.so && echo igual"
+        if self.raiz(igual):
+            return
+        time.sleep(4)
+        shell(f"am force-stop {self.pacote}")
+        self.raiz(f"cd {tmp} && rm {libs}/libvulkan_freedreno.so && dono=$(stat -c %u {libs}) && "
+                  f"for f in *; do [ -e {libs}/$f ] || {{ cp $f {libs}/$f; chown $dono:$dono {libs}/$f; chmod 755 {libs}/$f; }}; done")
+        exigir(self.raiz(igual), "o driver não foi trocado")
+        self.abrir()
 
     def ver(self, *pontos):
         """Espera a tela mostrar as cores certas em cada ponto."""
@@ -182,7 +216,7 @@ class Aparelho:
 
     def contar_tudo(self):
         """O que ajuda a achar por que um caso falhou."""
-        print("--- registro do app ---\n" + self.raiz(f"tail -c 6000 /data/data/{self.pacote}/files/registro.txt"))
+        print("--- registro do app ---\n" + self.raiz("tail -c 6000 " + self.do_app))
         print("--- registro do jogo ---\n" + self.registro()[-1500:])
         print("--- na tela ---\n" + self.a.texto_da_tela()[:600])
         print("--- logcat ---\n" + "\n".join(x for x in adb("logcat", "-d", "-v", "brief").decode(errors="replace").splitlines()
@@ -200,9 +234,9 @@ def primeira_vez(ap):
     exigir(tela.endswith("jogo.JogoActivity"), f"o ícone abre {tela}")
     ap.foto("preparando")
     levou, linha, q = ap.jogando(400)
-    exigir("moedas=0" in linha and "1280x720" in linha and "-dx11" in linha, f"abriu diferente: {linha}")
+    exigir("moedas=0" in linha and "1280x720" in linha and ("-dx11" in linha or "-opengl" in linha), f"abriu diferente: {linha}")
     ap.ver((640, 300, AMARELO), (1240, 40, VERMELHO))
-    return f"da instalação ao jogo em {levou:.0f} s, {q:.0f} quadros por segundo, {re.search('placa .*', ap.partida())[0]}"
+    return f"o jogo abriu em {levou:.0f} s, {q:.0f} quadros por segundo, {re.search('placa .*', ap.partida())[0]}"
 
 
 def toque(ap):
@@ -262,7 +296,7 @@ def versao_nova(ap):
     ap.abrir()
     _, linha, _ = ap.jogando(300)
     exigir("moedas=3" in linha, f"a versão nova perdeu o jogo salvo: {linha}")
-    fim = ap.raiz(f"tail -c 23 {CASA.format(ap.pacote)}/*/.wine/drive_c/Jogo/Joguinho/Content/Paks/Joguinho-Windows.ucas")
+    fim = ap.raiz(f"tail -c 23 {DISCO_C.format(ap.pacote)}/Jogo/Joguinho/Content/Paks/Joguinho-Windows.ucas")
     exigir(fim == "uma versao nova do jogo", f"os arquivos novos do jogo não entraram: {fim!r}")
     ap.sair()
     return "um APK novo por cima troca os arquivos do jogo e mantém o jogo salvo"

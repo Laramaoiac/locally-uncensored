@@ -110,6 +110,31 @@ def de_windows(exe, modo, quantos):
     return f
 
 
+def clonou(saida, p, r):
+    """O clone tem outro pacote, também dentro do programa, e o nome das classes ficou."""
+    sys.path.insert(0, amostras.ROOTFS)
+    import apk
+    with zipfile.ZipFile(p["clone"]) as z:
+        m, lib, dex = apk.Manifesto(z.read("AndroidManifest.xml")), z.read("lib/arm64-v8a/libjogo.so"), z.read("classes.dex")
+    novo = m.pacote.encode()
+    exigir(len(novo) == 16 and novo != b"org.trecompi.web", f"o pacote ficou {novo}")
+    exigir(b"\0/data/data/%b/files/a\0%b\0org.trecompi.web.Classe\0" % (novo, novo) in lib, f"no programa ficou {lib[-90:]}")
+    # Textos trocados para longe na lista do DEX e trocados de volta: tem de dar o mesmo arquivo.
+    import clone
+    d = clone.Dex(dex)
+    livres = [t for t in (d.bruto(i).decode("latin-1") for i in range(d.n)) if re.fullmatch(r"[a-z]\w*(\.\w+)+", t)][:5]
+    exigir(livres, "o DEX da amostra não tem texto com jeito de nome")
+
+    def trocar(b, de, para):
+        nomes_ = type("Nomes", (), {"marcas": de, "__call__": lambda _, t: dict(zip(de, para)).get(t, t)})()
+        e = clone.Dex(b)
+        n = e.trocar(nomes_)
+        exigir(n == len(de) and e.em_ordem(), f"trocou {n} de {len(de)}, em ordem: {e.em_ordem()}")
+        return bytes(e.b)
+    longe = ["~" + t[1:] for t in livres]
+    exigir(trocar(trocar(dex, livres, longe), longe, livres) == dex, "a troca de ida e volta estragou o DEX")
+
+
 def comando(tipo, argv, espera):
     def f(saida, p, r):
         rc, t = executar([a.replace("{}", p[tipo]) for a in argv])
@@ -316,6 +341,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("jogo.love", "limpa", "automatico", ficha("LÖVE"), ""),
     ("filme.swf", "limpa", "automatico", ficha("| 320x240 |"), ""),
     ("simples.apk", "limpa", "automatico", ficha(), ""),
+    ("clonavel.apk", "clone", "automatico", clonou, ""),
 ]
 
 

@@ -8,6 +8,7 @@ import android.view.WindowManager;
 
 import com.winlator.XServerDisplayActivity;
 import com.winlator.container.Container;
+import com.winlator.container.GraphicsDrivers;
 import com.winlator.core.AppUtils;
 import com.winlator.core.FileUtils;
 import com.winlator.widget.FrameRating;
@@ -47,7 +48,7 @@ final class Lancamento {
         t.append("StartupWMClass=").append(exe.getName().toLowerCase(Locale.ENGLISH)).append("\n\n[Extra Data]\n");
         por(t, "execArgs", argumentos);
         por(t, "screenSize", tela);
-        por(t, "graphicsDriver", m.driver);
+        por(t, "graphicsDriver", driver(c, m.driver));
         por(t, "graphicsDriverConfig", m.driverConfig);
         por(t, "dxwrapper", m.dxwrapper);
         por(t, "dxwrapperConfig", m.dxwrapperConfig);
@@ -64,6 +65,11 @@ final class Lancamento {
         i.putExtra("container_id", casa.id);
         i.putExtra("shortcut_path", atalho.getPath());
         return i;
+    }
+
+    /** Com só o OpenGL escolhido ("zink"), o Vulkan por baixo dele é o melhor deste aparelho. */
+    private static String driver(Context c, String d) {
+        return GraphicsDrivers.isOpenGLDriver(d) ? GraphicsDrivers.getDefaultDriver(c).split(",")[0] + "," + d : d;
     }
 
     static String toque(Context c, Perfil p) {

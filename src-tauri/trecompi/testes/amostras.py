@@ -454,6 +454,8 @@ def criar(pasta):
     apk("godot.apk", {"assets/project.binary": b"ECFG" + struct.pack("<I", 0), "assets/main.tscn": "[gd_scene format=3]\n", "lib/arm64-v8a/libgodot_android.so": elf()})
     apk("love.apk", {"assets/game.love": open(j("jogo.love"), "rb").read(), "lib/arm64-v8a/liblove.so": elf()})
     apk("base.apk", {})
+    # O pacote (org.trecompi.web) onde ele é o endereço do app, e parecido com ele onde não é.
+    apk("clonavel.apk", {"lib/arm64-v8a/libjogo.so": elf() + b"\0/data/data/org.trecompi.web/files/a\0org.trecompi.web\0org.trecompi.web.Classe\0"})
     zipa("config.arm64_v8a.apk", {"lib/arm64-v8a/libjogo.so": elf()})
     with zipfile.ZipFile(j("dividido.xapk"), "w") as z:
         z.writestr("manifest.json", '{"package_name": "org.trecompi.web"}')
