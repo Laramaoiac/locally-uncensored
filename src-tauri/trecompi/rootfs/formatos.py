@@ -98,6 +98,7 @@ class Pck:
             else:
                 f.seek(64, 1)
             self.cifrado = bool(flags & 1)
+            self.ini, self.fim, self.flags, self.com_res, self.somou = ini, tam - 12 if ini else tam, flags, False, False
             self.arquivos = {}
             if self.cifrado:
                 return
@@ -114,6 +115,7 @@ class Pck:
                 fl = u32(f.read(4), 0) if self.formato >= 2 else 0
                 if fl & 2:
                     continue
+                self.com_res = self.com_res or nome.startswith("res://")
                 self.arquivos[nome.removeprefix("res://").lstrip("/")] = [
                     base + off + (ini if self.formato == 1 else 0), tm, md5, fl]
             self._conferir_base(f, ini)
@@ -128,6 +130,7 @@ class Pck:
                 if hashlib.md5(f.read(tm)).digest() != md5:
                     for v in self.arquivos.values():
                         v[0] += ini
+                    self.somou = True
                 return
 
     def ler(self, nome):

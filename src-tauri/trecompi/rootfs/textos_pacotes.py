@@ -341,7 +341,8 @@ class Unreal(Aninhado):
 
 # ─── achar os pacotes ───────────────────────────────────────────────────────
 
-PACOTE = re.compile(r"\.(?:asar|pak)$", re.I)  # os que uma pessoa pode dar sozinhos, e que não são um zip
+PACOTE = re.compile(r"\.(?:asar|pak|pck)$", re.I)  # os que uma pessoa pode dar sozinhos, e que não são um zip
+_PROGRAMA = re.compile(r"\.(?:exe|x86_64|x86_32|arm64)$", re.I)
 _ZIPS = re.compile(r"\.(?:nw|love|obb|obb\.png)$", re.I)
 _DO_ELECTRON = re.compile(r"(?:^|/)(?:default_app|electron)\.asar$", re.I)
 # O Electron traz no programa a lista do que ele confere: esta marca, a versão da lista, o tamanho dela e um caractere por item.
@@ -372,6 +373,39 @@ def confere_o_pacote(lugar, n):
     return False
 
 
+def termina_em_pck(c):
+    """Os jogos do Godot podem vir com o pacote no fim do programa."""
+    with open(c, "rb") as f:
+        f.seek(max(0, os.path.getsize(c) - 4))
+        return f.read(4) == b"GDPC"
+
+
+def e_pacote(lugar, n):
+    """O arquivo N, dado sozinho, é um pacote de jogo?"""
+    return bool(PACOTE.search(n)) or bool(_PROGRAMA.search(n)) and termina_em_pck(lugar.arquivo(n))
+
+
+def _godot(lugar, para, colher):
+    """Os pacotes do Godot: os .pck, e os que vêm no fim do programa."""
+    from textos_godot import DentroDoPck
+    r = []
+    for n in lugar.nomes:
+        solto = n.lower().endswith(".pck")
+        if not solto and not _PROGRAMA.search(n) or lugar.tamanho(n) < 100:
+            continue
+        try:
+            c = lugar.arquivo(n)
+            if not solto and not termina_em_pck(c):
+                continue
+            x = Aninhado(lugar, para, n, dentro := DentroDoPck(c, lugar.soltar), colher)
+            if dentro.k.algum_cifrado():
+                x.avisos.append(f"{os.path.basename(n)} tem partes cifradas: os textos que estão ali ficaram como eram")
+        except ESPERADOS:
+            continue
+        r.append(x)
+    return r
+
+
 def achar_pacotes(lugar, para, colher):
     """Os leitores dos pacotes que há em LUGAR."""
     r, irmaos = [], {n.lower() for n in lugar.nomes}
@@ -385,4 +419,4 @@ def achar_pacotes(lugar, para, colher):
             continue
         if x:
             r.append(x)
-    return [x for x in (*r, *Unreal.achar(lugar, para, colher)) if x.itens or x.avisos or x.pronta]
+    return [x for x in (*r, *Unreal.achar(lugar, para, colher), *_godot(lugar, para, colher)) if x.itens or x.avisos or x.pronta]

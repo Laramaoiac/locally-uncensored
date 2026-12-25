@@ -18,7 +18,9 @@ import zlib
 AQUI = os.path.dirname(os.path.realpath(__file__))
 sys.path[:0] = [AQUI, os.path.join(os.path.dirname(AQUI), "rootfs")]
 import amostras  # noqa: E402
+import formatos  # noqa: E402
 import textos  # noqa: E402
+import textos_godot  # noqa: E402
 import textos_jogos  # noqa: E402
 
 
@@ -209,8 +211,11 @@ def renpy_vivo(t):
         t.motor("traduzir", jogo, saida="vivo-saida" + maior)
         with zipfile.ZipFile(t.pronto["traduz"]) as z:
             z.extractall(jogo)
-        saida = roda()
-        tela = [x[5:] for x in saida.splitlines() if x.startswith("TELA ")]
+        for _ in range(3):  # o aviso do canto some sozinho: com o PC ocupado, o espião pode não o ver
+            saida = roda()
+            tela = [x[5:] for x in saida.splitlines() if x.startswith("TELA ")]
+            if any("notify: " in x or "Smells good" in x for x in tela):
+                break
         for parte in ("say: Já Eileen | Já It's only me.", "say: Já The old guard | Já Who goes there?", "say: Já Stranger | Já I have 5 coins for you.", "choice: Já Go to the kitchen | Já Stay here",
                       "say: Já What should I do?", "Já Money: 5 | Já Open the door | Já Quit the game", "Já First paragraph of a long monologue.", "Já Second paragraph."):
             assert any(parte in x for x in tela), f"Ren'Py {maior}: faltou {parte!r} na tela: {saida[-3000:]}"
@@ -579,4 +584,117 @@ def do_love(linhas):
     assert cresce[-1] == "Já Closed village road" and all(cresce[-1].startswith(x) for x in cresce[4:]) and all(len(a) <= len(b) for a, b in zip(cresce[4:], cresce[5:])), cresce
 
 
-CASOS = (renpy, renpy_no_apk, renpy_trancado, renpy_vivo, unreal, unreal_no_apk, programa_electron, jogo_nw, love, love_outro_alfabeto, love_vivo)
+def godot_opcoes(**mais):
+    """Um project.binary do Godot 3."""
+    o = textos_godot.Opcoes(b"ECFG" + bytes(4))
+    for k, v in {"application/config/name": "Vila", "application/run/main_scene": "res://Vila.tscn", **mais}.items():
+        o.por(k, v, 23)
+    return o.bytes()
+
+
+def godot_tabela(lingua, mensagens):
+    """Um .translation do Godot 3, com um balde só para todas as chaves."""
+    def txt(t):
+        t = t.encode() + b"\0"
+        return struct.pack("<I", len(t)) + t
+    f = next(d for d in range(1, 99) if len({textos_godot._hash(d, k.encode()) for k in mensagens}) == len(mensagens))
+    baldes, s = [len(mensagens), f], b""
+    for k, m in mensagens.items():
+        b = m.encode() + b"\0"
+        baldes += [textos_godot._hash(f, k.encode()), len(s), len(b), len(b)]
+        s += b
+    nomes = ["resource_local_to_scene", "resource_name", "locale", "hash_table", "bucket_table", "strings"]
+    campos = ([] if lingua == "en" else [struct.pack("<2I", 2, 5) + txt(lingua)]) + [struct.pack("<4I", 3, 32, 1, 0), struct.pack("<3I", 4, 32, len(baldes)) + struct.pack(f"<{len(baldes)}I", *baldes),
+                                                                                   struct.pack("<3I", 5, 31, len(s)) + s + bytes(-len(s) % 4)]
+    b = b"RSRC" + struct.pack("<5I", 0, 0, 3, 5, 3) + txt("PHashTranslation") + bytes(8 + 14 * 4) + struct.pack("<I", len(nomes)) + b"".join(map(txt, nomes)) + struct.pack("<2I", 0, 1) + txt("local://1")
+    return b + struct.pack("<Q", len(b) + 8) + txt("PHashTranslation") + struct.pack("<I", len(campos)) + b"".join(campos) + b"RSRC"
+
+
+JOGO_GODOT = {
+    "Vila.tscn": """[gd_scene load_steps=2 format=2]
+
+[ext_resource path="res://vila.gd" type="Script" id=1]
+
+[node name="Start Room" type="Control"]
+script = ExtResource( 1 )
+
+[node name="Fala" type="Label" parent="."]
+text = "The road to the \\"village\\" is closed."
+
+[node name="Botao" type="Button" parent="."]
+text = "Play"
+
+[node name="Chave" type="Label" parent="."]
+text = "MENU_QUIT"
+""",
+    "vila.gd": """extends Control
+# "Only a comment here"
+func _ready():
+    print("TELA ", TranslationServer.get_locale())
+    for x in [$Fala.text, $Botao.text, $Chave.text, "ITEM_" + str(1), "You found a rusty key!"]:
+        print("TELA ", tr(x))
+    get_tree().quit()
+""",
+}
+
+
+def pacote_godot(formato, arquivos, antes=b"", comeco=b"res://"):
+    """Um .pck de FORMATO, sozinho ou no fim do programa ANTES."""
+    arquivos = {n: b.encode() if isinstance(b, str) else b for n, b in arquivos.items()}
+    nomes = [comeco + n.encode() for n in arquivos]
+    nomes = [n + bytes(-len(n) % 4) for n in nomes]
+    cab = 20 + (12 if formato >= 2 else 0) + (8 if formato >= 3 else 0) + 64
+    base = cab + (4 + sum(len(n) + 24 + 16 + (4 if formato >= 2 else 0) - 4 for n in nomes) if formato < 3 else 0)
+    corpo, itens = b"", b""
+    for n, b in zip(nomes, arquivos.values()):
+        itens += struct.pack("<I", len(n)) + n + struct.pack("<QQ", len(corpo) + (base if formato == 1 else 0), len(b)) + hashlib.md5(b).digest() + (bytes(4) if formato >= 2 else b"")
+        corpo += b
+    itens = struct.pack("<I", len(nomes)) + itens
+    c = b"GDPC" + struct.pack("<4I", formato, 3 if formato == 1 else 4, 5, 2) + (struct.pack("<IQ", 2, base) if formato >= 2 else b"") + (struct.pack("<Q", base + len(corpo)) if formato >= 3 else b"") + bytes(64)
+    c += itens + corpo if formato < 3 else corpo + itens
+    return antes + c + (struct.pack("<Q", len(c)) + b"GDPC" if antes else b"")
+
+
+def jogo_godot(**mais):
+    return {"project.binary": godot_opcoes(**{"locale/translations": ["res://t.en.translation", "res://t.es.translation"], **mais}), **JOGO_GODOT,
+            "t.en.translation": godot_tabela("en", {"MENU_QUIT": "Quit the game", "ITEM_1": "Magic lamp"}),
+            "t.es.translation": godot_tabela("es", {"MENU_QUIT": "Salir del juego", "ITEM_1": "Lámpara mágica"})}
+
+
+def godot(t):
+    """O jogo ganha uma tradução nova, e nada do que já havia muda: em cada formato de pacote, solto, no fim do programa e no APK."""
+    jogo = jogo_godot()
+    frases = {'The road to the "village" is closed.', "Play", "TELA ", "You found a rusty key!"}
+    for formato, antes, comeco in ((1, b"", b"res://"), (1, b"MZ" + bytes(4094), b"res://"), (2, b"", b"res://"), (2, b"MZ" + bytes(998), b"res://"), (3, b"", b""), (4, b"MZ" + bytes(4094), b"")):
+        nome = "Vila.exe" if antes else "Vila.pck"
+        t.motor("traduzir", t.por(f"{formato}{len(antes)}/{nome}", pacote_godot(formato, jogo, antes, comeco)), saida=f"godot{formato}{len(antes)}")
+        k = formatos.Pck(t.pronto["traduz"])
+        with open(t.pronto["traduz"], "rb") as f:
+            assert f.read(len(antes)) == antes
+        x = {n: k.ler(n) for n in k.arquivos}
+        assert all(hashlib.md5(x[n]).digest() == v[2] for n, v in k.arquivos.items())
+        assert set(x) - set(jogo) == {"zz_traducao.po", "zz_traducao_1.translation"} and all(x[n] == (b.encode() if isinstance(b, str) else b) for n, b in jogo.items() if n != "project.binary"), set(x)
+        assert dict(textos_godot._do_po(x["zz_traducao.po"])) == {f: "Já " + f for f in frases}, x["zz_traducao.po"].decode()
+        nova = textos_godot.Tabela(x["zz_traducao_1.translation"])
+        assert nova.lingua == "pt_BR" and nova.tem("ITEM_1") and not nova.tem("ITEM_2") and set(nova.mensagens.values()) == {"Já Quit the game", "Já Magic lamp"}, nova.mensagens
+        o = textos_godot.Opcoes(x["project.binary"])
+        assert o.lista("locale/translations") == ["res://t.en.translation", "res://t.es.translation", "res://zz_traducao_1.translation", "res://zz_traducao.po"] and k.projeto()["locale/test"] == "pt_BR", o.itens
+    # O que já traz a língua só passa a abrir nela.
+    t.motor("traduzir", t.por("es/Vila.pck", pacote_godot(1, jogo)), "--lingua", "es", saida="godot-es")
+    k = formatos.Pck(t.pronto["traduz"])
+    assert set(k.arquivos) == set(jogo) and k.projeto()["locale/test"] == "es", k.projeto()
+
+
+def godot_vivo(t):
+    """Com o Godot 3 de verdade: o jogo traduzido diz o que mostraria."""
+    motor = shutil.which("godot3-runner") or shutil.which("godot3-server")
+    if not motor or not shutil.which("xvfb-run"):
+        raise Falta("sem o Godot 3 e o xvfb-run")
+    t.motor("traduzir", t.por("Vila.pck", pacote_godot(1, jogo_godot())))
+    p = subprocess.run(["xvfb-run", "-a", motor, "--audio-driver", "Dummy", "--main-pack", t.pronto["traduz"]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
+                       env={"PATH": os.environ["PATH"], "HOME": t.pasta, "LIBGL_ALWAYS_SOFTWARE": "1"})
+    s = p.stdout.decode("utf-8", "replace")
+    assert [x[5:] for x in s.splitlines() if x.startswith("TELA ")] == ["pt_BR", 'Já The road to the "village" is closed.', "Já Play", "Já Quit the game", "Já Magic lamp", "Já You found a rusty key!"], s[-3000:]
+
+
+CASOS = (renpy, renpy_no_apk, renpy_trancado, renpy_vivo, unreal, unreal_no_apk, programa_electron, jogo_nw, love, love_outro_alfabeto, love_vivo, godot, godot_vivo)

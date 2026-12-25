@@ -76,7 +76,7 @@ class Colheita:
         self.leitores, self.copias, self.ja, self.ruins = {}, {}, [], []
         self.escolher = {}  # os arquivos que fazem o jogo abrir na língua pedida, quando ele já a traz
         self.servem = idioma.servem(para)
-        jogos = [] if sozinho and not textos_pacotes.PACOTE.search(lugar.nomes[0]) else [*textos_jogos.achar(lugar, para), *textos_pacotes.achar_pacotes(lugar, para, Colheita)]
+        jogos = [] if sozinho and not textos_pacotes.e_pacote(lugar, lugar.nomes[0]) else [*textos_jogos.achar(lugar, para), *textos_pacotes.achar_pacotes(lugar, para, Colheita)]
         self.meus = {n for x in jogos for n in x.meus}
         bons = [n for n in lugar.nomes if n not in self.meus and (sozinho or textos.pelo_nome(n) and not _FORA.search(n))]
         juntos, de_outras = textos.conjuntos(bons, para)
