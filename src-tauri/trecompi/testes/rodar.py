@@ -20,6 +20,7 @@ import zipfile
 
 import amostras
 import clonagem
+import escritorio
 import legendas
 
 MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
@@ -297,12 +298,18 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("cocos.apk", "codigo", "automatico", conteudo("cocos/src/main.lua", "vidas = 3"), "jadx"),
     ("xamarin.apk", "codigo", "automatico", pasta("dotnet/Jogo.dll"), "mcs ilspycmd jadx"),
     ("bola.png", "jpg", "automatico", None, "ffmpeg"),
+    ("bola.png", "webp", "automatico", None, "ffmpeg"),
     ("apito.wav", "mp3", "automatico", None, "ffmpeg"),
     ("apito.wav", "ogg", "automatico", None, "ffmpeg"),
+    ("apito.wav", "flac", "automatico", None, "ffmpeg"),
+    ("apito.wav", "m4a", "automatico", None, "ffmpeg"),
     ("clipe.avi", "mp4", "automatico", None, "ffmpeg"),
     ("clipe.avi", "webm", "automatico", None, "ffmpeg"),
     ("clipe.avi", "mp3", "automatico", None, "ffmpeg"),
+    ("clipe.avi", "gif", "automatico", None, "ffmpeg"),
+    ("mudo.avi", "mp3", "falhou", etapa("som", "falhou", "não tem som"), "ffmpeg"),
     ("animado.gif", "mp4", "automatico", None, "ffmpeg"),
+    ("animado.gif", None, "automatico", None, "ffmpeg"),
     ("fotos.zip", "jpg", "automatico", tem("jpg", "fotos/0.jpg"), "ffmpeg"),
     ("som.adx", None, "automatico", pasta("som/som.wav"), "ffmpeg vgmstream-cli"),
     ("som.adx", "mp3", "automatico", None, "ffmpeg vgmstream-cli"),
@@ -338,7 +345,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("escondido.b64", None, "automatico", None, ""),
     ("save.dat", None, "automatico", None, ""),
     ("ruido.bin", None, "falhou", None, ""),
-    ("notas.txt", None, "manual", None, ""),
+    ("notas.txt", None, "automatico", None, "soffice"),
     ("nada.wasm", "web", "manual", None, ""),
     ("rpgmaker-mv.zip", "limpa", "automatico", ficha("jogo RPG Maker MV/MZ", "| 32x32 ", sem=("rpg_core", "bola.png")), ""),
     ("jogo-gpak", "limpa", "automatico", ficha("Pasta · recursos de jogo (.gpak)", "| animação |", "| 320x240 |", sem=("classes", "gato", "30")), ""),
@@ -346,6 +353,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("filme.swf", "limpa", "automatico", ficha("| 320x240 |"), ""),
     ("simples.apk", "limpa", "automatico", ficha(), ""),
     ("clonavel.apk", "clone", "automatico", clonou, ""),
+    *escritorio.CASOS,
 ]
 
 

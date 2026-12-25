@@ -19,6 +19,9 @@ ZIG_TARGETS="aarch64-linux-musl x86_64-linux-musl x86_64-windows-gnu aarch64-mac
 CTRANSLATE2_VERSION=4.9.4
 SENTENCEPIECE_VERSION=0.2.3
 NUMPY_VERSION=2.5.5
+FONTTOOLS_VERSION=4.69.1
+BROTLI_VERSION=1.2.1
+PILLOW_VERSION=13.0.0
 # O detector de voz Silero, tirado do pacote oficial do PyPI.
 SILERO_URL=https://files.pythonhosted.org/packages/45/e4/5b8e7edbd7dd64c56a5f2b6794cef3479a9cf6953cd369386a94e5a45f21/silero_vad-6.3-py3-none-any.whl
 SILERO_SHA256=4ac390372ab796e13051684f3f61bb87e2ee49ed947626285f4d55a19e6a3b90
@@ -35,6 +38,10 @@ declare -A MODELOS_SHA256=(
   [renpy-7.8.7.apk]=78d7460a40eecbebbc16654ee61c77bb33f1ddcce105d8b2f4d7424b91afb589
   [renpy-8.6.2.apk]=f0dea6d663966a3360cc9d9675dbf151deed0c9358fb0013cf8f601f3bde1a7e
 )
+# O modelo dos jogos de Windows (modelo-windows/), compilado lá também.
+MODELO_WINDOWS_TAG=modelo-windows-13
+MODELO_WINDOWS=windows-11.3.1.apk
+MODELO_WINDOWS_SHA256=e9e87787a94feed8306d40b0100280fa23177a5ae6a8500de6527e4219bd30b2
 
 # ─── Pacotes que só a compilação usa ────────────────────────────────────────
 
@@ -1259,5 +1266,55 @@ addon_modelos() {
     install -m 644 "$HERE/modelos/$f" "$dest/"
   done
   for f in "$dest"/*.apk; do aapt2 dump badging "$f" | sed -n 's/^package: //p'; done
+  ls -la "$dest"
+}
+
+# Os arquivos do dia a dia: o LibreOffice sem janela, o Pandoc, o MuPDF, o
+# Tesseract, o Assimp e companhia, todos do Debian. A peça é o que a
+# instalação deles muda. O fonte.py troca o formato das fontes de letra.
+addon_documentos() {
+  local dest=$BENCH/documentos t=/tmp/documentos-teste
+  rm -rf "$dest" "$t"
+  mkdir -p "$dest/py" "$t"
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends \
+    libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui libreoffice-draw-nogui libreoffice-base-drivers \
+    pandoc mupdf-tools djvulibre-bin ghostscript librsvg2-bin imagemagick libmagickcore-7.q16-10-extra libheif-plugin-libde265 libheif-plugin-dav1d \
+    tesseract-ocr tesseract-ocr-por tesseract-ocr-eng assimp-utils mdbtools fluidsynth timgm6mb-soundfont openmpt123 \
+    fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea
+  apt-get clean
+  /opt/venv/bin/python3 -m pip install -q --no-cache-dir --only-binary :all: --target "$dest/py" \
+    "fonttools==$FONTTOOLS_VERSION" "brotli==$BROTLI_VERSION" "pillow==$PILLOW_VERSION"
+  rm -rf "$dest/py/bin" "$dest/py/share"
+  install -m 644 "$HERE/portes/documentos/fonte.py" "$dest/"
+  wrapper fonte "exec /opt/venv/bin/python3 -I $dest/fonte.py \"\$@\""
+  # Um texto vira DOCX, PDF, foto e texto de novo.
+  printf '# Relatório\n\nAção, coração e **pão**.\n' >"$t/a.md"
+  pandoc "$t/a.md" -o "$t/a.docx"
+  soffice "-env:UserInstallation=file://$t/perfil" --headless --convert-to pdf --outdir "$t" "$t/a.docx"
+  mutool draw -q -F txt -o - "$t/a.pdf" | grep 'Ação, coração e pão'
+  mutool draw -q -r 200 -o "$t/a.png" "$t/a.pdf" 1
+  OMP_THREAD_LIMIT=1 tesseract "$t/a.png" - -l por+eng | grep 'coração'
+  magick "$t/a.png" "$t/a.webp"
+  fonte /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf "$t/a.woff2"
+  assimp version | head -n 4
+  # As que os casos do rodar.py usam, e quanto a peça ocupa.
+  command -v rsvg-convert ddjvu gs fluidsynth openmpt123 mdb-export assimp
+  rm -rf "$t"
+  du -sh "$dest" /usr/lib/libreoffice /usr/bin/pandoc /usr/share/tesseract-ocr
+}
+
+# O APK-modelo dos jogos de Windows, com o Wine e o Box64 dentro: é grande e
+# muda pouco, por isso tem a peça dele. Sai do testar-jogos-windows do
+# bancada-workbench-apk, só depois de passar nos testes no Android.
+addon_windows() {
+  local dest=$BENCH/windows
+  com_aapt2
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  [[ -f $HERE/modelos/$MODELO_WINDOWS ]] || { echo "falta modelos/$MODELO_WINDOWS (release $MODELO_WINDOWS_TAG do bancada-workbench-apk)"; return 1; }
+  sha_check "$MODELO_WINDOWS_SHA256" "$HERE/modelos/$MODELO_WINDOWS"
+  install -m 644 "$HERE/modelos/$MODELO_WINDOWS" "$dest/"
+  aapt2 dump badging "$dest/$MODELO_WINDOWS" | sed -n 's/^package: //p'
   ls -la "$dest"
 }

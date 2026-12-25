@@ -29,11 +29,12 @@ import modulos
 import porte
 import provas
 import windows
-from fontes import MIDIA, Fontes
+from documentos import MIDIA, Documentos
+from fontes import Fontes
 from formatos import HERMES_MAGIC, seguro
 from identidade import FORA_FONTE, MOTORES, PECAS_JUNTAS, analisar_pasta, identificar, macho_cifrado, nomes_da_pasta, prioridade_abi
 from nucleo import (DUMPER7, HERMES_DEC, Falha, Nucleo, Pulada, Rota, achar, contar_arquivos, dica_ferramenta, extrair_tar_seguro,
-                    extrair_zip_seguro, ler_cabeca, porta_livre, python3, tamanho_legivel, tem_arquivos)
+                    extrair_zip_seguro, ler_cabeca, nome_arquivo, porta_livre, python3, tamanho_legivel, tem_arquivos)
 from limpa import Limpa
 from pacotes import Pacotes
 
@@ -78,7 +79,7 @@ def achar_todos(pasta, *sufixos):
     return sorted(os.path.join(r, a) for r, _, fs in os.walk(pasta) for a in fs if a.lower().endswith(sufixos))
 
 
-class Motor(Fontes, Pacotes, Limpa, Nucleo):
+class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
     MOTORES = MOTORES
     aberta, tentou_windows = None, False  # a pasta que a receita abriu; o APK de Windows é tentado uma vez só
 
@@ -1607,10 +1608,6 @@ def modulos_do_programa(pasta):
         if topo not in sys.stdlib_module_names and topo not in FORA_DO_PROGRAMA and not formatos.DO_PYINSTALLER.match(topo):
             grupos.setdefault(topo, []).append(p)
     return [p for g in sorted(grupos.values(), key=len) for p in sorted(g)]
-
-
-def nome_arquivo(nome):
-    return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", nome).strip(". ")[:80] or "saida"
 
 
 def xml_legivel(x):

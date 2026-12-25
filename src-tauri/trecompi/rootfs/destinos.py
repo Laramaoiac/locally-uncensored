@@ -1,7 +1,9 @@
 """Em que cada arquivo pode virar: a lista do "Converter em", na ordem que mais serve a quem usa."""
 
+import os
 import re
 
+import documentos
 import jogos
 import modulos
 import windows
@@ -71,7 +73,23 @@ OPCOES = {
     "fonte_node": "web:npm apk:npm linux:npm ios:npm",
     "fonte_android": "apk:aapt2",
     "wasm": "apk web",
-    "imagem": "png:ffmpeg jpg:ffmpeg", "som": "mp3:ffmpeg ogg:ffmpeg wav:ffmpeg legenda:legendar+ffmpeg", "video": "mp4:ffmpeg webm:ffmpeg mp3:ffmpeg legenda:legendar+ffmpeg",
+    "documento": "pdf:soffice docx:soffice|pandoc epub:pandoc txt:pandoc html:pandoc md:pandoc recursos:soffice",
+    "planilha": "xlsx:soffice csv:soffice pdf:soffice html:soffice",
+    "slides": "pdf:soffice pptx:soffice png:soffice+mutool recursos:soffice",
+    "desenho": "png:soffice+mutool pdf:soffice svg:soffice",
+    "quadrinhos": "pdf:mutool recursos",
+    "livro": "pdf:mutool epub:pandoc docx:pandoc txt:pandoc html:pandoc recursos:mutool",
+    "pdf": "docx:mutool+pandoc txt:mutool+pandoc png:mutool html:mutool+pandoc epub:mutool+pandoc md:mutool+pandoc recursos:mutool",
+    "paginas": "pdf:mutool png:mutool txt:mutool+pandoc docx:mutool+pandoc",
+    "fonte": "ttf:fonte woff2:fonte png:fonte",
+    "modelo3d": "glb:assimp obj:assimp stl:assimp fbx:assimp",
+    "banco": "csv json sql",
+    "legendas": "srt:ffmpeg vtt:ffmpeg ass:ffmpeg txt:ffmpeg",
+    "musica": "mp3:fluidsynth+openmpt123+ffmpeg ogg:fluidsynth+openmpt123+ffmpeg wav:fluidsynth+openmpt123",
+    "imagem": "png:ffmpeg jpg:ffmpeg webp:ffmpeg pdf:mutool+ffmpeg txt:tesseract+ffmpeg docx:tesseract+ffmpeg+pandoc",
+    "animado": "mp4:ffmpeg webm:ffmpeg png:ffmpeg jpg:ffmpeg webp:ffmpeg",
+    "som": "mp3:ffmpeg ogg:ffmpeg wav:ffmpeg m4a:ffmpeg flac:ffmpeg legenda:legendar+ffmpeg",
+    "video": "mp4:ffmpeg webm:ffmpeg mp3:ffmpeg gif:ffmpeg legenda:legendar+ffmpeg",
     "xml_android": "codigo",
     "site": "apk:clonar aovivo:clonar web:clonar linux:clonar ios:clonar codigo:clonar limpa:clonar",
     "repositorio": "codigo:clonar apk:clonar web:clonar linux:clonar windows:clonar jar:clonar",
@@ -83,7 +101,7 @@ OPCOES = {
 # Quem vira APK de outro app pode ser clonado: o mesmo app, com outro nome de pacote.
 OPCOES.update({k: re.sub(r"(?<!\S)apk(:\S+)?", r"\g<0> clone", v, count=1) for k, v in OPCOES.items() if k.split("/")[0] in ("apk", "apks", "aab")})
 # De onde saem os sons de um jogo, saem as legendas das falas. Destes só saem imagens, modelos ou texto.
-MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller", "baixado"}
+MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller", "baixado", "documento", "slides", "livro", "quadrinhos", "pdf"}
 OPCOES.update({k: re.sub(r"( limpa)?$", r" legenda:legendar+ffmpeg\1", v, count=1) for k, v in OPCOES.items()
                if k not in MUDOS and (k == "web" or re.search(r"\brecursos\b", v))})
 IGUAIS = {"xapk": "apks", "html": "web", "asar": "web", "macho": "elf", "arquivo": "zip", "instalador": "zip", "pasta": "zip",
@@ -113,7 +131,7 @@ def chave_de(ident):
     """A linha de OPCOES que vale para este arquivo."""
     tipo = ident["tipo"]
     if tipo == "comum":
-        return ident.get("midia")
+        return "animado" if ident["nome"] == "GIF animado" else ident.get("midia")
     if ident.get("dentro"):
         tipo = ident["dentro"]
     k = f"{tipo}/{ident['motor_jogo']}" if ident.get("motor_jogo") else tipo
@@ -136,6 +154,8 @@ def listar(ident, alvo, cerebro=None):
     r = []
     for i, item in enumerate(OPCOES[k].split() if k else ()):
         d, _, precisa = item.partition(":")
+        if ident["tipo"] == "comum" and (alvo.lower().endswith("." + d) or d == "recursos" and os.path.splitext(alvo)[1].lower()[1:] in documentos.SO_TEXTO):
+            continue  # já está nesse formato, ou é só texto e não há o que tirar
         falta, aviso = _falta(precisa)
         if precisa == "@windows":
             impede = windows.serve(alvo)

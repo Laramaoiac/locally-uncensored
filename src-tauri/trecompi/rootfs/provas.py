@@ -27,6 +27,9 @@ MAQUINAS = {("elf", 183): "ARM64", ("elf", 62): "x86-64", ("elf", 40): "ARM 32 b
 ABI_ELF = {"arm64-v8a": 183, "armeabi-v7a": 40, "armeabi": 40, "x86_64": 62, "x86": 3, "riscv64": 243}
 CABECAS = {".png": (0, b"\x89PNG\r\n\x1a\n"), ".jpg": (0, b"\xff\xd8\xff"), ".gif": (0, b"GIF8"), ".webp": (8, b"WEBP"), ".ogg": (0, b"OggS"),
            ".wav": (8, b"WAVE"), ".webm": (0, b"\x1aE\xdf\xa3"), ".mkv": (0, b"\x1aE\xdf\xa3"), ".mp4": (4, b"ftyp"), ".m4a": (4, b"ftyp"), ".flac": (0, b"fLaC")}
+DENTRO = {".docx": ["word/document.xml"], ".xlsx": ["xl/workbook.xml"], ".pptx": ["ppt/presentation.xml"], ".epub": ["mimetype", "META-INF/container.xml"]}
+TEXTO_TEM = {".html": "<html", ".svg": "<svg", ".vtt": "webvtt", ".ass": "[script info]"}
+ABERTOS = {*DENTRO, *TEXTO_TEM, ".pdf", ".glb", ".stl", ".fbx", ".ttf", ".woff2", ".txt", ".md", ".csv", ".sql", ".obj"}
 
 
 class Reprovado(Exception):
@@ -306,19 +309,50 @@ def midia(caminho):
 
 
 def legenda(caminho):
-    """Um .srt: numerado, com texto em cada uma, e nenhuma começa antes de a anterior acabar."""
+    """Um .srt: numerado, com texto em cada uma, na ordem em que aparecem."""
     with open(caminho, encoding="utf-8") as f:
         blocos = f.read().strip().split("\n\n")
-    antes = 0
+    antes, comeco, juntas = 0, 0, False
     for i, b in enumerate(blocos, 1):
         n, tempo, *texto = [*b.split("\n"), ""]
         m = re.fullmatch(r"(\d+):(\d\d):(\d\d),(\d{3}) --> (\d+):(\d\d):(\d\d),(\d{3})", tempo)
         exigir(m and n == str(i) and "".join(texto).strip(), f"a legenda {i} está fora do formato")
         h, mi, s, ms, h2, mi2, s2, ms2 = map(int, m.groups())
         de, ate = ((h * 60 + mi) * 60 + s) * 1000 + ms, ((h2 * 60 + mi2) * 60 + s2) * 1000 + ms2
-        exigir(antes <= de < ate, f"a legenda {i} está fora de ordem")
-        antes = ate
-    return [f"{len(blocos)} legenda{'s' * (len(blocos) > 1)}, em ordem e sem sobrepor"]
+        exigir(comeco <= de < ate, f"a legenda {i} está fora de ordem")
+        juntas |= de < antes
+        comeco, antes = de, max(antes, ate)
+    return [f"{len(blocos)} legenda{'s' * (len(blocos) > 1)}, em ordem" + ("" if juntas else " e sem sobrepor")]
+
+
+def documento(caminho, ext):
+    """O que se sabe de cada formato aberto só pelo arquivo: o cabeçalho, o fim e o que tem de haver dentro."""
+    if ext in DENTRO:
+        return pacote(caminho, DENTRO[ext])
+    tam = os.path.getsize(caminho)
+    with open(caminho, "rb") as f:
+        b = f.read(4096)
+        f.seek(max(0, tam - 2048))
+        fim = f.read()
+    if ext == ".pdf":
+        exigir(b[:5] == b"%PDF-" and b"%%EOF" in fim, "não é um PDF inteiro")
+    elif ext == ".glb":
+        exigir(b[:4] == b"glTF" and struct.unpack_from("<II", b, 4) == (2, tam), "não é um GLB inteiro")
+    elif ext == ".stl":
+        exigir(b[:5] == b"solid" and b"endsolid" in fim or tam == 84 + 50 * struct.unpack_from("<I", b, 80)[0] > 84, "não é um STL inteiro")
+    elif ext == ".fbx":
+        exigir(b[:18] == b"Kaydara FBX Binary", "não é um FBX")
+    elif ext == ".ttf":
+        exigir(b[:4] in (b"\0\1\0\0", b"true"), "não é uma fonte TrueType")
+    elif ext == ".woff2":
+        exigir(b[:4] == b"wOF2" and struct.unpack_from(">I", b, 8)[0] == tam, "não é um WOFF2 inteiro")
+    else:
+        with open(caminho, encoding="utf-8") as f:
+            t = f.read()
+        exigir(t.strip(), "o texto saiu vazio")
+        exigir(TEXTO_TEM.get(ext, "") in t.lower(), f"não é um {ext[1:].upper()}")
+        return [f"texto em UTF-8, {len(t)} letras"]
+    return [f"{ext[1:].upper()} inteiro"]
 
 
 def conferir(caminho, alvo=None, sem_codigo=False):
@@ -341,6 +375,8 @@ def conferir(caminho, alvo=None, sem_codigo=False):
         feito = midia(caminho)
     elif low.endswith(".srt"):
         feito = legenda(caminho)
+    elif os.path.splitext(low)[1] in ABERTOS:
+        feito = documento(caminho, os.path.splitext(low)[1])
     else:
         feito = [f"{os.path.getsize(caminho)} bytes"]
     return feito

@@ -13,9 +13,11 @@ import urllib.parse
 import zipfile
 
 import apk
+import destinos
 import formatos
 import jogos
 import provas
+from documentos import ABERTAS, CABEM, MIDIA, RAW
 from formatos import seguro
 from identidade import C_EXT, FORA_FONTE, H_EXT, MIDIAS, identificar, nomes_da_pasta, projeto_de
 from nucleo import Falha, Rota, achar, contar_arquivos, no_singular, tamanho_legivel, tem_arquivos
@@ -54,14 +56,6 @@ extern "C" void __cxa_throw(void *, void *, void *) {
   std::exit(1);
 }
 """
-MIDIA = {  # destino: (tipo, opções do ffmpeg, só trocar o recipiente)
-    "mp4": ("video", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:a", "aac",
-                      "-b:a", "160k", "-movflags", "+faststart"], ["-c", "copy", "-movflags", "+faststart"]),
-    "webm": ("video", ["-c:v", "libvpx-vp9", "-crf", "33", "-b:v", "0", "-row-mt", "1", "-cpu-used", "4", "-c:a", "libopus"], ["-c", "copy"]),
-    "mp3": ("som", ["-vn", "-c:a", "libmp3lame", "-q:a", "2"], ["-vn", "-c:a", "copy"]), "ogg": ("som", ["-vn", "-c:a", "libvorbis", "-q:a", "5"], ["-vn", "-c:a", "copy"]),
-    "wav": ("som", ["-vn", "-c:a", "pcm_s16le"], None), "png": ("imagem", ["-frames:v", "1"], None),
-    "jpg": ("imagem", ["-frames:v", "1", "-q:v", "2", "-pix_fmt", "yuvj420p"], None),
-}
 SERVIDOR = """\
 #!/bin/sh
 # Abre a página num servidor só deste computador.
@@ -651,10 +645,13 @@ class Fontes:
 
     def r_comum(self, alvo, ident, prof):
         tipo = ident.get("midia")
-        if ident["nome"] == "Imagem GIF" and self.destino in ("mp4", "webm"):
+        if tipo in ABERTAS or tipo == "imagem" and self.destino in ("pdf", "txt", "docx"):
+            d = self.destino or next((d["id"] for d in destinos.listar(ident, alvo, self.cerebro)), None)
+            return self.tirar_imagens(alvo, ident) if d == "recursos" else self.converter_aberto(alvo, ident, d)
+        if "GIF" in ident["nome"] and self.destino in ("mp4", "webm") or ident["nome"] == "GIF animado" and self.destino is None:
             tipo = "video"
         alvos = [d for d, (t, _, _) in MIDIA.items() if (d == self.destino if self.destino else t == tipo and not alvo.lower().endswith("." + d))]
-        if tipo == "video" and self.destino in ("mp3", "ogg", "wav"):
+        if tipo == "video" and self.destino and MIDIA[self.destino][0] == "som":
             tipo = "som"
         if tipo in ("som", "video") and self.destino is None:
             ficha = os.path.join(self.saida, "ficha.txt")
@@ -705,15 +702,40 @@ class Fontes:
 
     def converter_midia(self, alvo, d):
         dest = os.path.join(self.dir("pronto"), self.nome_base() + "." + d)
-        _, recodificar, trocar = MIDIA[d]
+        (tipo, recodificar, trocar), dentro = MIDIA[d], codecs(alvo)
+        if tipo == "som" and dentro and "audio" not in dentro:
+            def procurar():
+                raise Falha("este vídeo não tem som")
+            return self.interna("som", "Procurar o som do vídeo", procurar, principal=True)
+        cabe = CABEM.get(d) if dentro else None  # sem saber o que há dentro, tenta
+        trocar = trocar if cabe is None or all(c in cabe for t in (("audio",) if tipo == "som" else ("video", "audio")) for c in dentro.get(t, ())) else None
 
         def ffmpeg(opcoes, nome):
             return self.externa(nome, f"Converter para {d.upper()} (ffmpeg)", ["ffmpeg", "-y", "-hide_banner", "-nostdin", "-i", alvo, *opcoes, dest], precisa=["ffmpeg"],
                                 sucesso=lambda: self.etapas[-1].rc == 0 and os.path.getsize(dest) > 100, resumo_ok=lambda: tamanho_legivel(os.path.getsize(dest)))
+        def magick():
+            return self.externa("magick", f"Converter para {d.upper()} (ImageMagick)", ["magick", alvo, "-auto-orient", "-flatten", dest], precisa=["magick"],
+                                sucesso=lambda: self.etapas[-1].rc == 0 and os.path.getsize(dest) > 100, resumo_ok=lambda: tamanho_legivel(os.path.getsize(dest)))
         if self.resolver("midia-" + d, [
                 Rota("trocar", "só trocar o recipiente, sem perder qualidade", lambda: ffmpeg(trocar, "ffmpeg-copia"), 0.5, serve=bool(trocar)),
-                Rota("recodificar", "recodificar", lambda: ffmpeg(recodificar, "ffmpeg"), 0, {"entrada": 1, "versao": 1, "interno": 1})]):
+                Rota("recodificar", "recodificar", lambda: ffmpeg(recodificar, "ffmpeg"), 0, {"entrada": 1, "versao": 1, "interno": 1}),
+                Rota("magick", "o ImageMagick", magick, 1 if os.path.splitext(alvo)[1].lower()[1:] in RAW else -1, {"entrada": 1, "versao": 1, "interno": 1},
+                     serve=tipo == "imagem")]):
             self.saiu(d, dest)
+
+
+def codecs(alvo):
+    """O que há num som ou vídeo: {"video": [codecs], "audio": [codecs]}; None se não dá para saber."""
+    programa = achar("ffprobe")
+    if not programa:
+        return None
+    r = subprocess.run([programa, "-v", "error", "-show_entries", "stream=codec_type,codec_name:stream_disposition=attached_pic", "-of", "json", alvo],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=120)
+    achei = {}
+    for s in json.loads(r.stdout or b"{}").get("streams", ()):
+        if not s.get("disposition", {}).get("attached_pic"):  # a capa do disco não é vídeo
+            achei.setdefault(s.get("codec_type"), []).append(s.get("codec_name"))
+    return achei or None
 
 
 def nome_do_site(titulo, host):

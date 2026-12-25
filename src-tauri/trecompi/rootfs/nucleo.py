@@ -91,6 +91,19 @@ FERRAMENTAS = {
     "mediainfo": ("mediainfo", COMPLEMENTOS, "ficha técnica de vídeo e som"),
     "legendar": ("legendar", COMPLEMENTOS, "ouvir as falas e legendar em português"),
     "clonar": ("clonar", COMPLEMENTOS, "copiar sites, repositórios e bibliotecas pelo endereço"),
+    "soffice": ("soffice", COMPLEMENTOS, "documentos, planilhas e apresentações (LibreOffice)"),
+    "pandoc": ("pandoc", COMPLEMENTOS, "documentos em Markdown, LaTeX, EPUB e outros"),
+    "mutool": ("mutool", COMPLEMENTOS, "PDF, XPS e livros digitais (MuPDF)"),
+    "ddjvu": ("ddjvu", COMPLEMENTOS, "livros DjVu"),
+    "gs": ("gs", COMPLEMENTOS, "PostScript e EPS (Ghostscript)"),
+    "tesseract": ("tesseract", COMPLEMENTOS, "ler o texto de fotos e de páginas digitalizadas"),
+    "rsvg-convert": ("rsvg-convert", COMPLEMENTOS, "desenhos SVG"),
+    "magick": ("magick", COMPLEMENTOS, "fotos RAW e outras imagens (ImageMagick)"),
+    "fonte": ("fonte", COMPLEMENTOS, "fontes de letra"),
+    "assimp": ("assimp", COMPLEMENTOS, "modelos 3D"),
+    "mdb-export": ("mdb-export", COMPLEMENTOS, "bancos do Access"),
+    "fluidsynth": ("fluidsynth", COMPLEMENTOS, "músicas MIDI"),
+    "openmpt123": ("openmpt123", COMPLEMENTOS, "músicas de tracker (MOD, XM, S3M, IT)"),
 }
 
 # O que se pode pedir: um destino, e o arquivo final dele em pronto/.
@@ -110,8 +123,17 @@ DESTINOS = {
     "wasm": ("WebAssembly", "um módulo .wasm"),
     "jar": ("Programa Java", "um arquivo .jar"),
     "mp4": ("Vídeo MP4", "um arquivo .mp4"), "webm": ("Vídeo WebM", "um arquivo .webm"),
-    "mp3": ("Som MP3", "um arquivo .mp3"), "ogg": ("Som OGG", "um arquivo .ogg"), "wav": ("Som WAV", "um arquivo .wav"),
+    "mp3": ("Som MP3", "um arquivo .mp3"), "ogg": ("Som OGG", "um arquivo .ogg"), "wav": ("Som WAV", "um arquivo .wav"), "m4a": ("Som M4A", "um arquivo .m4a"),
+    "flac": ("Som FLAC", "um .flac, sem perder qualidade"), "gif": ("GIF animado", "um arquivo .gif"), "webp": ("Imagem WebP", "um .webp, mais leve"),
     "png": ("Imagem PNG", "um arquivo .png"), "jpg": ("Imagem JPEG", "um arquivo .jpg"),
+    "pdf": ("Documento PDF", "um arquivo .pdf"), "docx": ("Documento do Word", "um .docx que se edita"), "epub": ("Livro EPUB", "um arquivo .epub"),
+    "txt": ("Texto puro", "um arquivo .txt"), "html": ("Página HTML", "um .html só, com as imagens dentro"), "md": ("Texto Markdown", "um arquivo .md"),
+    "xlsx": ("Planilha do Excel", "um arquivo .xlsx"), "csv": ("Tabelas CSV", "um .csv para cada tabela"), "pptx": ("Apresentação do PowerPoint", "um arquivo .pptx"),
+    "svg": ("Desenho SVG", "um arquivo .svg"), "sql": ("Banco em SQL", "os comandos que refazem o banco"), "json": ("Dados JSON", "um arquivo .json"),
+    "glb": ("Modelo 3D GLB", "um .glb, que os motores de jogo abrem"), "obj": ("Modelo 3D OBJ", "o modelo e os materiais dele"),
+    "stl": ("Modelo para impressora 3D", "um arquivo .stl"), "fbx": ("Modelo 3D FBX", "um arquivo .fbx"),
+    "ttf": ("Fonte TrueType", "um .ttf, que tudo abre"), "woff2": ("Fonte para sites", "um arquivo .woff2"),
+    "srt": ("Legenda SRT", "um arquivo .srt"), "vtt": ("Legenda para sites", "um arquivo .vtt"), "ass": ("Legenda ASS", "um .ass, com cores e posições"),
     "legenda": ("Legendas em português", "as falas ouvidas aqui mesmo, traduzidas e no tempo certo, em .srt"),
     "limpa": ("Refazer do zero", "a ficha do original e um projeto novo que já abre, sem abrir o código dele"),
 }
@@ -192,6 +214,10 @@ def dica_ferramenta(nome):
 
 def python3():
     return "/opt/venv/bin/python3" if os.access("/opt/venv/bin/python3", os.X_OK) else sys.executable
+
+
+def nome_arquivo(nome):
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", nome).strip(". ")[:80] or "saida"
 
 
 def tamanho_legivel(n):

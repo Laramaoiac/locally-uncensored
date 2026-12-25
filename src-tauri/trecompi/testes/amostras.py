@@ -25,6 +25,8 @@ ROOTFS = os.path.join(os.path.dirname(AQUI), "rootfs")
 sys.path.insert(0, ROOTFS)
 import formatos  # noqa: E402
 
+import escritorio  # noqa: E402
+
 MODELO = os.path.join(ROOTFS, "modelo-web.apk")
 # Uma fala de verdade, em domínio público: 11 s do discurso de posse do Kennedy, de 1961.
 DISCURSO = ("https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/542437c29cc5273cfd29e25c77696f2b349badd7/jfk.wav",
@@ -533,10 +535,11 @@ def criar(pasta):
             t.addfile(i, io.BytesIO(v))
     solta("pasta-do-site", site)
     grava("bola.png", bola())
+    escritorio.criar(pasta, bola())
     grava("apito.wav", formatos.wav(b"".join(struct.pack("<h", int(12000 * (1 if i // 25 % 2 else -1))) for i in range(22050))))
     grava("nada.wasm", b"\0asm\1\0\0\0")
     if shutil.which("ffmpeg"):
-        for n, v in (("clipe.avi", ["-c:v", "mpeg4", "-c:a", "mp3"]), ("animado.gif", ["-an"])):
+        for n, v in (("clipe.avi", ["-c:v", "mpeg4", "-c:a", "mp3"]), ("animado.gif", ["-an"]), ("mudo.avi", ["-c:v", "mpeg4", "-an"])):
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=1", "-f", "lavfi", "-i",
                             "sine=frequency=440:duration=1", *v, j(n)], check=True, stdin=subprocess.DEVNULL)
         for n in ("som.adx", "sons/fase1.adx", "sons/efeitos/pulo.adx"):

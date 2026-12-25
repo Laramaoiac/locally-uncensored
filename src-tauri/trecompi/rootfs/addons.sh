@@ -60,9 +60,9 @@ DUMPER7_NDK_SHA256=dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa5
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
   dumper7
-  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas clonar mpv
+  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas clonar documentos mpv
   gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
-  zig decompilar apks ffdec modelos
+  zig decompilar apks ffdec modelos windows
   motor"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
@@ -129,11 +129,12 @@ declare -A ADDON_DEPS=(
   [pince]="apt apt2" [graficos]="apt apt2" [rr]="apt apt2" [bpf]="apt apt2" [imhex]="apt apt2" [love]="apt apt2"
   [easyrpg]="apt apt2" [scummvm]="apt apt2" [retroarch]="apt apt2"
   [midia]="apt apt2 ffmpeg" [legendas]="apt apt2 ffmpeg" [mpv]="apt apt2 ffmpeg" [clonar]="apt apt2"
+  [documentos]="apt apt2"
   [depurar]="apt gdb rastreio"
   [tela]=apt2
   [motor]="apt zig"
   # Só baixam ou copiam: nada do sistema entra na peça.
-  [repos2]="" [zig]="" [apks]="" [ffdec]="" [modelos]=""
+  [repos2]="" [zig]="" [apks]="" [ffdec]="" [modelos]="" [windows]=""
 )
 
 # Os que continuam só como código depois dos complementos, e por quê.
@@ -1050,7 +1051,7 @@ addon_motor() {
   mkdir -p "$dest" "$t"
   # Um por um: a chave da peça só vê os arquivos escritos por extenso.
   install -m 755 "$HERE/motor.py" "$dest/"
-  install -m 644 "$HERE/nucleo.py" "$HERE/esforco.py" "$HERE/diario.py" "$HERE/identidade.py" "$HERE/receitas.py" "$HERE/fontes.py" "$HERE/destinos.py" "$HERE/modulos.py" \
+  install -m 644 "$HERE/nucleo.py" "$HERE/esforco.py" "$HERE/diario.py" "$HERE/identidade.py" "$HERE/receitas.py" "$HERE/fontes.py" "$HERE/documentos.py" "$HERE/destinos.py" "$HERE/modulos.py" \
     "$HERE/provas.py" "$HERE/plano.py" "$HERE/formatos.py" "$HERE/apk.py" "$HERE/jogos.py" "$HERE/windows.py" "$HERE/pacotes.py" "$HERE/limpa.py" "$HERE/clone.py" "$HERE/porte.py" "$HERE/cerebro.py" "$HERE/cerebro.pesos" \
     "$HERE/compat.h" "$HERE/console.html" "$HERE/modelo-web.apk" "$HERE/injetor.dex" "$dest/"
   wrapper motor "exec /opt/venv/bin/python3 -I $dest/motor.py \"\$@\""

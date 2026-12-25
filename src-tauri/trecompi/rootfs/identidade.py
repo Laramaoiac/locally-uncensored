@@ -9,6 +9,7 @@ import tarfile
 import time
 import zipfile
 
+import documentos
 import formatos
 import windows
 from formatos import HERMES_MAGIC, u16, u32, versao_pyc
@@ -197,8 +198,28 @@ COMUNS = (  # posição, marca, nome, que mídia é (o ffmpeg converte)
     (4, b"ftyp", "Vídeo MP4", "video"), (8, b"AVI ", "Vídeo AVI", "video"), (0, b"\x1a\x45\xdf\xa3", "Vídeo Matroska/WebM", "video"),
     (0, b"FLV\1", "Vídeo FLV", "video"), (0, b"\x30\x26\xb2\x75\x8e\x66\xcf\x11", "Vídeo WMV", "video"), (0, b"\0\0\1\xba", "Vídeo MPEG", "video"),
     (0, b"\0\0\1\xb3", "Vídeo MPEG", "video"), (4, b"moov", "Vídeo MOV", "video"), (4, b"mdat", "Vídeo MOV", "video"),
-    (0, b"MThd", "Música MIDI", None), (0, b"%PDF", "Documento PDF", None), (0, b"SQLite format 3", "Banco de dados SQLite", None),
-    (0, b"\0\1\0\0\0", "Fonte TrueType", None), (0, b"OTTO", "Fonte OpenType", None))
+    *documentos.MARCAS)
+# Mídia que só a extensão distingue: (nome, mídia).
+POR_NOME = {".mka": ("Som Matroska", "som"), ".wma": ("Som WMA", "som"), ".mp3": ("Som MP3", "som"), ".aac": ("Som AAC", "som"), ".opus": ("Som Opus", "som"),
+            ".mpg": ("Vídeo MPEG", "video"), ".mpeg": ("Vídeo MPEG", "video"), ".3gp": ("Vídeo 3GP", "video"), ".tga": ("Imagem TGA", "imagem"), ".pcx": ("Imagem PCX", "imagem")}
+LOGO_GB, LOGO_GBA = b"\xce\xed\x66\x66\xcc\x0d\x00\x0b", b"\x24\xff\xae\x51\x69\x9a\xa2\x21"
+CARTUCHOS = (  # posição, marca, o que é
+    (0, b"NES\x1a", "Cartucho de Nintendinho (NES)"), (0, b"FDS\x1a", "Disquete de Famicom"), (0x104, LOGO_GB, "Cartucho de Game Boy"), (4, LOGO_GBA, "Cartucho de Game Boy Advance"),
+    (0xC0, LOGO_GBA, "Cartucho de Nintendo DS"), (0x100, b"NCSD", "Cartucho de Nintendo 3DS"), (0x100, b"SEGA 32X", "Cartucho de Mega Drive 32X"),
+    (0x100, b"SEGA MEGA DRIVE", "Cartucho de Mega Drive"), (0x100, b"SEGA GENESIS", "Cartucho de Mega Drive"), *((p, b"TMR SEGA", "Cartucho de Master System") for p in (0x7FF0, 0x3FF0, 0x1FF0)),
+    (1, b"ATARI7800", "Cartucho de Atari 7800"), (0, b"LYNX\0", "Cartucho de Atari Lynx"), (0, b"COPYRIGHT BY SNK", "Cartucho de Neo Geo Pocket"),
+    (0x1C, b"\xc2\x33\x9f\x3d", "Disco de GameCube"), (0x18, b"\x5d\x1c\x9e\xa3", "Disco de Wii"), (0, b"WBFS", "Disco de Wii (WBFS)"), (0, b"RVZ\1", "Disco de GameCube ou Wii (RVZ)"),
+    (0, b"SEGA SEGAKATANA", "Disco de Dreamcast"), (0x10, b"SEGA SEGASATURN", "Disco de Saturn"), (0, b"SEGA SEGASATURN", "Disco de Saturn"), (0x10, b"SEGADISCSYSTEM", "Disco de Sega CD"),
+    (0, b"SEGADISCSYSTEM", "Disco de Sega CD"), (0, b"CISO", "Disco de PSP (CSO)"), (0, b"MComprHD", "Disco de videogame (CHD)"), (0, b"PS-X EXE", "Programa de PlayStation"))
+CARTUCHOS_EXT = {".sfc": "Super Nintendo", ".smc": "Super Nintendo", ".sms": "Master System", ".gg": "Game Gear", ".pce": "PC Engine", ".a26": "Atari 2600", ".ws": "WonderSwan",
+                 ".wsc": "WonderSwan Color", ".vb": "Virtual Boy", ".col": "ColecoVision", ".gb": "Game Boy", ".gbc": "Game Boy Color", ".gba": "Game Boy Advance", ".smd": "Mega Drive"}
+PACOTES = (  # posição, marca, nome: o 7-Zip abre
+    (0, b"7z\xbc\xaf\x27\x1c", "7z"), (0, b"Rar!\x1a\x07", "RAR"), (0, b"\x1f\x8b", "gzip"), (0, b"\xfd7zXZ\x00", "xz"), (0, b"BZh", "bzip2"), (0, b"\x28\xb5\x2f\xfd", "zstd"),
+    (257, b"ustar", "tar"), (0, b"MSCF", "cab"), (0x8001, b"CD001", "ISO"), (0, b"\x04\x22\x4d\x18", "lz4"), (0, b"0707", "cpio"), (0, b"\xc7\x71", "cpio"),
+    (0, b"!<arch>\ndebian-binary", "pacote do Debian"), (0, b"\xed\xab\xee\xdb", "pacote RPM"), (0, b"xar!", "pacote do macOS"), (0, b"ITSF", "ajuda do Windows, CHM"),
+    (2, b"-lh", "LHA"), (0, b"\x60\xea", "ARJ"), (0, b"\x1f\x9d", "Unix Z"), (0, b"LZIP", "lzip"), (0, b"MSWIM\0\0\0", "imagem do Windows, WIM"),
+    (0, b"vhdxfile", "disco virtual VHDX"), (0, b"conectix", "disco virtual VHD"), (0x40, b"\x7f\x10\xda\xbe", "disco virtual VDI"), (3, b"NTFS    ", "partição NTFS"),
+    (0x36, b"FAT1", "partição FAT"), (0x52, b"FAT32", "partição FAT32"), (3, b"EXFAT   ", "partição exFAT"), (0x400, b"H+\0\4", "partição do macOS"))
 PECAS_JUNTAS = {"libil2cpp.so", "libapp.so", "libUE4.so", "libUnreal.so"}
 
 
@@ -258,7 +279,7 @@ def identificar(caminho, cerebro=None):
             b = f.read(1 << 16)
         # Texto puro, menos um arquivo inteiro escrito em base64.
         if b and not re.search(rb"[^\t\n\f\r\x1b -\xff]", b) and not re.fullmatch(rb"[A-Za-z0-9+/_\r\n-]{64,}=*\s*", b):
-            r.update(tipo="texto", nome="Texto")
+            r.update(tipo="texto", nome=documentos.CODIGOS.get(os.path.splitext(caminho)[1].lower()[1:], "Texto"))
             r["evidencias"].append("só letras e sinais")
     return r
 
@@ -402,10 +423,26 @@ def _pelo_cabecalho(caminho):
         r.update(tipo="som_jogo", nome=f"Som de jogo ({dono or ext[1:].upper()})", midia="som")
         r["evidencias"].append(f"marca {cab[:4].decode('latin-1').strip(chr(0))}" if dono else f"extensão {ext}")
         return r
-    for pos, magia, nome in ((0, b"7z\xbc\xaf\x27\x1c", "7z"), (0, b"Rar!\x1a\x07", "RAR"), (0, b"\x1f\x8b", "gzip"),
-                             (0, b"\xfd7zXZ\x00", "xz"), (0, b"BZh", "bzip2"), (0, b"\x28\xb5\x2f\xfd", "zstd"),
-                             (257, b"ustar", "tar"), (0, b"MSCF", "cab"), (0x8001, b"CD001", "ISO"),
-                             (0, b"\x04\x22\x4d\x18", "lz4")):
+    game = next((n for p, m, n in CARTUCHOS if cab[p:p + len(m)] == m), None)
+    if game or ext in CARTUCHOS_EXT and b"\0" in cab[:0x8000]:
+        r.update(tipo="cartucho", nome=(game or f"Cartucho de {CARTUCHOS_EXT[ext]}") + (" Color" if game == "Cartucho de Game Boy" and cab[0x143] & 0x80 else ""))
+        r["evidencias"].append("marca do console" if game else f"extensão {ext}")
+        return r
+    if cab[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        nome, midia = documentos.do_ole(caminho, ext)
+        r.update(**{"tipo": "arquivo"} if midia == "pacote" else {"tipo": "comum", "midia": midia}, nome=nome)
+        r["evidencias"].append("arquivo composto da Microsoft")
+        return r
+    if ext in (".cbr", ".cb7") and cab[:4] in (b"Rar!", b"7z\xbc\xaf"):
+        r.update(tipo="comum", nome=documentos.POR_EXTENSAO[ext[1:]][0], midia="quadrinhos")
+        r["evidencias"].append(f"extensão {ext}")
+        return r
+    fim = _fim(caminho, 512)
+    if fim[:4] == b"koly" or fim[:8] == b"conectix":
+        r.update(tipo="arquivo", nome="Arquivo compactado (" + ("imagem do macOS, DMG)" if fim[:4] == b"koly" else "disco virtual VHD)"))
+        r["evidencias"].append("marca no fim do arquivo")
+        return r
+    for pos, magia, nome in PACOTES:
         if cab[pos:pos + len(magia)] == magia:
             r.update(tipo="arquivo", nome=f"Arquivo compactado ({nome})")
             r["evidencias"].append(nome)
@@ -414,15 +451,28 @@ def _pelo_cabecalho(caminho):
         if cab[pos:pos + len(magia)] == magia and (magia != b"BM" or u32(cab, 2) in (tam, 0) and cab[6:10] == b"\0\0\0\0"):
             if magia == b"OggS" and b"theora" in cab[:4096]:
                 nome, midia = "Vídeo OGG", "video"
+            elif magia in (b"\x1a\x45\xdf\xa3", b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"):
+                nome, midia = POR_NOME.get(ext, (nome, midia))
+            elif magia == b"GIF8" and (b"NETSCAPE2.0" in cab[:1024] or cab.count(b"\x21\xf9\x04") > 1):
+                nome = "GIF animado"
             r.update(tipo="comum", nome=nome, midia=midia)
             r["evidencias"].append("formato aberto")
             return r
+    doc = documentos.do_texto(cab, ext)
+    if doc:
+        r.update(tipo="comum", nome=doc[0], midia=doc[1])
+        r["evidencias"].append(f"extensão {ext}" if ext[1:] in documentos.POR_EXTENSAO else "pelo começo do texto")
+        return r
     if len(cab) > 4 and cab[0] == 0xFF and cab[1] & 0xE6 in (0xE2, 0xE0) and cab[2] >> 4 not in (0, 15) and ext in (".mp3", ".mp2", ".aac"):
         r.update(tipo="comum", nome="Som MP3" if ext != ".aac" else "Som AAC", midia="som")
         r["evidencias"].append("quadro MPEG")
         return r
-    if ext in (".mp3", ".aac", ".mpg", ".mpeg", ".ts", ".3gp", ".wma", ".opus", ".tga", ".pcx"):
-        r.update(tipo="comum", nome=f"Mídia {ext[1:].upper()}", midia="som" if ext in (".mp3", ".aac", ".wma", ".opus") else "imagem" if ext in (".tga", ".pcx") else "video")
+    if any(cab[p:p + 1] == b"\x47" and all(cab[p + passo * i:p + passo * i + 1] == b"\x47" for i in range(1, 5)) for p, passo in ((0, 188), (4, 192))):
+        r.update(tipo="comum", nome="Vídeo MPEG-TS", midia="video")
+        r["evidencias"].append("pacotes de 188 bytes")
+        return r
+    if ext in POR_NOME:
+        r.update(tipo="comum", nome=POR_NOME[ext][0], midia=POR_NOME[ext][1])
         r["evidencias"].append(f"extensão {ext}")
         return r
     r["evidencias"].append(f"início: {cab[:16].hex(' ')}")
@@ -511,6 +561,9 @@ def identificar_zip(caminho, ext):
             r.update(tipo="love", nome="Jogo LÖVE (.love)", motor_jogo="love")
             ev = ["main.lua"]
         else:
+            doc = documentos.do_zip(nomes, lambda n, k: ler_entrada(z, n, k), ext)
+            if doc:
+                return {**r, "tipo": "comum", "nome": doc[0], "midia": doc[1], "evidencias": ["documento com zip por dentro"]}
             r["evidencias"] = [f"{len(nomes)} entradas"]
             return _com_palpite(r, nomes, lambda n: ler_entrada(z, n, 1 << 16))
         r["evidencias"] = ev
