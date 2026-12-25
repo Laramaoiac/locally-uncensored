@@ -279,7 +279,7 @@ CASOS = [("escritorio/" + c[0], *c[1:]) for c in (
     ("cubo.obj", "glb", "automatico", pontos("glb", 8), "assimp"),
     ("cubo.stl", "obj", "automatico", pontos("obj", 8), "assimp"),
     ("agenda.sqlite", "csv", "automatico", diz("csv", "João,41", "Conceição,37"), ""),
-    ("agenda.sqlite", "sql", "automatico", diz("sql", "'João',41"), ""),
+    ("agenda.sqlite", "sql", "automatico", diz("sql", "'João',41"), "duas-barras"),
     ("fala.srt", "vtt", "automatico", diz("vtt", "WEBVTT", "Olá, João!"), "ffmpeg"),
     ("fala.srt", "txt", "automatico", diz("txt", "Olá, João! Até amanhã."), "ffmpeg"),
     ("escala.mid", "mp3", "automatico", dura("mp3", 1.5, 12), "fluidsynth ffmpeg"),

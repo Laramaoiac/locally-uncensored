@@ -79,6 +79,27 @@ class Pool:
                 p.textos.append(bytes(b[q:q + 2 * t]).decode("utf-16-le", "surrogatepass"))
         return p, tam
 
+    def spans(self):
+        """{texto: [(marca, primeira letra, última)]}: os pedaços em negrito, com link… Tudo em números do pool e letras de 16 bits."""
+        r = {}
+        for i, o in enumerate(self.estilos):
+            r[i] = []
+            while o + 12 <= len(self.dados_estilos) and (nome := struct.unpack_from("<I", self.dados_estilos, o)[0]) != 0xFFFFFFFF:
+                r[i].append((nome, *struct.unpack_from("<II", self.dados_estilos, o + 4)))
+                o += 12
+        return r
+
+    def por_spans(self, spans):
+        if not self.estilos:
+            return
+        dados = bytearray()
+        for i in range(len(self.estilos)):
+            self.estilos[i] = len(dados)
+            for x in spans.get(i, ()):
+                dados += struct.pack("<III", *x)
+            dados += b"\xff" * 4
+        self.dados_estilos = bytes(dados) + b"\xff" * 8
+
     def gravar(self):
         corpo, offs = bytearray(), []
         for t in self.textos:
@@ -348,6 +369,42 @@ class Manifesto(XmlBinario):
 # ─── tabela de recursos ─────────────────────────────────────────────────────
 
 
+PLURAIS = {0x01000004: "other", 0x01000005: "zero", 0x01000006: "one", 0x01000007: "two", 0x01000008: "few", 0x01000009: "many"}
+
+
+def lingua_de(cfg):
+    """A língua de uma configuração de recursos (CFG vem sem o tamanho), como pt-BR, ou None."""
+    def abre(a, b, base):
+        if a & 0x80:  # três letras em 16 bits
+            return "".join(chr(base + x) for x in (b & 0x1F, b >> 5 | (a & 3) << 3, a >> 2 & 0x1F))
+        return bytes((a, b)).decode("latin-1").strip("\0")
+    li = abre(cfg[4], cfg[5], ord("a"))
+    if not li:
+        return None
+    escrita, pais = cfg[32:36].decode("latin-1").strip("\0"), abre(cfg[6], cfg[7], ord("0"))
+    return "-".join(filter(None, (li, escrita, pais)))
+
+
+def rotulo_de(cfg):
+    """O resto da configuração, só para uma pessoa distinguir (v26, land, sw600dp…)."""
+    r = []
+    def u16(o):
+        return struct.unpack_from("<H", cfg, o)[0] if len(cfg) >= o + 2 else 0
+    if u16(0):
+        r.append(f"mcc{u16(0)}")
+    if len(cfg) > 8 and cfg[8]:
+        r.append({1: "port", 2: "land"}.get(cfg[8], f"o{cfg[8]}"))
+    if u16(10):
+        r.append(f"{u16(10)}dpi")
+    if u16(26):
+        r.append(f"sw{u16(26)}dp")
+    if u16(28):
+        r.append(f"w{u16(28)}dp")
+    if u16(20):
+        r.append(f"v{u16(20)}")
+    return "-".join(r)
+
+
 class Tabela:
     """resources.arsc: o suficiente para trocar textos, o pacote e o ícone."""
 
@@ -427,6 +484,82 @@ class Tabela:
                             valor = self.pool.textos[struct.unpack_from("<I", self.b, e + tam_e + 4)[0]]
                         yield pos[0], pos[1], valor
                 q += tm
+
+    def _tipos(self):
+        """(id do pacote, id do tipo, nome do tipo, configuração, onde começa) de cada bloco de valores."""
+        for o, tcab, tam in self._pacotes():
+            pid = struct.unpack_from("<I", self.b, o + 8)[0]
+            nomes = Pool.ler(self.b, o + struct.unpack_from("<I", self.b, o + 268)[0])[0].textos
+            antes = struct.unpack_from("<I", self.b, o + 284)[0] if tcab >= 288 else 0
+            q, fim = o + tcab, o + tam
+            while q + 8 <= fim:
+                tipo, _, tm = struct.unpack_from("<HHI", self.b, q)
+                if tm < 8:
+                    break
+                if tipo == 0x201:
+                    tid = self.b[q + 8]
+                    n = struct.unpack_from("<I", self.b, q + 20)[0]
+                    nome = nomes[tid - 1 - antes] if 0 < tid - antes <= len(nomes) else ""
+                    yield pid, tid, nome, bytes(self.b[q + 24:q + 20 + n]), q
+                q += tm
+
+    def _posicoes(self, q):
+        """(número da entrada, onde ela está) do bloco em Q."""
+        tc = struct.unpack_from("<H", self.b, q + 2)[0]
+        marca, (n, ini) = self.b[q + 9], struct.unpack_from("<II", self.b, q + 12)
+        for i in range(n):
+            if marca & 1:
+                eid, d = struct.unpack_from("<HH", self.b, q + tc + 4 * i)
+                yield eid, q + ini + 4 * d
+            elif marca & 2:
+                d = struct.unpack_from("<H", self.b, q + tc + 2 * i)[0]
+                if d != 0xFFFF:
+                    yield i, q + ini + 4 * d
+            else:
+                d = struct.unpack_from("<I", self.b, q + tc + 4 * i)[0]
+                if d != 0xFFFFFFFF:
+                    yield i, q + ini + d
+
+    def textos(self):
+        """(pacote, tipo, entrada, configuração, língua ou None, [(parte, onde está o número do texto, número)]) dos textos, plurais e listas."""
+        for pid, tid, nome, cfg, q in self._tipos():
+            if nome not in ("string", "plurals", "array"):
+                continue
+            lingua, rotulo = lingua_de(cfg), rotulo_de(cfg)
+            for eid, e in self._posicoes(q):
+                tam_e, flags = struct.unpack_from("<HH", self.b, e)
+                itens = []
+                if flags & 8:
+                    if flags >> 8 == TEXTO:
+                        itens.append((None, e + 4))
+                elif flags & 1:
+                    for k in range(struct.unpack_from("<I", self.b, e + 12)[0]):
+                        p = e + tam_e + 12 * k
+                        if self.b[p + 7] == TEXTO:
+                            ident = struct.unpack_from("<I", self.b, p)[0]
+                            itens.append((PLURAIS.get(ident, ident & 0xFFFF), p + 8))
+                elif self.b[e + tam_e + 3] == TEXTO:
+                    itens.append((None, e + tam_e + 4))
+                if itens:
+                    yield pid, tid, eid, rotulo, lingua, [(parte, p, struct.unpack_from("<I", self.b, p)[0]) for parte, p in itens]
+
+    def nomes(self):
+        """{(pacote, tipo, entrada): "string/app_name"}. Quando os nomes foram apagados, não há o que dizer."""
+        r, pools = {}, {}
+        for o, _, _ in self._pacotes():
+            pid = struct.unpack_from("<I", self.b, o + 8)[0]
+            pools[pid] = Pool.ler(self.b, o + struct.unpack_from("<I", self.b, o + 276)[0])[0].textos
+        vezes = {}
+        for pid, tid, tipo, _, q in self._tipos():
+            if tipo not in ("string", "plurals", "array"):
+                continue
+            for eid, e in self._posicoes(q):
+                tam_e, flags = struct.unpack_from("<HH", self.b, e)
+                k = tam_e if flags & 8 else struct.unpack_from("<I", self.b, e + 4)[0]
+                if k < len(pools[pid]) and (pid, tid, eid) not in r:
+                    r[pid, tid, eid] = n = f"{tipo}/{pools[pid][k]}"
+                    vezes[n] = vezes.get(n, 0) + 1
+        return {k: n for k, n in r.items() if vezes[n] == 1}
 
     def arquivos(self, resid):
         return [v for _, _, v in self._entradas(resid) if v]

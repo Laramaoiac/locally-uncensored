@@ -21,6 +21,7 @@ import zlib
 
 import apk
 import formatos
+import idioma
 import jogos
 import plano
 import provas
@@ -90,6 +91,7 @@ FERRAMENTAS = {
     "imhex": ("imhex", COMPLEMENTOS, "os campos do arquivo pelos padrões do ImHex"),
     "mediainfo": ("mediainfo", COMPLEMENTOS, "ficha técnica de vídeo e som"),
     "legendar": ("legendar", COMPLEMENTOS, "ouvir as falas e legendar em português"),
+    "traduzir": ("traduzir", COMPLEMENTOS, "traduzir textos entre 101 línguas, sem internet"),
     "clonar": ("clonar", COMPLEMENTOS, "copiar sites, repositórios e bibliotecas pelo endereço"),
     "soffice": ("soffice", COMPLEMENTOS, "documentos, planilhas e apresentações (LibreOffice)"),
     "pandoc": ("pandoc", COMPLEMENTOS, "documentos em Markdown, LaTeX, EPUB e outros"),
@@ -134,13 +136,41 @@ DESTINOS = {
     "stl": ("Modelo para impressora 3D", "um arquivo .stl"), "fbx": ("Modelo 3D FBX", "um arquivo .fbx"),
     "ttf": ("Fonte TrueType", "um .ttf, que tudo abre"), "woff2": ("Fonte para sites", "um arquivo .woff2"),
     "srt": ("Legenda SRT", "um arquivo .srt"), "vtt": ("Legenda para sites", "um arquivo .vtt"), "ass": ("Legenda ASS", "um .ass, com cores e posições"),
-    "legenda": ("Legendas em português", "as falas ouvidas aqui mesmo, traduzidas e no tempo certo, em .srt"),
+    "traduz": ("Traduzir para o {lingua}", "o mesmo arquivo, com os textos em {lingua}"),
+    "legenda": ("Legendas em {lingua}", "as falas ouvidas aqui mesmo, traduzidas e no tempo certo, em .srt"),
     "limpa": ("Refazer do zero", "a ficha do original e um projeto novo que já abre, sem abrir o código dele"),
 }
 
 
-def nome_destino(d):
-    return DESTINOS[d][0] if d in DESTINOS else f"Módulo {d.split(':')[1]}"
+def pasta_do_aparelho():
+    """Onde ficam as coisas que têm de sobreviver a uma reinstalação do Linux local."""
+    base = "/workspace" if os.path.isdir("/workspace") and os.access("/workspace", os.W_OK) else os.path.expanduser("~")
+    return os.path.join(base, ".trecompi")
+
+
+def chave():
+    """A chave que assina os APKs, criada uma vez neste aparelho."""
+    return apk.Chave.do_aparelho(os.environ.get("MOTOR_CHAVE") or os.path.join(pasta_do_aparelho(), "chave-apk.json"))
+
+
+def lingua_da_mesa():
+    """A língua em que a mesa entrega: a do `motor lingua`, ou o português do Brasil."""
+    c = os.environ.get("MOTOR_LINGUA")
+    if not c:
+        try:
+            with open(os.path.join(pasta_do_aparelho(), "lingua"), encoding="utf-8") as f:
+                c = f.read(80)
+        except (OSError, UnicodeDecodeError):
+            c = ""
+    return idioma.achar(c) or idioma.PADRAO
+
+
+def nome_destino(d, lingua=None):
+    return DESTINOS[d][0].format(lingua=idioma.nome(lingua or lingua_da_mesa())) if d in DESTINOS else f"Módulo {d.split(':')[1]}"
+
+
+def descricao_destino(d, lingua=None):
+    return DESTINOS[d][1].format(lingua=idioma.nome(lingua or lingua_da_mesa()))
 
 
 JA_COMPRIMIDO = apk.SEM_COMPRESSAO + (".webp", ".zip", ".apk", ".jar", ".gz", ".xz", ".7z", ".obb", ".unity3d", ".bundle", ".webm")
@@ -185,10 +215,19 @@ def achar(nome):
     return shutil.which(espec)
 
 
-def voz_aqui():
-    """O legendar já baixou um modelo que ouve? (portes/legendas/modelos.py)"""
+def _modelo_aqui(*nomes):
+    """Algum destes modelos já foi baixado? (portes/legendas/modelos.py)"""
     p = os.environ.get("LEGENDAR_MODELOS") or ("/workspace/.modelos" if os.path.isdir("/workspace") else os.path.expanduser("~/.cache/trecompi-modelos"))
-    return any(os.path.isfile(os.path.join(p, m, "conferido.json")) for m in ("leve", "forte"))
+    return any(os.path.isfile(os.path.join(p, m, "conferido.json")) for m in nomes)
+
+
+def voz_aqui():
+    """O que ouve as falas já está no aparelho?"""
+    return _modelo_aqui("leve", "forte")
+
+
+def tradutor_aqui():
+    return _modelo_aqui("tradutor", "ingles", "linguas-leve")
 
 
 def do_sdk(nome):
@@ -228,7 +267,7 @@ def tamanho_legivel(n):
     return str(n)
 
 
-UM_SO = {"arquivos": "arquivo", "imagens": "imagem", "sons": "som", "pacotes": "pacote", "recursos": "recurso", "quadros": "quadro", "scripts": "script",
+UM_SO = {"arquivos": "arquivo", "textos": "texto", "imagens": "imagem", "sons": "som", "pacotes": "pacote", "recursos": "recurso", "quadros": "quadro", "scripts": "script",
          "passos": "passo", "entradas": "entrada", "APKs": "APK"}
 
 
@@ -388,6 +427,7 @@ class Nucleo:
     sem_codigo = False  # o APK de origem só tem recursos
     vazio = False  # o trabalho foi feito inteiro, e o arquivo não tinha o que se pediu
     nome = None  # o dos arquivos prontos, se não for o do original
+    falando = None  # a língua para que os textos já foram traduzidos
 
     def __init__(self, alvo, saida, completo=False, reempacotar=True, eventos=False, destino=None, memoria=None, esforco=None, diario=None):
         self.alvo, self.saida, self.completo, self.reemp, self.eventos = alvo, saida, completo, reempacotar, eventos
@@ -638,6 +678,10 @@ class Nucleo:
                 e.travou, rc = vigia.travou, 124
         return rc
 
+    def disse(self, palavra):
+        """As linhas "PALAVRA: …" que o comando da última etapa escreveu, como frases."""
+        return [t[0].upper() + t[1:] + "." * (t[-1] not in ".!?") for t in re.findall(rf"^{palavra}: (.+)$", ler_texto(os.path.join(self.saida, self.etapas[-1].log or "")), re.M)]
+
     def matar_filho(self):
         p = self.filho
         if p and p.poll() is None:
@@ -777,14 +821,15 @@ class Nucleo:
                         base = p if so_uma else self.saida if p.startswith(self.saida + os.sep) else os.path.dirname(p)
                         for c in [p] if os.path.isfile(p) else sorted(os.path.join(r, a) for r, _, fs in os.walk(p) if ".git" not in r.split(os.sep) for a in fs):
                             nome = os.path.relpath(c, base)
-                            if os.path.isfile(c) and not os.path.islink(c) and nome not in z.NameToInfo:
+                            # Um atalho pode apontar para fora do que foi pedido; os da pasta de trabalho fui eu que fiz.
+                            if os.path.isfile(c) and (not os.path.islink(c) or c.startswith(os.path.join(self.saida, ".trabalho", ""))) and nome not in z.NameToInfo:
                                 z.write(c, nome, zipfile.ZIP_STORED if c.lower().endswith(JA_COMPRIMIDO) else None)
                                 n += 1
                 if not n:
                     os.remove(dest)
                     raise Falha("nada saiu para esse destino")
                 return f"{n} arquivos em pronto/{os.path.basename(dest)} ({tamanho_legivel(os.path.getsize(dest))})"
-            if self.interna("pronto", f"Juntar num arquivo só: {nome_destino(d)}", compactar, saida="pronto"):
+            if self.interna("pronto", f"Juntar num arquivo só: {nome_destino(d, self.lingua)}", compactar, saida="pronto"):
                 prontos = [{"tipo": d, "caminho": self.rel(dest), "bytes": os.path.getsize(dest)}]
         return self.conferir(prontos)
 
@@ -797,7 +842,7 @@ class Nucleo:
             for p in prontos:
                 c = os.path.join(self.saida, p["caminho"])
                 try:
-                    p["nome"] = self.nomes.get(c) or nome_destino(p["tipo"])
+                    p["nome"] = self.nomes.get(c) or nome_destino(p["tipo"], self.lingua)
                     p["conferido"] = provas.conferir(c, self.alvos.get(c), self.sem_codigo)
                     p["sha256"] = provas.sha256(c)
                     bons.append(p)
@@ -812,9 +857,12 @@ class Nucleo:
             self.interna("conferir", "Conferir o arquivo pronto", olhar)
         return bons
 
-    def nome_base(self):
-        n = self.nome or os.path.splitext(os.path.basename(self.alvo.rstrip("/")))[0]
-        return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", n)[:80] or "saida"
+    def titulo(self):
+        return self.nome or os.path.splitext(os.path.basename(self.alvo.rstrip("/")))[0]
+
+    def nome_base(self, titulo=None):
+        """O nome dos arquivos prontos, sem a extensão: o de TITULO ou o do original, e a língua para que foi traduzido."""
+        return (re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", titulo or self.titulo())[:80] or "saida") + (f".{self.falando}" if self.falando else "")
 
     def relatorio(self, cancelado=False):
         for e in self.etapas:
@@ -851,7 +899,7 @@ class Nucleo:
                  "tamanho": os.path.getsize(self.alvo) if os.path.isfile(self.alvo) else None,
                  "tipo": ident["tipo"], "nome": ident["nome"], "motor_jogo": ident["motor_jogo"],
                  "motor_nome": ident.get("motor_nome") or self.MOTORES.get(ident["motor_jogo"]), "evidencias": ident["evidencias"],
-                 "completo": self.completo, "destino": self.destino, "etapas": [e.json() for e in self.etapas],
+                 "completo": self.completo, "destino": self.destino, "lingua": self.lingua, "etapas": [e.json() for e in self.etapas],
                  "decisoes": self.decisoes, "pronto": prontos, "vazio": self.vazio, "refazer": self.refazer,
                  "esforco": self.esforco.json(), "aproveitados": self.diario.reusados,
                  "paridade": "pendente" if prontos else None, "plano": self.plano,
@@ -865,7 +913,7 @@ class Nucleo:
              "", f"Arquivo: {self.alvo}" + (f" ({tamanho_legivel(dados['tamanho'])})" if dados["tamanho"] else ""),
              f"Tipo: {ident['nome']}" + (f" · {dados['motor_nome']}" if dados["motor_nome"] else "")]
         if self.destino:
-            L.append(f"Pedido: {nome_destino(self.destino)}")
+            L.append(f"Pedido: {nome_destino(self.destino, self.lingua)}" + (f", em {idioma.nome(self.lingua)}" if self.lingua and "{lingua}" not in "".join(DESTINOS.get(self.destino, "")) else ""))
         if ident["evidencias"]:
             L.append("Como identifiquei: " + "; ".join(ident["evidencias"]))
         L += [f"Resultado: {nome_resultado}", f"Tempo: {duracao(fim - self.inicio)}"

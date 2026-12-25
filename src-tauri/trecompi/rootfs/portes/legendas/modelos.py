@@ -54,13 +54,13 @@ CATALOGO = {m.nome: m for m in (
         ("shared_vocabulary.json", 2796509, "7eb5d0ff184c6095c7c10f9911c0aea492250abd12854f9c3d787c64b1c6397e"),
         ("sentencepiece.bpe.model", 2423393, "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a"),
         ("config.json", 189, "4244772990e30069563e3ddfb4ad6dc95bdfd2ac3de667ea8858c9b0a8433fa8"))),
-    Modelo("linguas-forte", "M2M100 1.2B", "traduzir de outras línguas, com mais acerto", "MIT", _arquivos(
-        "jncraton/m2m100_1.2B-ct2-int8@e50078df6be13a88592b70ea42f4d74c2082e448",
-        ("model.bin", 1249655149, "c97df052a558895317312470e1ff7cb8eae5416f7ae16214a2983c6853dd3ce5"),
-        ("shared_vocabulary.json", 2796509, "7eb5d0ff184c6095c7c10f9911c0aea492250abd12854f9c3d787c64b1c6397e"),
-        ("sentencepiece.bpe.model", 2423393, "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a"),
-        ("config.json", 189, "4244772990e30069563e3ddfb4ad6dc95bdfd2ac3de667ea8858c9b0a8433fa8"))),
+    Modelo("tradutor", "Hy-MT3 1.8B", "traduzir de e para 101 línguas, com mais acerto", "Apache 2.0, Tencent", _arquivos(
+        "tencent/Hy-MT3-1.8B-GGUF@02969629feae5b30a9c084179517a5de188f8862",
+        ("Hy-MT3-1.8B-Q4_K_M.gguf", 1348432160, "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942"))),
 )}
+
+
+ANTIGOS = ("linguas-forte",)  # o que a bancada já não usa: sai quando o que ficou no lugar chega
 
 
 class Erro(Exception):
@@ -208,6 +208,9 @@ def baixar(m, diz=print):
                 json.dump({**ok, a.nome: a.sha}, f)
             os.replace(ficha + ".novo", ficha)
         diz(f"{m.titulo}: pronto e conferido")
+        if m.nome == "tradutor":
+            for velho in ANTIGOS:
+                shutil.rmtree(os.path.join(pasta(), velho), ignore_errors=True)
     return destino
 
 

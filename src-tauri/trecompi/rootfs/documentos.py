@@ -76,7 +76,8 @@ CODIGOS = {e: nome for exts, nome in {
     "asm s": "Código Assembly", "smali": "Código Smali", "sh bash zsh": "Roteiro de terminal", "bat cmd": "Roteiro do Windows (BAT)", "ps1": "Roteiro do PowerShell",
     "vert frag glsl hlsl shader cg fx": "Programa da placa de vídeo (shader)", "css scss sass less": "Estilo de página (CSS)", "sql": "Comandos de banco (SQL)",
     "json jsonc json5": "Dados JSON", "yaml yml": "Dados YAML", "toml": "Dados TOML", "xml plist manifest": "Dados XML", "ini cfg conf": "Configuração", "reg": "Registro do Windows",
-    "properties": "Textos de programa (Java)", "po pot": "Textos de programa (gettext)", "log": "Registro de programa", "ics": "Agenda (iCalendar)", "vcf": "Contatos (vCard)",
+    "properties": "Textos de programa (Java)", "po pot": "Textos de programa (gettext)", "strings": "Textos de programa (Apple)", "resx": "Textos de programa (.NET)",
+    "xlf xliff": "Textos para traduzir (XLIFF)", "arb": "Textos de programa (Flutter)", "rpy": "Código do Ren'Py", "log": "Registro de programa", "ics": "Agenda (iCalendar)", "vcf": "Contatos (vCard)",
     "eml": "E-mail", "torrent": "Torrent", "cue": "Índice de um CD", "diff patch": "Diferença entre arquivos"}.items() for e in exts.split()}
 NO_ZIP = (("word/document.xml", "Documento do Word", "documento"), ("xl/workbook.xml", "Planilha do Excel", "planilha"), ("xl/workbook.bin", "Planilha do Excel", "planilha"),
           ("ppt/presentation.xml", "Apresentação do PowerPoint", "slides"), ("visio/document.xml", "Desenho do Visio", "desenho"), ("3D/3dmodel.model", "Modelo 3D (3MF)", "modelo3d"),
@@ -168,6 +169,8 @@ def do_texto(cab, ext):
 # ─── converter ──────────────────────────────────────────────────────────────
 
 ABERTAS = {"documento", "planilha", "slides", "desenho", "livro", "quadrinhos", "pdf", "paginas", "fonte", "modelo3d", "banco", "legendas", "musica"}
+# Em que formato se troca o texto de cada tipo que não dá para editar como está.
+ABERTO = {"documento": "docx", "planilha": "xlsx", "slides": "pptx", "livro": "epub", "pdf": "docx", "paginas": "docx", "legendas": "srt"}
 # O que o Pandoc lê: extensão → nome que ele dá.
 PANDOC = {"md": "markdown", "markdown": "markdown", "rst": "rst", "tex": "latex", "latex": "latex", "org": "org", "ipynb": "ipynb", "textile": "textile", "typ": "typst", "opml": "opml",
           "fb2": "fb2", "epub": "epub", "docx": "docx", "odt": "odt", "rtf": "rtf", "html": "html", "xhtml": "html"}
@@ -223,7 +226,7 @@ class Oficina:
     """Os programas da peça `documentos`; tudo o que eles dizem vai para o log da etapa."""
 
     def __init__(self, motor, log):
-        self.log, self.pasta, self.nome, self.fios = log, motor.soltar("documento"), motor.nome_base(), motor.fios()
+        self.log, self.pasta, self.nome, self.fios = log, motor.soltar("documento"), motor.titulo(), motor.fios()
 
     def novo(self, nome):
         return os.path.join(self.pasta, nome)
@@ -319,7 +322,16 @@ class Documentos:
     """As receitas de tudo o que não é programa, jogo nem pacote."""
 
     def converter_aberto(self, alvo, ident, d):
-        """Leva ALVO ao formato D, pelo caminho que der certo."""
+        """Entrega ALVO no formato D, na língua pedida se for um texto."""
+        novo = alvo
+        if self.lingua and ident["midia"] in ABERTO:
+            novo, ident = self.documento_traduzido(alvo, ident)
+        feito = self.um_so([novo], d) if novo != alvo and novo.lower().endswith("." + d) else self.levar(novo, ident, d)
+        if feito:
+            self.saiu(d, feito)
+
+    def levar(self, alvo, ident, d, pronto=True):
+        """Leva ALVO ao formato D, pelo caminho que der certo. PRONTO: o que sair já é o arquivo final, e não o de uma etapa do meio."""
         caminhos = self.caminhos(alvo, ident["midia"], os.path.splitext(alvo)[1].lower()[1:], d)
         if not caminhos:
             return self.manual(f"{ident['nome']} não vira {d.upper()}.")
@@ -327,14 +339,13 @@ class Documentos:
         def rota(k, nome, func, *precisa):
             def f(log):
                 feitos = func(Oficina(self, log))
-                r[:] = [self.um_so([feitos] if isinstance(feitos, str) else feitos, d)]
+                feitos = [feitos] if isinstance(feitos, str) else feitos
+                r[:] = [self.um_so(feitos, d) if pronto else feitos[0]]
                 return tamanho_legivel(os.path.getsize(r[0]))
-            return Rota(k, nome, lambda: self.interna(k, f"Converter para {d.upper()} ({nome})", f, saida="pronto", principal=True, precisa=precisa, com_log=True), 0,
+            return Rota(k, nome, lambda: self.interna(k, f"Converter para {d.upper()} ({nome})", f, saida="pronto" if pronto else None, principal=True, precisa=precisa, com_log=True), 0,
                         {"entrada": 1, "versao": 1, "interno": 1}, ultimo=k == "ocr")  # lido da foto, o texto perde as imagens e os títulos
         r = []
-        if self.resolver(f"{ident['midia']}-{d}", [rota(*c) for c in caminhos]):
-            self.saiu(d, r[0])
-        return None
+        return r[0] if self.resolver(f"{ident['midia']}-{d}", [rota(*c) for c in caminhos]) else None
 
     def tirar_imagens(self, alvo, ident):
         """As imagens, os sons, os vídeos e as fontes de dentro de um documento."""

@@ -563,6 +563,9 @@ class Fontes:
         def porque():
             linhas = [x for x in ler_bytes(os.path.join(self.saida, self.etapas[-1].log)).decode("utf-8", "replace").split("\n") if x.startswith("erro: ")]
             return linhas[-1][6:].capitalize() if linhas else None
+        if self.tabela is not None and os.path.isfile(ficha) and ler()["especie"] == "site":  # só os textos mudaram: a cópia é a mesma
+            self.voltar_ao_original()
+            return self.site_clonado(ler(), 0)
         if not self.externa("clonar", f"Copiar o que há em {url}", ["clonar", url, "--saida", pasta, *(x for p in zip(("--paginas", "--megas", "--navegador", "--minutos"), map(str, limites)) for x in p)],
                             precisa=["clonar"], cwd=self.saida, saida=pasta, sucesso=lambda: self.etapas[-1].rc in (0, 3) and os.path.isfile(ficha), aceita_rc=True,
                             resumo_ok=resumo, dica_falha=porque, rede="o clonar copia o que há no endereço"):
@@ -611,7 +614,10 @@ class Fontes:
         self.conhecer({**self.ident, "nome": f"Site: {jogo.nome}", "evidencias": [f"{c['paginas']} páginas"] + (["o navegador executou os programas da página"] if c["programa"] else [])})
         if self.destino == "limpa":
             return self.do_zero(jogo.raiz)
+        self.pasta_traduzida(jogo.raiz)
         self.rendeu("codigo", jogo.raiz)
+        if self.falando:
+            self.rendeu("traduz", jogo.raiz)
         self.jogo_em_apk(jogo.raiz, jogo)
         if c["fica_no_servidor"]:
             self.proximo(f"Fica no servidor do original, e a cópia não tem: {'; '.join(c['fica_no_servidor'])}. O APK do site ao vivo tem.")

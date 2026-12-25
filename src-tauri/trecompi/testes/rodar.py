@@ -22,6 +22,7 @@ import amostras
 import clonagem
 import escritorio
 import legendas
+import traducoes
 
 MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
 PASTA = os.path.abspath(sys.argv[1])
@@ -360,7 +361,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
 
 def ha(precisa):
     for f in precisa.split():
-        if f == "sem-rede":
+        if f in ("sem-rede", "duas-barras"):
             ok = True
         elif f == "@ruffle":
             ok = os.path.isdir(os.environ.get("MOTOR_RUFFLE_WEB", "/opt/bench/ruffle/web/selfhosted"))
@@ -389,7 +390,7 @@ def caso(c):
     saida = os.path.join(PASTA, "saidas", re.sub(r"\W+", "-", nome))
     shutil.rmtree(saida, ignore_errors=True)
     t0 = time.time()
-    r = subprocess.run([sys.executable, "-I", MOTOR, alvo, *(["--para", para] if para else []), *(["--sem-rede"] if "sem-rede" in precisa else []),
+    r = subprocess.run([sys.executable, "-I", MOTOR, "/" * ("duas-barras" in precisa) + alvo, *(["--para", para] if para else []), *(["--sem-rede"] if "sem-rede" in precisa else []),
                         "--saida", saida], env=AMBIENTE, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=900)
     t = time.time() - t0
@@ -653,7 +654,7 @@ def main():
         r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else []) + (paredes.result() if paredes else []) + \
             ([achados.result()] if achados else [])
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
-        for feitos in [ex.submit(m.tudo) for m, f in ((legendas, "legenda"), (clonagem, "clonar")) if not filtro or f in filtro]:
+        for feitos in [ex.submit(m.tudo) for m, f in ((legendas, "legenda"), (clonagem, "clonar"), (traducoes, "traduz")) if not filtro or f in filtro]:
             r += feitos.result()
     for nome, estado, porque, t in r:
         if estado != "ok" or os.environ.get("TESTES_TUDO"):

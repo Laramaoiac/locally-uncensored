@@ -277,6 +277,8 @@ def identificar(caminho, cerebro=None):
     if r["tipo"] == "desconhecido" and os.path.isfile(caminho):
         with open(caminho, "rb") as f:
             b = f.read(1 << 16)
+        if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            b = b.decode("utf-16", "ignore").encode("latin-1", "replace")
         # Texto puro, menos um arquivo inteiro escrito em base64.
         if b and not re.search(rb"[^\t\n\f\r\x1b -\xff]", b) and not documentos.EM_BASE64.fullmatch(b):
             r.update(tipo="texto", nome=documentos.CODIGOS.get(os.path.splitext(caminho)[1].lower()[1:], "Texto"))
@@ -324,6 +326,14 @@ def _pelo_cabecalho(caminho):
     if cab[:4] == b"\xca\xfe\xba\xbe":
         r.update(tipo="jar", nome="Classe Java")
         r["evidencias"].append("cabeçalho CAFEBABE de classe Java")
+        return r
+    if cab[:16] == bytes.fromhex("0e147475674a03fc4a15909dc3377f1b") or ext == ".locres":
+        r.update(tipo="texto", nome="Textos de um jogo da Unreal")
+        r["evidencias"].append(".locres")
+        return r
+    if cab[:4] == b"\x02\0\x0c\0" and u32(cab, 4) == tam:
+        r.update(tipo="texto", nome="Textos e ajustes de um app Android")
+        r["evidencias"].append("resources.arsc")
         return r
     if cab[:4] == b"FORM" and cab[8:12] == b"GEN8":
         r.update(tipo="gamemaker", nome="Dados de jogo GameMaker", motor_jogo="gamemaker")

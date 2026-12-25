@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import zipfile
 
+import idioma
 from formatos import seguro, u32
 from identidade import MIDIAS, SONS_JOGO_EXT, analisar_pasta, nomes_da_pasta
 from nucleo import Falha, Rota, achar, contar_arquivos, extrair_zip_seguro, ler_cabeca, ler_texto, tem_arquivos, voz_aqui
@@ -215,14 +216,14 @@ class Pacotes:
     # ── falas ──
 
     def legendas(self):
-        """As falas em português: de um som ou vídeo, direto; de um jogo, depois de tirar os sons dele."""
+        """As falas na língua pedida: de um som ou vídeo, direto; de um jogo, depois de tirar os sons dele."""
         if self.ident["tipo"] == "comum":
             return self.legendar_um([self.alvo])
-        self.destino = "recursos"
+        lingua, self.destino, self.lingua = self.lingua, "recursos", None  # os textos do jogo não importam aqui
         try:
             self.receita(self.alvo, self.ident)
         finally:
-            self.destino = "legenda"
+            self.destino, self.lingua = "legenda", lingua
         # Do que a receita avisou, aqui só interessa o que impediu de chegar nos sons.
         self.proximos, self.manuais = [(t, True) for t in self.trancados], len(self.trancados)
         lista = self.sons_do_jogo()
@@ -245,11 +246,11 @@ class Pacotes:
         pronto = self.dir("pronto")
         if not self.ouvir_falas(o_que, pronto):
             return
-        feitos = sorted((".legendado." not in n, not n.endswith(".pt-BR.srt"), n) for n in nomes_da_pasta(pronto))
+        feitos = sorted((".legendado." not in n, not n.endswith(f".{self.lingua}.srt"), n) for n in nomes_da_pasta(pronto))
         for sem_video, falada, n in feitos:
             self.saiu("legenda", os.path.join(pronto, n), nome="Vídeo com as legendas dentro" if not sem_video else "Legendas na língua falada" if falada else None)
         if not feitos[0][0]:
-            self.proximo("O vídeo legendado tem as duas legendas dentro: escolha a faixa em português no player. Para usar o .srt, deixe-o ao lado do vídeo, "
+            self.proximo(f"O vídeo legendado tem as duas legendas dentro: escolha a faixa em {idioma.nome(self.lingua)} no player. Para usar o .srt, deixe-o ao lado do vídeo, "
                          "com o mesmo nome.")
 
     def sons_do_jogo(self):
@@ -285,17 +286,14 @@ class Pacotes:
         def log():
             return ler_texto(os.path.join(self.saida, self.etapas[-1].log))
 
-        def erro():
-            m = re.findall(r"^erro: (.+)$", log(), re.M)
-            return m[-1][0].upper() + m[-1][1:] + "." if m else ""
-        if not self.externa("legendar", "Ouvir as falas e legendar em português (Whisper)", [
-                "legendar", *o_que, "--saida", out, "--modelo", lambda: "leve" if self.esforco.id < "N2" else "auto"], precisa=["legendar", "ffmpeg"], saida=out,
-                rede=None if voz_aqui() else "os modelos que ouvem e traduzem vêm do Hugging Face na primeira vez (de 0,5 a 1 GB)",
-                sucesso=lambda: self.etapas[-1].rc in (0, 3), aceita_rc=True, dica_falha=erro,
+        if not self.externa("legendar", f"Ouvir as falas e legendar em {idioma.nome(self.lingua)} (Whisper)", [
+                "legendar", *o_que, "--saida", out, "--para", self.lingua, "--modelo", lambda: "leve" if self.esforco.id < "N2" else "auto"], precisa=["legendar", "ffmpeg"], saida=out,
+                rede=None if voz_aqui() else "os modelos que ouvem e traduzem vêm do Hugging Face na primeira vez (de 0,5 a 2,2 GB)",
+                sucesso=lambda: self.etapas[-1].rc in (0, 3), aceita_rc=True, dica_falha=lambda: " ".join(self.disse("erro")[-1:]),
                 resumo_ok=lambda: re.findall(r"^\d+ frases? em .+$|^nenhuma fala em .+$", log(), re.M)[-1]):
             return False
-        for t in re.findall(r"^aviso: (.+)$", log(), re.M):
-            self.manual(t[0].upper() + t[1:] + ".")
+        for t in self.disse("aviso"):
+            self.manual(t)
         if self.etapas[-1].rc == 3:
             self.vazio = True
             self.proximo("Não ouvi nenhuma fala: não há o que legendar.")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""legendar: ouve as falas de um som, de um vídeo ou de uma pasta inteira e escreve as legendas em português do Brasil.
+"""legendar: ouve as falas de um som, de um vídeo ou de uma pasta inteira e escreve as legendas em português do Brasil, ou em outra de 101 línguas.
 
     legendar ARQUIVO|PASTA… [--saida PASTA] [--para pt-BR|nenhum|LÍNGUA] [--idioma LÍNGUA]
                             [--modelo auto|leve|forte|dono/nome] [--fios N]
@@ -7,7 +7,7 @@
     legendar baixar [NOME…]        baixa antes, para depois usar sem internet
     legendar apagar NOME|tudo
 
-De cada arquivo sai uma legenda .srt em português e uma na língua falada; de um vídeo pedido pelo nome, também uma
+De cada arquivo sai uma legenda .srt na língua pedida e uma na língua falada; de um vídeo pedido pelo nome, também uma
 cópia dele com as duas dentro. De uma pasta sai ainda a tabela legendas.csv, com cada frase, o tempo e a tradução.
 
 Os modelos vêm do huggingface.co na primeira vez. Depois disso nada sai do aparelho e nada precisa de internet.
@@ -28,15 +28,17 @@ import time
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, AQUI)
+if not os.path.exists(os.path.join(AQUI, "idioma.py")):  # no código-fonte ele mora com o motor
+    sys.path.append(os.path.join(AQUI, "..", ".."))
 
 import falas  # noqa: E402
+import idioma  # noqa: E402
 import modelos  # noqa: E402
+import traduzir as tradutores  # noqa: E402
 
 VERSAO = 1  # muda quando as mesmas entradas passam a dar outro texto: o que foi guardado antes deixa de valer
 VIDEOS = {"." + e for e in "mp4 m4v mov mkv webm avi wmv asf flv f4v mpg mpeg vob ts mts m2ts ogv 3gp 3g2 bik bk2 smk usm divx rm rmvb".split()}
 SONS = {"." + e for e in "wav mp3 ogg oga opus flac m4a m4b aac wma aif aiff ac3 eac3 dts mka amr caf au snd wv ape tta mp2 spx".split()}
-LINGUAS = {"en": "inglês", "ja": "japonês", "es": "espanhol", "de": "alemão", "fr": "francês", "it": "italiano", "ru": "russo", "zh": "chinês", "ko": "coreano",
-           "pt": "português", "pl": "polonês", "nl": "holandês", "tr": "turco", "ar": "árabe", "uk": "ucraniano", "sv": "sueco", "cs": "tcheco", "hi": "hindi"}
 NADA = 3  # não havia fala
 LOTE = 48  # arquivos por vez
 # Quanto de memória cada modelo de voz pede: o primeiro ouvinte e cada um dos outros, em MB.
@@ -48,7 +50,8 @@ def diz(texto=""):
 
 
 def lingua(c):
-    return LINGUAS.get(c, c)
+    """O nome da língua falada C. Quem ouve não sabe de que país é: o português e o chinês são um só."""
+    return {"pt": "português", "zh": "chinês"}.get(c) or idioma.nome(idioma.achar(c) or c)
 
 
 def quantos(n, um, varios):
@@ -57,14 +60,6 @@ def quantos(n, um, varios):
 
 def minutos(s):
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min" if s < 5400 else f"{s / 3600:.1f} h".replace(".", ",")
-
-
-def livre_mb():
-    try:
-        with open("/proc/meminfo", encoding="ascii") as f:
-            return next(int(x.split()[1]) for x in f if x.startswith("MemAvailable")) >> 10
-    except (OSError, StopIteration, ValueError):
-        return 2048
 
 
 # ─── o que legendar ─────────────────────────────────────────────────────────
@@ -191,7 +186,7 @@ def ouvir_fila(fila, modelo, idioma, fios):
             if quem is None:
                 pasta = modelos.baixar(modelo, diz)
                 base, cada = MEMORIA.get(modelo.nome, MEMORIA["forte"])
-                tarefas = max(1, min(4, fios // 2, 1 + (livre_mb() - base - 400) // cada)) if fios > 1 else 1
+                tarefas = max(1, min(4, fios // 2, 1 + (tradutores.livre_mb() - base - 400) // cada)) if fios > 1 else 1
                 quem = o.Ouvido(pasta, tarefas, max(1, fios // tarefas))
                 diz(f"ouvindo com o {modelo.titulo}")
                 agora = time.monotonic()
@@ -270,9 +265,8 @@ def separar(ouvidas):
     return r
 
 
-def traduzir(por_arquivo, para, forte, fios):
+def traduzir(por_arquivo, para, pedido, fios):
     """{(língua, frase): tradução}, e por que não saiu a das línguas que faltaram: {língua: motivo}."""
-    import tradutor
     alvo = para.split("-")[0].lower()
     juntas, r, nao = collections.defaultdict(list), {}, {}
     for fs in por_arquivo.values():
@@ -280,25 +274,10 @@ def traduzir(por_arquivo, para, forte, fios):
             if f.lingua != alvo:
                 juntas[f.lingua].append(f.original)
     for li, frases in sorted(juntas.items(), key=lambda x: -len(x[1])):
-        m = modelos.CATALOGO["ingles" if (li, para) == ("en", "pt-BR") else "linguas-forte" if forte else "linguas-leve"]
         try:
-            pasta = modelos.baixar(m, diz)
+            r.update({(li, f): t for f, t in tradutores.falas(frases, para, idioma.achar(li) or li, pedido, fios).items()})
         except modelos.Erro as x:  # o que foi ouvido não se perde
             nao[li] = str(x)
-            continue
-        if m.nome != "ingles" and not (tradutor.conhece(pasta, li) and tradutor.conhece(pasta, alvo)):
-            nao[li] = "o tradutor não conhece a língua"
-            continue
-        diz(f"traduzindo {quantos(len(frases), 'frase', 'frases')} do {lingua(li)} para o {'português do Brasil' if para == 'pt-BR' else lingua(alvo)}")
-        t = tradutor.Tradutor(pasta, li, alvo, 1, fios)
-        visto = [time.monotonic()]
-
-        def andou(n, total=len(set(frases)), visto=visto):
-            if time.monotonic() - visto[0] > 8 and n < total:
-                visto[0] = time.monotonic()
-                diz(f"  {n} de {total} frases")
-        r.update(zip([(li, f) for f in frases], t.traduzir(frases, andou)))
-        del t
         gc.collect()
     return r, nao
 
@@ -309,7 +288,8 @@ def nomes_de_saida(lista):
     return {a: os.path.splitext(n)[0] if vezes[os.path.splitext(n)[0].lower()] == 1 else n for a, n in lista}
 
 
-TRES = {"pt": "por", "en": "eng", "ja": "jpn", "es": "spa", "de": "ger", "fr": "fre", "it": "ita", "ru": "rus", "zh": "chi", "ko": "kor"}
+TRES = dict(zip("pt en ja es de fr it ru zh ko ar hi id tr vi pl nl uk th fa he el ro hu cs sv da nb fi".split(),
+                "por eng jpn spa ger fre ita rus chi kor ara hin ind tur vie pol dut ukr tha per heb gre rum hun cze swe dan nob fin".split()))
 
 
 def por_no_video(video, legendas, saida):
@@ -357,7 +337,7 @@ def escrever(lista, ouvidas, por_arquivo, feitas, para, saida, com_video):
         dentro = []
         if alvo and any(trad.values()):
             ls = falas.arrumar([x for f in fs for x in falas.legendas(f.palavras, trad[id(f)] or f.original, alvo)], dura)
-            dentro.append((f"{base}.{para}.srt", para, "Português (Brasil)" if para == "pt-BR" else lingua(alvo), ls))
+            dentro.append((f"{base}.{para}.srt", para, idioma.LINGUAS[para].propria, ls))
             porte.append((nome, ls))
         if falada != alvo or not dentro:
             ls = falas.arrumar([x for f in fs for x in falas.legendas(f.palavras, f.original, f.lingua)], dura)
@@ -392,7 +372,7 @@ def escolher(pedido):
     if pedido not in (None, "auto"):
         return modelos.achar(pedido)
     forte, leve = modelos.CATALOGO["forte"], modelos.CATALOGO["leve"]
-    cabe = livre_mb() > MEMORIA["forte"][0] + 900
+    cabe = tradutores.livre_mb() > MEMORIA["forte"][0] + 900
     if cabe and (not modelos.falta(forte) or modelos.falta(leve)):
         return forte
     return leve
@@ -406,7 +386,9 @@ def cmd_legendar(a):
         raise modelos.Erro("não há som nem vídeo aí dentro")
     pastas = [c for c in a.arquivos if os.path.isdir(c)]
     saida = a.saida or (os.path.join(os.getcwd(), "legendas") if not base else base if not pastas else base + "-legendas" if len(a.arquivos) == 1 else os.path.join(base, "legendas"))
-    para = "nenhum" if a.para.lower() in ("nenhum", "nada", "-") else "pt-BR" if a.para.lower().replace("_", "-") in ("pt", "pt-br") else a.para.lower()
+    para = "nenhum" if a.para.lower() in ("nenhum", "nada", "-") else idioma.achar(a.para)
+    if not para:
+        raise modelos.Erro(f'não conheço a língua "{a.para}": veja traduzir linguas')
     modelo = escolher(a.modelo)
     limpar_guardados()
     ouvidas = ouvir(lista, modelo, a.idioma, a.fios)
@@ -416,7 +398,7 @@ def cmd_legendar(a):
     if not n:
         diz(f"nenhuma fala em {quantos(len(lista), 'arquivo', 'arquivos')}")
         return NADA
-    feitas, nao = traduzir(por_arquivo, para, modelo.nome != "leve", a.fios) if para != "nenhum" else ({}, {})
+    feitas, nao = traduzir(por_arquivo, para, "leve" if a.modelo == "leve" else "auto", a.fios) if para != "nenhum" else ({}, {})
     saida = os.path.abspath(saida)
     os.makedirs(saida, exist_ok=True)
     prontos = escrever(lista, ouvidas, por_arquivo, feitas, para, saida, bool(a.arquivos) and not pastas)
@@ -446,7 +428,7 @@ def cmd_modelos(a):
 
 
 def cmd_baixar(a):
-    for n in a.nomes or [escolher(None).nome, "ingles"]:
+    for n in a.nomes or [escolher(None).nome, tradutores.escolher("auto", "pt-BR", "en")[0].nome]:
         m = modelos.achar(n)
         if modelos.falta(m):
             modelos.baixar(m, diz)
@@ -478,7 +460,7 @@ def main(argv):
         p.add_argument("--para", default="pt-BR")
         p.add_argument("--idioma")
         p.add_argument("--modelo")
-        p.add_argument("--fios", type=int, default=len(os.sched_getaffinity(0)))
+        p.add_argument("--fios", type=int, default=tradutores.nucleos())
     a = p.parse_args(argv[1:] if qual else argv)
     try:
         return comandos.get(qual, cmd_legendar)(a)

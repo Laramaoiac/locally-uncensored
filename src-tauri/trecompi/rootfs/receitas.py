@@ -33,10 +33,11 @@ from documentos import MIDIA, Documentos
 from fontes import Fontes
 from formatos import HERMES_MAGIC, seguro
 from identidade import FORA_FONTE, MOTORES, PECAS_JUNTAS, analisar_pasta, identificar, macho_cifrado, nomes_da_pasta, prioridade_abi
-from nucleo import (DUMPER7, HERMES_DEC, Falha, Nucleo, Pulada, Rota, achar, contar_arquivos, dica_ferramenta, extrair_tar_seguro,
-                    extrair_zip_seguro, ler_cabeca, nome_arquivo, porta_livre, python3, tamanho_legivel, tem_arquivos)
+from nucleo import (DUMPER7, HERMES_DEC, Falha, Nucleo, Pulada, Rota, achar, chave, contar_arquivos, dica_ferramenta, extrair_tar_seguro,
+                    extrair_zip_seguro, ler_cabeca, nome_arquivo, pasta_do_aparelho, porta_livre, python3, tamanho_legivel, tem_arquivos)
 from limpa import Limpa
 from pacotes import Pacotes
+from traducao import Traducao
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
 SEM_COMPLETO = 'Com "Completo" ligado o motor também '
@@ -49,17 +50,6 @@ future_builtins gdbm hotshot htmlentitydefs htmllib httplib ihooks imputil md5 m
 popen2 posixfile repr rfc822 robotparser sets sgmllib sha sre statvfs stringold strop thread tkFileDialog tkMessageBox toaiff ttk urllib2
 urlparse user xmlrpclib setuptools pkg_resources _distutils_hack pip wheel""".split())
 CORRIGIR = "Veja no log da etapa o arquivo e a linha que o apktool recusou, corrija em apktool/ e recompile de novo."
-
-
-def pasta_do_aparelho():
-    """Onde ficam as coisas que têm de sobreviver a uma reinstalação do Linux local."""
-    base = "/workspace" if os.path.isdir("/workspace") and os.access("/workspace", os.W_OK) else os.path.expanduser("~")
-    return os.path.join(base, ".trecompi")
-
-
-def chave():
-    """A chave que assina os APKs, criada uma vez neste aparelho."""
-    return apk.Chave.do_aparelho(os.environ.get("MOTOR_CHAVE") or os.path.join(pasta_do_aparelho(), "chave-apk.json"))
 
 
 def gravar(pasta, nome, dados):
@@ -79,7 +69,7 @@ def achar_todos(pasta, *sufixos):
     return sorted(os.path.join(r, a) for r, _, fs in os.walk(pasta) for a in fs if a.lower().endswith(sufixos))
 
 
-class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
+class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
     MOTORES = MOTORES
     aberta, tentou_windows = None, False  # a pasta que a receita abriu; o APK de Windows é tentado uma vez só
 
@@ -98,6 +88,8 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
             self.do_zero()
         elif self.destino == "legenda":
             self.legendas()
+        elif self.destino == "traduz":
+            self.traduzir()
         elif not (self.destino == "apk" and self.ident["tipo"] in ("pe", "clickteam") and self.windows_em_apk(self.alvo)):
             self.receita(self.alvo, self.ident)
             self.windows_em_apk(self.aberta or self.alvo)
@@ -109,6 +101,8 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
         self.refazer = r["refazer"]
         self.etapas = etapas[:self.refazer["desde"]]
         self.decisoes = [d for d in r["decisoes"] if d["n"] < self.refazer["desde"]]
+        if self.refazer["pasta"] == "textos":
+            return  # tudo é refeito
         for p in r["proximos"]:
             if p["texto"] != CORRIGIR:
                 self.proximo(p["texto"], p["manual"])
@@ -117,9 +111,11 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
                 self.saiu(p["tipo"], os.path.join(self.saida, p["caminho"]))
 
     def recompilar(self):
-        """Remonta o APK com o que foi mudado em apktool/."""
+        """Remonta o APK com o que foi mudado em apktool/, ou refaz a tradução com o que foi mudado em textos/textos.csv."""
         self.evento("inicio", revisao=self.REVISAO, arquivo=self.alvo, saida=self.saida, completo=self.completo, destino=self.destino, pid=os.getpid())
         self.conhecer(self.ident)
+        if self.refazer["pasta"] == "textos":
+            return self.montar_com_a_tabela()
         self.montar_apk(editado=True)
         return self.relatorio()
 
@@ -157,11 +153,19 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
             return
         pac = Pacote(partes)
         self.interna("info", "Ler o APK", lambda: self.info_apk(pac, base, ident), saida="info.txt")
+        if self.lingua:
+            novo = self.apk_traduzido(base, partes)
+            base, partes = novo, [novo if p == base else p for p in partes]
         if self.destino == "clone":
             self.clonar_app(base, partes)
             return
+        if self.destino == "traduz":
+            if self.falando:
+                self.assinado(base, "traduz")
+            return
         self.sem_codigo = not any(re.fullmatch(r"classes\d*\.dex", n) for n in pac.todos())
         inteiro = ident["tipo"] != "apk" and len(partes) == 1  # veio dividido e agora é um só
+        inteiro |= bool(self.falando)  # os textos já foram trocados no próprio APK, que foi assinado
         aberto = self.quer("recursos") or (self.quer("apk") and self.reemp and not (self.destino and inteiro))
         if aberto and self.abrir_apk(base) and os.path.isfile(os.path.join(self.saida, "apktool", "apktool.yml")):
             self.refazer = {"pasta": "apktool", "nome": os.path.splitext(os.path.basename(base))[0], "base": base, "partes": [p for p in partes if p != base]}
@@ -679,8 +683,17 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
     def so_assinar(self, base):
         """O mesmo APK, só com assinatura nova: para o que veio dividido ou sem assinar."""
         dest = os.path.join(self.dir("pronto"), self.nome_base() + ".apk")
-        if self.interna("assinar-aqui", "Assinar o APK", lambda: apk.refazer(base, dest, chave()), saida=dest, principal=True):
+        if self.falando:
+            self.assinado(base, "apk")
+        elif self.interna("assinar-aqui", "Assinar o APK", lambda: apk.refazer(base, dest, chave()), saida=dest, principal=True):
             self.saiu("apk", dest)
+
+    def assinado(self, base, destino):
+        """Entrega BASE, que saiu daqui já assinado."""
+        dest = os.path.join(self.dir("pronto"), self.nome_base() + ".apk")
+        shutil.copyfile(base, dest)
+        self.saiu(destino, dest)
+        self.proximo("O APK usa outra assinatura: desinstale o original antes de instalar.")
 
     def clonar_app(self, base, partes=()):
         """O mesmo app com outro nome de pacote, para instalar ao lado do original."""
@@ -713,7 +726,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
     def r_aab(self, alvo, ident, prof):
         if self.quer("codigo"):
             self.java(alvo)
-        if not self.quer("apk", "recursos", "clone"):
+        if not self.quer("apk", "recursos", "clone", "traduz"):
             return
         junto = os.path.join(self.dir("apk-junto"), self.nome_base() + ".apk")
 
@@ -731,12 +744,16 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
                                 sucesso=lambda: zipfile.is_zipfile(pac)) and bool(extrair_zip_seguro(pac, os.path.dirname(junto), lambda n: n == "universal.apk",
                                                                                                     lambda n: os.path.basename(junto)))
         if self.resolver("aab", [Rota("aapt2", "o aapt2", aapt2, 2), Rota("bundletool", "o bundletool", bundletool, 0, {"interno": 0.5, "versao": 0.8})]):
+            if self.lingua:
+                junto = self.apk_traduzido(junto)
             if self.quer("recursos"):
                 self.abrir_apk(junto)
             if self.quer("apk"):
                 self.so_assinar(junto)
             if self.destino == "clone":
                 self.clonar_app(junto)
+            if self.destino == "traduz" and self.falando:
+                self.assinado(junto, "traduz")
 
     def r_ipa(self, alvo, ident, prof):
         pasta = self.dir("ipa")
@@ -1322,6 +1339,12 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
         for t, c in analisar_pasta(pasta):
             por.setdefault(t, []).append(c)
         self.dizer(f"Na pasta: {', '.join(f'{len(v)} {k}' for k, v in por.items()) or 'nada conhecido'}")
+        if self.destino == "traduz" and "apk" not in por:
+            return self.traduzir_pasta(pasta)
+        if self.lingua and "apk" not in por:
+            nova = self.pasta_traduzida(pasta)
+            por = {t: [os.path.join(nova, os.path.relpath(c, pasta)) for c in cs] for t, cs in por.items()}
+            pasta = nova
         self.projeto_do_jogo(nomes_da_pasta(pasta))
         dentro = "dentro da pasta" if self.alvo == pasta else "dentro do pacote"
         self.aberta = pasta
@@ -1491,6 +1514,8 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
         jogo = jogo or self.achar_jogo(alvo)
         if not jogo:
             return
+        if self.lingua and jogo.raiz and os.path.isdir(jogo.raiz):
+            jogo.raiz = self.pasta_traduzida(jogo.raiz)
         if jogo.motor == "web" and os.path.isdir(jogo.raiz) and not jogo.site:
             if not self.parede(jogo.raiz):
                 return
@@ -1500,7 +1525,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
             n, pacote = jogos.montar(jogo, dest, chave(), self.soltar, lambda t: self.dizer("    | " + t))
             return f"{n} arquivos {'da cópia' if jogo.site else 'do jogo'} em {pacote} ({tamanho_legivel(os.path.getsize(dest))})"
         if self.quer("apk"):
-            dest = os.path.join(self.dir("pronto"), nome_arquivo(jogo.nome) + ".apk")
+            dest = os.path.join(self.dir("pronto"), self.nome_base(nome_arquivo(jogo.nome)) + ".apk")
             if self.interna("apk", f"Montar o APK de {jogo.nome} ({'cópia do site' if jogo.site else jogo.motor_nome})", lambda: montar(dest), saida=dest, principal=True):
                 self.saiu("apk", dest)
                 for a in jogo.avisos:
@@ -1508,7 +1533,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
         if jogo.site and self.quer("aovivo"):
             nome, pacote = jogo.nome, jogo.pacote
             jogo.vivo, jogo.nome, jogo.pacote = True, nome + " ao vivo", pacote + ".aovivo"
-            vivo = os.path.join(self.dir("pronto"), nome_arquivo(jogo.nome) + ".apk")
+            vivo = os.path.join(self.dir("pronto"), self.nome_base(nome_arquivo(jogo.nome)) + ".apk")
             if self.interna("aovivo", f"Montar o APK de {nome} (site ao vivo)", lambda: montar(vivo), saida=vivo, principal=self.destino == "aovivo"):
                 self.saiu("aovivo", vivo)
             jogo.vivo, jogo.nome, jogo.pacote = False, nome, pacote
@@ -1528,7 +1553,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Nucleo):
 
     def r_texto(self, alvo, ident, prof):
         if not prof:
-            self.manual("É texto puro: abre em qualquer editor. Não há o que recompilar.")
+            self.manual("É texto puro: abre em qualquer editor. Não há o que recompilar; para outra língua, motor traduzir.")
 
     def r_desconhecido(self, alvo, ident, prof):
         out = self.dir("achados")
