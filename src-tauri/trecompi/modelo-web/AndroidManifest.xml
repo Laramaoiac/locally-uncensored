@@ -16,6 +16,7 @@
         android:hardwareAccelerated="true"
         android:icon="@mipmap/icone"
         android:label="Trecompi Web"
+        android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <activity
             android:name="org.trecompi.web.Principal"

@@ -21,6 +21,8 @@ import zipfile
 import zlib
 
 import amostras
+import clonagem
+import site_falso
 
 MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
 PASTA = os.path.abspath(sys.argv[1])
@@ -207,6 +209,27 @@ def com_dumper(foto, texto):
     return ok and bool(log), f"{visto}; o Dumper-7 escreveu: {' / '.join(log[:3]) or 'nada'}"
 
 
+def toca(texto):
+    """Toca no que a tela mostra com este texto."""
+    m = re.search(r'(?:text|content-desc)="%s"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % re.escape(texto), shell("cat /sdcard/janela.xml"))
+    exigir(m, f"a tela não tem {texto!r}")
+    x, y, xx, yy = map(int, m.groups())
+    shell(f"input tap {(x + xx) // 2} {(y + yy) // 2}")
+
+
+def roteiro(*passos):
+    """Passa quando a tela mostrou a palavra de cada passo; o que vem com ela leva ao seguinte."""
+    falta = list(passos)
+
+    def f(_foto, texto):
+        if falta and falta[0][0] in texto():
+            faz = falta.pop(0)[1]
+            if faz:
+                faz()
+        return not falta, f"passo {len(passos) - len(falta)} de {len(passos)}" + (f", à espera de {falta[0][0]!r}" if falta else "")
+    return f
+
+
 def desenho(foto, _texto):
     """Passa quando a tela tem um desenho: várias cores, nenhuma sozinha tomando quase tudo."""
     ps = [bytes(c >> 4 for c in p) for linha in pontos(foto, 16) for p in linha]
@@ -289,6 +312,35 @@ def editado():
     return apk_de(saida, *motor("recompilar", saida))
 
 
+CASA, SOBRE, DE_APP = "feita só para conferir a cópia", "Olá do servidor", "Aplicativo montado no aparelho"
+SITE = {}
+
+
+def site(para):
+    """O APK de um site: a cópia abre com o servidor desligado; o ao vivo pede ao servidor, e cai na cópia quando ele some."""
+    if not shutil.which("clonar"):
+        AMBIENTE["PATH"] = clonagem.programa(os.path.join(PASTA, "bin"), "exec " + " ".join(clonagem.comando()) + ' "$@"')
+    a, _, pedidos, parar = site_falso.servidor()
+    try:
+        c = converter("site-" + para, a, para)
+        if para == "aovivo":
+            del pedidos[:]
+            SITE.update(pedidos=pedidos, parar=parar)
+            porta = a.rsplit(":", 1)[1]
+            adb("reverse", f"tcp:{porta}", f"tcp:{porta}")
+    finally:
+        if para != "aovivo":
+            parar()
+    return c
+
+
+def cai_a_rede():
+    exigir(any(p[2] == "/" and "Mobile" in p[3] for p in SITE["pedidos"]), "o app não pediu nada ao servidor: " + str(SITE["pedidos"][:3]))
+    SITE["parar"]()
+    adb("reverse", "--remove-all")
+    toca("Sobre")
+
+
 def dumper7():
     """Um APK com cara de Unreal: o Dumper-7 entra nele e carrega quando o app abre."""
     if not os.path.isfile(os.path.join(os.environ.get("MOTOR_DUMPER7", "/opt/bench/dumper7"), "android-arm64", "libDumper-7.so")):
@@ -312,6 +364,8 @@ CASOS = [
     ("godot", lambda: converter("godot", godot()), cor(0.5)),
     ("rpgmaker2000", lambda: converter("rpgmaker2000", rpg_maker_2000()), desenho),
     ("editado", editado, palavra("mudei")),
+    ("site", lambda: site("apk"), roteiro((CASA, lambda: toca("Sobre")), (SOBRE, lambda: shell("input keyevent 4")), (CASA, lambda: toca("Aplicativo")), (DE_APP, None))),
+    ("site-aovivo", lambda: site("aovivo"), roteiro((CASA, cai_a_rede), (SOBRE, None))),
     ("dumper7", dumper7, com_dumper),
 ]
 

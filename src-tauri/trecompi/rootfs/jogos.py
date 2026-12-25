@@ -534,6 +534,8 @@ class Montador:
         self.m.versao(versao, codigo)
         self.m.orientar(jogo.orientacao)
         self.m.sdk_minimo(apk.MIN_SDK_V2)
+        if jogo.site:
+            self.m.aplicacao.tirar("appCategory")  # o modelo se diz jogo
         if jogo.icone:
             self.icone(jogo.icone)
         return pacote
