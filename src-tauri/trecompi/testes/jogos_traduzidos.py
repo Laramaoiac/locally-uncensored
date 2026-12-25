@@ -185,6 +185,8 @@ def renpy_vivo(t):
         raise Falta("sem o xvfb-run")
     for maior in ("7", "8"):
         sdk = os.path.join(r, maior, "renpy.sh")
+        if maior == "8" and not os.path.isfile(sdk):
+            sdk = os.path.join(os.environ.get("RENPY_SDK", "/opt/bench/renpy-sdk"), "renpy.sh")
         if not os.path.isfile(sdk):
             continue
         feitos += 1
