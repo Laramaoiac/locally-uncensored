@@ -96,6 +96,7 @@ FERRAMENTAS = {
 # O que se pode pedir: um destino, e o arquivo final dele em pronto/.
 DESTINOS = {
     "apk": ("APK para instalar", "um arquivo .apk assinado"),
+    "clone": ("Clone do aplicativo", "instala ao lado do original, com nome e dados próprios"),
     "dumper7": ("APK com o Dumper-7", "o mesmo jogo, que grava o SDK dele ao abrir"),
     "codigo": ("Código-fonte", "um .zip com o código legível"),
     "recursos": ("Imagens, sons e textos", "um .zip com os recursos"),

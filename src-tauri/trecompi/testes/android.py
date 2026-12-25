@@ -320,7 +320,7 @@ def site(para):
     """O APK de um site: a cópia abre com o servidor desligado; o ao vivo pede ao servidor, e cai na cópia quando ele some."""
     if not shutil.which("clonar"):
         AMBIENTE["PATH"] = clonagem.programa(os.path.join(PASTA, "bin"), "exec " + " ".join(clonagem.comando()) + ' "$@"')
-    a, _, pedidos, parar = site_falso.servidor()
+    a, _, pedidos, parar = site_falso.servidor(trabalhador=para != "aovivo")
     try:
         c = converter("site-" + para, a, para)
         if para == "aovivo":

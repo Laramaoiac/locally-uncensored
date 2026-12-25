@@ -21,6 +21,7 @@ import urllib.request
 import zipfile
 
 import apk
+import clone
 import destinos
 import formatos
 import jogos
@@ -152,6 +153,9 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             return
         pac = Pacote(partes)
         self.interna("info", "Ler o APK", lambda: self.info_apk(pac, base, ident), saida="info.txt")
+        if self.destino == "clone":
+            self.clonar_app(base, partes)
+            return
         self.sem_codigo = not any(re.fullmatch(r"classes\d*\.dex", n) for n in pac.todos())
         inteiro = ident["tipo"] != "apk" and len(partes) == 1  # veio dividido e agora é um só
         aberto = self.quer("recursos") or (self.quer("apk") and self.reemp and not (self.destino and inteiro))
@@ -674,12 +678,38 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
         if self.interna("assinar-aqui", "Assinar o APK", lambda: apk.refazer(base, dest, chave()), saida=dest, principal=True):
             self.saiu("apk", dest)
 
+    def clonar_app(self, base, partes=()):
+        """O mesmo app com outro nome de pacote, para instalar ao lado do original."""
+        if len(partes) > 1:
+            self.proximo(f"O app veio em {len(partes)} partes, e para clonar elas têm de virar uma só: {dica_ferramenta('juntar-apks')}.", manual=True)
+            return
+        r, pasta = {}, self.dir("pronto")
+
+        def fazer():
+            meio = os.path.join(self.soltar("clone"), "clone.apk")
+            r.update(clone.clonar(base, meio, chave(), dizer=lambda t: self.dizer("    | " + t)))
+            r["dest"] = os.path.join(pasta, nome_arquivo(r["rotulo"]) + ".apk")
+            shutil.move(meio, r["dest"])
+            return f"{r['velho']} virou {r['novo']}: {r['textos']} textos no código e nos recursos, {r['autoridades']} nomes que só um app pode ter"
+        if not self.interna("clone", "Clonar o aplicativo", fazer, saida="pronto", principal=True):
+            return
+        self.saiu("clone", r["dest"])
+        for t in r["avisos"]:
+            self.proximo(t)
+        obb = os.path.join(self.saida, "apks", "obb")
+        if os.path.isdir(obb):  # os dados grandes também levam o nome do pacote
+            novo = os.path.join(pasta, "obb", r["novo"])
+            os.makedirs(novo, exist_ok=True)
+            for a in os.listdir(obb):
+                shutil.move(os.path.join(obb, a), os.path.join(novo, a.replace(r["velho"], r["novo"])))
+            self.proximo(f"O app traz dados à parte (OBB): copie a pasta pronto/obb/{r['novo']} para Android/obb no celular.")
+
     # ── AAB, IPA, JAR, DEX ──
 
     def r_aab(self, alvo, ident, prof):
         if self.quer("codigo"):
             self.java(alvo)
-        if not self.quer("apk", "recursos"):
+        if not self.quer("apk", "recursos", "clone"):
             return
         junto = os.path.join(self.dir("apk-junto"), self.nome_base() + ".apk")
 
@@ -701,6 +731,8 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
                 self.abrir_apk(junto)
             if self.quer("apk"):
                 self.so_assinar(junto)
+            if self.destino == "clone":
+                self.clonar_app(junto)
 
     def r_ipa(self, alvo, ident, prof):
         pasta = self.dir("ipa")

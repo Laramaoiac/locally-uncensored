@@ -72,7 +72,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
     }
 
 
-def servidor(A=0, B=0):
+def servidor(A=0, B=0, trabalhador=True):
     """Sobe os dois. Devolve (endereço A, endereço B, pedidos feitos, parar)."""
     feitos, enderecos = [], {}
 
@@ -152,8 +152,8 @@ def servidor(A=0, B=0):
                 return self.manda('import {junta} from "./junta.js";export const mostrar=l=>junta(l);', "text/javascript")
             if p == "/js/partes/junta.js":
                 return self.manda('export const junta=l=>l.join(" e ");', "text/javascript")
-            if p == "/sw.js":
-                return self.manda("self.addEventListener('fetch', e => e.respondWith(new Response('do trabalhador')))", "text/javascript")
+            if p == "/sw.js":  # toma o lugar de todas as páginas: numa cópia, não pode entrar
+                return self.manda("self.addEventListener('fetch', e => e.respondWith(new Response('do trabalhador')))" if trabalhador else "// nada", "text/javascript")
             if p == "/robots.txt":
                 return self.manda("User-agent: *\nDisallow: /privado/\n", "text/plain")
             if p == "/sitemap.xml":

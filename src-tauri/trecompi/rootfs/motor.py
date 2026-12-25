@@ -7,8 +7,9 @@ uso: motor ARQUIVO [--para X] [--saida PASTA] [--completo] [--sem-reempacotar] [
        que leva a X e entrega um arquivo pronto e conferido em pronto/. O esforço (leve, médio, forte,
        máximo) sai do aparelho se você não disser. Com --sem-rede, nada é baixado.
      motor converter ARQUIVO [--para X] ...   o mesmo; sem --para, escolhe o destino mais provável
-     motor clonar ENDEREÇO [--para X] ...     copia o que há num endereço da internet (site, repositório, biblioteca
-                                              ou arquivo) e segue com o que veio; ARQUIVO também pode ser um endereço
+     motor clonar ENDEREÇO|APP [--para X] ... copia o que há num endereço da internet (site, repositório, biblioteca
+                                              ou arquivo) e segue com o que veio; de um APK, XAPK ou AAB, faz o clone
+                                              que instala ao lado do original. ARQUIVO também pode ser um endereço
      motor destinos ARQUIVO [--json]          em que este arquivo pode virar
      motor continuar PASTA_DE_SAIDA           segue um trabalho interrompido sem refazer o que já terminou
      motor recompilar PASTA_DE_SAIDA          remonta o APK depois de você mexer em apktool/
@@ -61,6 +62,7 @@ internet, M = manual: o motor diz o que é e escreve o plano):
     Kivy, LÖVE              A  código Python e Lua
     Cocos2d-x               A  scripts, abrindo o XXTEA quando a chave está na biblioteca
     Unreal Engine           S  APK com o Dumper-7 dentro: abra o jogo e o SDK aparece
+    Clone (--para clone)    A  o mesmo app com outro nome de pacote: instala ao lado do original, com dados próprios
   XAPK, APKS/APKM           A  junta num APK só e assina
   AAB                       A  APK universal (aapt2 ou bundletool)
   IPA                       S  Info.plist, imagens, Unity, Hermes e Clickteam; o que está cifrado precisa do iPhone
@@ -246,6 +248,8 @@ def rodar(argv, converter=False, clonar=False):
         c = cerebro.Cerebro() if cerebro else None
         lista = destinos.listar(identificar(alvo, c), alvo, c)
         para = next((d["id"] for d in lista if d["estado"] != "falta"), lista[0]["id"] if lista else None)
+    if clonar and not para:
+        para = "clone" if any(d["id"] == "clone" for d in destinos.listar(identificar(alvo), alvo)) else None
     if not o["rede"]:
         os.environ["MOTOR_SEM_REDE"] = "1"
     m = Motor(alvo, os.path.abspath(o["saida"] or saida_padrao(alvo)), o["completo"], o["reempacotar"], o["eventos"], para, esforco=o["esforco"])

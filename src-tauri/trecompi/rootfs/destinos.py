@@ -78,6 +78,8 @@ OPCOES = {
     "zip": "recursos apk codigo limpa",
     "desconhecido": "recursos",
 }
+# Quem vira APK de outro app pode ser clonado: o mesmo app, com outro nome de pacote.
+OPCOES.update({k: re.sub(r"(?<!\S)apk(:\S+)?", r"\g<0> clone", v, count=1) for k, v in OPCOES.items() if k.split("/")[0] in ("apk", "apks", "aab")})
 # De onde saem os sons de um jogo, saem as legendas das falas. Destes só saem imagens, modelos ou texto.
 MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller", "baixado"}
 OPCOES.update({k: re.sub(r"( limpa)?$", r" legenda:legendar+ffmpeg\1", v, count=1) for k, v in OPCOES.items()
