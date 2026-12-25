@@ -278,7 +278,7 @@ def identificar(caminho, cerebro=None):
         with open(caminho, "rb") as f:
             b = f.read(1 << 16)
         # Texto puro, menos um arquivo inteiro escrito em base64.
-        if b and not re.search(rb"[^\t\n\f\r\x1b -\xff]", b) and not re.fullmatch(rb"[A-Za-z0-9+/_\r\n-]{64,}=*\s*", b):
+        if b and not re.search(rb"[^\t\n\f\r\x1b -\xff]", b) and not documentos.EM_BASE64.fullmatch(b):
             r.update(tipo="texto", nome=documentos.CODIGOS.get(os.path.splitext(caminho)[1].lower()[1:], "Texto"))
             r["evidencias"].append("só letras e sinais")
     return r

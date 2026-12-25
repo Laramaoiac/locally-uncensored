@@ -343,6 +343,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("jogo-com-dll", None, "manual", etapa("porte", "ok", "não serve: depende de motor.dll"), "r2"),
     ("escondido-xor.bin", None, "automatico", etapa("abrir", "ok", "5ac31190"), ""),
     ("escondido.b64", None, "automatico", None, ""),
+    ("escondido.txt", None, "automatico", pasta("achados"), ""),
     ("save.dat", None, "automatico", None, ""),
     ("ruido.bin", None, "falhou", None, ""),
     ("notas.txt", None, "automatico", None, "soffice"),

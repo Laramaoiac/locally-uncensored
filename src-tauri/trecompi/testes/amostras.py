@@ -523,6 +523,7 @@ def criar(pasta):
     # Por trás de outra coisa.
     grava("escondido-xor.bin", formatos.xor(bola(), b"\x5a\xc3\x11\x90"))
     grava("escondido.b64", __import__("base64").encodebytes(bola()))
+    grava("escondido.txt", __import__("base64").b64encode(bola()))
     grava("save.dat", b"JOGO\1\0\0\0" + zlib.compress(b'{"fase": 3, "vidas": 2, "itens": ["chave", "mapa", "lanterna"]}' * 4))
     grava("notas.txt", "Só um texto.\nCom acento.\n")
     grava("ruido.bin", os.urandom(5000))

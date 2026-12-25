@@ -144,8 +144,13 @@ def do_zip(nomes, ler, ext):
     return None
 
 
+EM_BASE64 = re.compile(rb"\s*[A-Za-z0-9+/_\r\n-]{64,}=*\s*")  # um arquivo inteiro escrito com letras: o que interessa está dentro
+
+
 def do_texto(cab, ext):
     """(nome, mídia) de um arquivo sem marca numa posição fixa, ou None."""
+    if EM_BASE64.fullmatch(cab):
+        return None
     e, binario = ext[1:], b"\0" in cab[:4096] and cab[:2] not in (b"\xff\xfe", b"\xfe\xff")
     if not binario and cab.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] in (b"<", b"I"):
         for marca, nome, midia in TEXTOS:
