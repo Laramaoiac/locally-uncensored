@@ -21,7 +21,7 @@ _CODIGO = re.compile(r"(?:^|/)(?:global-metadata\.dat|Assembly-[^/]*\.dll)$")
 _PACOTE = re.compile(r"(?:^|/)StreamingAssets/|(?:^|/)assets/(?!bin/)")
 _GRANDE = 1 << 30
 # As mensagens que os pacotes de terceiros guardam para quem programa: nomes de função, chaves de montar texto entre aspas, erros.
-_DE_QUEM_PROGRAMA = re.compile(r"^[\s\W]*[a-z]|[a-z][A-Z]\w|\w\(|\w\.\w|_\w|['\"\[]\{\d|\{\d\}['\"\]]|[=<>]{2}|\b(?:null|exceptions?|arguments?|parameters?|assembly|allocators?|buffers?|shaders?|"
+_DE_QUEM_PROGRAMA = re.compile(r"^[\s\W]*[a-z]|^\s*[.,;:)\]/-]|[a-z][A-Z]\w|\w\(|\w\.\w|_\w|['\"\[]\{\d|\{\d\}['\"\]]|[=<>]{2}|\b(?:null|exceptions?|arguments?|parameters?|assembly|allocators?|buffers?|shaders?|"
                                r"arrays?|delegates?|callbacks?|threads?|sockets?|serializ\w+|deserializ\w+|enumerat\w+|invalid|index|indices|bytes?|strings?|pointers?|prefabs?|components?|GameObjects?|"
                                r"API|SDK|GPU|JSON|URL|RPC|handlers?|instances?|initializ\w+|unsupported|namespace|constructor|interface|methods?|tween\w*)\b", re.M)
 _DO_CONTROLE = re.compile(r"^(?:Mouse|Joystick|Debug|Left|Right|D-?Pad)\s\S+$")
