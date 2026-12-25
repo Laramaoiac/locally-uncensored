@@ -1,0 +1,366 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index fd28dfe..3eee34d 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -13,6 +13,15 @@ android {
+     }
+ 
+     buildTypes {
++        release {
++            minifyEnabled true
++            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
++            signingConfig signingConfigs.debug
++
++            ndk {
++                abiFilters 'arm64-v8a'
++            }
++        }
+         debug {
+             minifyEnabled true
+             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+@@ -27,12 +36,14 @@ android {
+         checkReleaseBuilds false
+     }
+ 
+-    ndkVersion '24.0.8215888'
++    if (!project.hasProperty('semNativo')) {
++        ndkVersion '24.0.8215888'
+ 
+-    externalNativeBuild {
+-        cmake {
+-            version '3.22.1'
+-            path 'src/main/cpp/CMakeLists.txt'
++        externalNativeBuild {
++            cmake {
++                version '3.22.1'
++                path 'src/main/cpp/CMakeLists.txt'
++            }
+         }
+     }
+ }
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 1262c0d..05fcec8 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -22,19 +22,31 @@
+         android:isGame="true"
+         android:extractNativeLibs="true"
+         android:allowAudioPlaybackCapture="true"
++        android:hasFragileUserData="true"
+         android:label="@string/app_name">
+ 
+-        <activity android:name="com.winlator.MainActivity"
+-            android:theme="@style/AppThemeDark"
++        <activity android:name="com.winlator.jogo.JogoActivity"
++            android:theme="@style/Jogo"
+             android:exported="true"
+-            android:screenOrientation="sensor"
+-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|density|navigation">
++            android:screenOrientation="sensorLandscape"
++            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|density|navigation|uiMode">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN"/>
+                 <category android:name="android.intent.category.LAUNCHER"/>
+             </intent-filter>
+         </activity>
+ 
++        <activity android:name="com.winlator.jogo.AjustesActivity"
++            android:theme="@style/Jogo"
++            android:exported="false"
++            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|density|navigation|uiMode" />
++
++        <activity android:name="com.winlator.MainActivity"
++            android:theme="@style/AppThemeDark"
++            android:exported="false"
++            android:screenOrientation="sensor"
++            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|density|navigation" />
++
+         <activity android:name="com.winlator.XServerDisplayActivity"
+             android:exported="false"
+             android:theme="@style/AppThemeFullscreenDark"
+diff --git a/app/src/main/java/com/winlator/XServerDisplayActivity.java b/app/src/main/java/com/winlator/XServerDisplayActivity.java
+index ccad58b..934a373 100644
+--- a/app/src/main/java/com/winlator/XServerDisplayActivity.java
++++ b/app/src/main/java/com/winlator/XServerDisplayActivity.java
+@@ -65,6 +65,7 @@ import com.winlator.core.WineUtils;
+ import com.winlator.inputcontrols.ControlsProfile;
+ import com.winlator.inputcontrols.ExternalController;
+ import com.winlator.inputcontrols.InputControlsManager;
++import com.winlator.jogo.Sessao;
+ import com.winlator.math.Mathf;
+ import com.winlator.renderer.GLRenderer;
+ import com.winlator.services.ForegroundService;
+@@ -162,6 +163,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+         Menu menu = navigationView.getMenu();
+         menu.findItem(R.id.menu_item_logs).setVisible(enableLogs);
+         navigationView.setNavigationItemSelectedListener(this);
++        menu.findItem(R.id.menu_item_ajustes_do_jogo).setVisible(Sessao.temJogo(this));
++        Sessao.comecar(this);
+ 
+         rootFS = RootFS.find(this);
+ 
+@@ -416,8 +419,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+             case R.id.menu_item_touchpad_help:
+                 showTouchpadHelpDialog();
+                 break;
++            case R.id.menu_item_ajustes_do_jogo:
++                drawerLayout.closeDrawers();
++                Sessao.ajustes(this);
++                break;
+             case R.id.menu_item_exit:
+-                exit();
++                if (Sessao.temJogo(this)) Sessao.perguntarSair(this, () -> exit(true));
++                else exit(true);
+                 break;
+         }
+         return true;
+@@ -427,9 +435,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+         return preferences;
+     }
+ 
+-    private void exit() {
++    private void exit(boolean pediu) {
+         winHandler.stop();
+         if (environment != null) environment.stopEnvironmentComponents();
++        if (Sessao.encerrar(this, pediu)) return;
+ 
+         Intent intent = getIntent();
+         if (intent.hasExtra("exec_path")) {
+@@ -556,7 +565,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+         }
+ 
+         guestProgramLauncherComponent.setEnvVars(envVars);
+-        guestProgramLauncherComponent.setTerminationCallback((status) -> exit());
++        guestProgramLauncherComponent.setTerminationCallback((status) -> exit(false));
+         environment.addComponent(guestProgramLauncherComponent);
+ 
+         if (isGenerateWineprefix()) {
+@@ -601,6 +610,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
+         touchpadView.setFourFingersTapCallback(() -> {
+             if (!drawerLayout.isDrawerOpen(GravityCompat.START)) drawerLayout.openDrawer(GravityCompat.START);
+         });
++        touchpadView.setToqueDireto(Sessao.toque(this, xServer, this::onBackPressed));
+         rootView.addView(touchpadView);
+ 
+         inputControlsView = new InputControlsView(this);
+diff --git a/app/src/main/java/com/winlator/container/ContainerManager.java b/app/src/main/java/com/winlator/container/ContainerManager.java
+index 1708187..aa1cd82 100644
+--- a/app/src/main/java/com/winlator/container/ContainerManager.java
++++ b/app/src/main/java/com/winlator/container/ContainerManager.java
+@@ -95,7 +95,7 @@ public class ContainerManager {
+         });
+     }
+ 
+-    private Container createContainer(JSONObject data) {
++    public Container createContainer(JSONObject data) {
+         try {
+             int id = maxContainerId + 1;
+             data.put("id", id);
+diff --git a/app/src/main/java/com/winlator/core/AppUtils.java b/app/src/main/java/com/winlator/core/AppUtils.java
+index cac686e..d947a97 100644
+--- a/app/src/main/java/com/winlator/core/AppUtils.java
++++ b/app/src/main/java/com/winlator/core/AppUtils.java
+@@ -35,6 +35,7 @@ import androidx.preference.PreferenceManager;
+ 
+ import com.google.android.material.tabs.TabLayout;
+ import com.winlator.R;
++import com.winlator.jogo.Pacote;
+ import com.winlator.SettingsFragment;
+ 
+ import java.lang.ref.WeakReference;
+@@ -44,7 +45,7 @@ import java.util.TimerTask;
+ 
+ public abstract class AppUtils {
+     public static final String DIRECTORY_DOWNLOADS = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getPath();
+-    public static final String INTERNAL_STORAGE = "/data/data/com.winlator/storage";
++    public static final String INTERNAL_STORAGE = "/data/data/"+Pacote.NOME+"/storage";
+     private static WeakReference<Toast> globalToastReference = null;
+ 
+     public static class RestartApplicationOptions {
+diff --git a/app/src/main/java/com/winlator/core/FileUtils.java b/app/src/main/java/com/winlator/core/FileUtils.java
+index b503fc0..8700402 100644
+--- a/app/src/main/java/com/winlator/core/FileUtils.java
++++ b/app/src/main/java/com/winlator/core/FileUtils.java
+@@ -410,7 +410,7 @@ public abstract class FileUtils {
+         Intent intent;
+         if (path.startsWith("file://")) {
+             File file = new File(Uri.decode(path.replace("file://", "")));
+-            intent = new Intent(Intent.ACTION_VIEW, FileProvider.getUriForFile(activity, "com.winlator.FileProvider", file));
++            intent = new Intent(Intent.ACTION_VIEW, FileProvider.getUriForFile(activity, activity.getPackageName()+".FileProvider", file));
+             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+         }
+         else intent = new Intent(Intent.ACTION_VIEW, Uri.parse(path));
+diff --git a/app/src/main/java/com/winlator/core/TarCompressorUtils.java b/app/src/main/java/com/winlator/core/TarCompressorUtils.java
+index add450f..4959893 100644
+--- a/app/src/main/java/com/winlator/core/TarCompressorUtils.java
++++ b/app/src/main/java/com/winlator/core/TarCompressorUtils.java
+@@ -3,6 +3,8 @@ package com.winlator.core;
+ import android.content.Context;
+ import android.net.Uri;
+ 
++import com.winlator.jogo.Pacote;
++
+ import org.apache.commons.compress.archivers.ArchiveInputStream;
+ import org.apache.commons.compress.archivers.ArchiveOutputStream;
+ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+@@ -145,7 +147,7 @@ public abstract class TarCompressorUtils {
+         }
+     }
+ 
+-    private static boolean extract(Type type, InputStream source, File destination, OnExtractFileListener onExtractFileListener) {
++    public static boolean extract(Type type, InputStream source, File destination, OnExtractFileListener onExtractFileListener) {
+         if (source == null) return false;
+         try (InputStream inStream = getCompressorInputStream(type, source);
+              ArchiveInputStream tar = new TarArchiveInputStream(inStream)) {
+@@ -164,11 +166,11 @@ public abstract class TarCompressorUtils {
+                 }
+                 else {
+                     if (entry.isSymbolicLink()) {
+-                        FileUtils.symlink(entry.getLinkName(), file.getAbsolutePath());
++                        FileUtils.symlink(Pacote.trocar(entry.getLinkName()), file.getAbsolutePath());
+                     }
+                     else {
+                         try (BufferedOutputStream outStream = new BufferedOutputStream(new FileOutputStream(file), StreamUtils.BUFFER_SIZE)) {
+-                            if (!StreamUtils.copy(tar, outStream)) return false;
++                            if (!Pacote.copiar(tar, outStream)) return false;
+                         }
+                     }
+                 }
+diff --git a/app/src/main/java/com/winlator/widget/TouchpadView.java b/app/src/main/java/com/winlator/widget/TouchpadView.java
+index 6d2defe..97eaab5 100644
+--- a/app/src/main/java/com/winlator/widget/TouchpadView.java
++++ b/app/src/main/java/com/winlator/widget/TouchpadView.java
+@@ -11,6 +11,7 @@ import android.view.ViewGroup;
+ import android.widget.FrameLayout;
+ 
+ import com.winlator.core.AppUtils;
++import com.winlator.jogo.ToqueDireto;
+ import com.winlator.math.Mathf;
+ import com.winlator.math.XForm;
+ import com.winlator.renderer.ViewTransformation;
+@@ -35,6 +36,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
+     private boolean pointerButtonLeftEnabled = true;
+     private boolean pointerButtonRightEnabled = true;
+     private boolean moveCursorToTouchpoint = false;
++    private ToqueDireto toqueDireto;
+     private Finger fingerPointerButtonLeft;
+     private Finger fingerPointerButtonRight;
+     private float scrollAccumY = 0;
+@@ -140,6 +142,7 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
+ 
+     @Override
+     public boolean onTouchEvent(MotionEvent event) {
++        if (toqueDireto != null && isEnabled() && !event.isFromSource(InputDevice.SOURCE_MOUSE)) return toqueDireto.tocar(event, xform);
+         int actionIndex = event.getActionIndex();
+         int pointerId = event.getPointerId(actionIndex);
+         int actionMasked = event.getActionMasked();
+@@ -357,6 +360,10 @@ public class TouchpadView extends View implements View.OnCapturedPointerListener
+         this.fourFingersTapCallback = fourFingersTapCallback;
+     }
+ 
++    public void setToqueDireto(ToqueDireto toqueDireto) {
++        this.toqueDireto = toqueDireto;
++    }
++
+     public boolean isMoveCursorToTouchpoint() {
+         return moveCursorToTouchpoint;
+     }
+diff --git a/app/src/main/java/com/winlator/xenvironment/RootFSInstaller.java b/app/src/main/java/com/winlator/xenvironment/RootFSInstaller.java
+index 80a20a3..64eeaa4 100644
+--- a/app/src/main/java/com/winlator/xenvironment/RootFSInstaller.java
++++ b/app/src/main/java/com/winlator/xenvironment/RootFSInstaller.java
+@@ -44,6 +44,36 @@ public abstract class RootFSInstaller {
+         }
+     }
+ 
++    public static boolean instalar(Context context, java.util.function.IntConsumer andamento) {
++        RootFS rootFS = RootFS.find(context);
++        File rootDir = rootFS.getRootDir();
++        androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
++            .remove("current_box64_version").remove("current_graphics_driver").apply();
++        clearRootDir(rootDir);
++        try (java.io.InputStream asset = context.getAssets().open(FILENAME)) {
++            final long total = Math.max(1, asset.available());
++            java.io.InputStream contado = new java.io.FilterInputStream(asset) {
++                private long lido = 0;
++                private int antes = -1;
++
++                @Override
++                public int read(byte[] b, int off, int len) throws java.io.IOException {
++                    int n = super.read(b, off, len);
++                    int por = (int)Math.min(99, (lido += Math.max(0, n)) * 100 / total);
++                    if (por != antes) andamento.accept(antes = por);
++                    return n;
++                }
++            };
++            if (!TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, contado, rootDir, null)) return false;
++        }
++        catch (java.io.IOException e) {
++            return false;
++        }
++        rootFS.createRFSVersionFile(LATEST_VERSION);
++        resetContainerRFSVersions(context);
++        return true;
++    }
++
+     public static void install(final MainActivity activity) {
+         AppUtils.keepScreenOn(activity);
+         RootFS rootFS = RootFS.find(activity);
+diff --git a/app/src/main/res/menu/xserver_menu.xml b/app/src/main/res/menu/xserver_menu.xml
+index 81fd492..eeb1324 100644
+--- a/app/src/main/res/menu/xserver_menu.xml
++++ b/app/src/main/res/menu/xserver_menu.xml
+@@ -12,6 +12,7 @@
+         <item android:icon="@drawable/icon_pip_mode" android:id="@+id/menu_item_pip_mode" android:title="@string/pip_mode" />
+         <item android:icon="@drawable/icon_debug" android:id="@+id/menu_item_logs" android:title="@string/logs" />
+         <item android:icon="@drawable/icon_help" android:id="@+id/menu_item_touchpad_help" android:title="@string/touchpad_help" />
++        <item android:icon="@drawable/icon_settings" android:id="@+id/menu_item_ajustes_do_jogo" android:title="@string/ajustes_do_jogo" android:visible="false" />
+         <item android:icon="@drawable/icon_exit" android:id="@+id/menu_item_exit" android:title="@string/exit" />
+     </group>
+ </menu>
+diff --git a/app/src/main/res/values-pt/strings.xml b/app/src/main/res/values-pt/strings.xml
+index 80f8ac7..5adaee1 100644
+--- a/app/src/main/res/values-pt/strings.xml
++++ b/app/src/main/res/values-pt/strings.xml
+@@ -303,4 +303,5 @@
+     <string name="present_mode">Modo de Apresentação</string>
+     <string name="async_pipeline_creation">Criação de pipeline assíncrono</string>
+     <string name="file_location">Local do Arquivo</string>
++    <string name="ajustes_do_jogo">Ajustes do Jogo</string>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index 0e7199f..095aefa 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -303,4 +303,5 @@
+     <string name="present_mode">Режим презентации</string>
+     <string name="async_pipeline_creation">Асинхронное создание конвейера</string>
+     <string name="file_location">Расположение файла</string>
++    <string name="ajustes_do_jogo">Настройки игры</string>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 2c56fe5..70f3a0e 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -369,4 +369,5 @@
+     <string name="present_mode">Present Mode</string>
+     <string name="async_pipeline_creation">Async pipeline creation</string>
+     <string name="file_location">File Location</string>
++    <string name="ajustes_do_jogo">Game Settings</string>
+ </resources>
+diff --git a/app/src/main/res/values/styles.xml b/app/src/main/res/values/styles.xml
+index 54e20eb..f602a2c 100644
+--- a/app/src/main/res/values/styles.xml
++++ b/app/src/main/res/values/styles.xml
+@@ -297,4 +297,9 @@
+         <item name="android:background">@drawable/right_side_button</item>
+         <item name="android:padding">6dp</item>
+     </style>
++    <style name="Jogo" parent="@android:style/Theme.DeviceDefault.NoActionBar">
++        <item name="android:windowBackground">@android:color/black</item>
++        <item name="android:navigationBarColor">#000000</item>
++        <item name="android:statusBarColor">#000000</item>
++    </style>
+ </resources>

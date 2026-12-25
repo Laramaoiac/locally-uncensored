@@ -1,0 +1,303 @@
+"""Jogo de Windows: qual é o programa certo da pasta, de que motor ele é e como abre no Android.
+
+O jogo vai como é. O APK leva o Windows que vem no Winlator (Wine, Box64 e DirectX sobre Vulkan) e abre direto no
+jogo; o que sai daqui é o que a casca precisa saber (assets/jogo.json, lido por modelo-windows/).
+"""
+
+import hashlib
+import mmap
+import os
+import re
+import struct
+
+import porte
+
+# Até aqui o jogo vai dentro do APK. Maior que isso, ficaria três vezes no aparelho (o arquivo, o app e o jogo aberto).
+DENTRO = int(os.environ.get("MOTOR_DENTRO", 600)) << 20
+CASA = 12  # letras de "com.winlator": o nome do pacote fica escrito dentro dos programas, e o novo tem de caber igual
+MOTORES = {"unreal": "Unreal", "unity": "Unity", "": "Windows"}
+# O que não é o jogo: instaladores de peças do Windows, que o de dentro do APK já traz, e sobras de quem programou.
+FORA = re.compile(r"(^|/)(_?common_?redist|__installer|\.git)/|(^|/)engine/extras/redist/|\.(pdb|url)$|(^|/)(ue\w*prereq|vc_?redist|dxwebsetup|dxsetup|dotnetfx|oalinst|unins\d)[^/]*$", re.I)
+PULAR = re.compile(r"^(_?common_?redist|redist(ributables?)?|directx|dotnet|vcredist|__installer|engine|\.git|node_modules)$", re.I)
+NAO_E_O_JOGO = re.compile(r"unins|setup|install|crash|report|redist|prereq|dotnet|dxweb|update|patch(er)?$|elevate|notification|helper|server$|python|cefprocess|subprocess|7z|unrar", re.I)
+MENOS = re.compile(r"launch|config|setting|option|editor|tool|benchmark|debug|modkit|viewer|register", re.I)
+SEM_NOME = re.compile(r"^(bootstrappackagedgame|unreal ?(engine|game)?|ue\d?-?\w*|epic games.*|product ?name|untitled|default|games?|app(lication)?|launcher|my ?(game|project|product)|todo.*|new unity project)?$", re.I)
+VIDEO = re.compile(r"^(d3d(8|9|10(_1|core)?|11|12)|dxgi|ddraw|opengl32|vulkan-1|sdl[23]?|glfw3|unityplayer)$")
+
+
+class NaoAbre(Exception):
+    """Achei o programa, mas ele não abriria assim."""
+
+
+def _ler(caminho, func, padrao):
+    try:
+        with open(caminho, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as b:
+            return func(b)
+    except (OSError, ValueError, struct.error, IndexError):
+        return padrao
+
+
+def recursos(caminho, tipo):
+    """{número: bytes} dos recursos de TIPO (3 ícone, 10 dados, 16 versão) de um programa de Windows."""
+    def f(b):
+        _, _, pastas, secs, _, _ = porte.ler(b)
+        r, alto = {}, 1 << 31
+
+        def pos(rva):
+            return next(cru + rva - va for _, vt, va, tam, cru, _ in secs if va <= rva < va + max(vt, tam))
+
+        def itens(o):
+            n = sum(struct.unpack_from("<HH", b, o + 12))
+            return [struct.unpack_from("<II", b, o + 16 + 8 * i) for i in range(min(n, 4096))]
+        if not pastas[2]:
+            return r
+        raiz = pos(pastas[2])
+        for t, d in itens(raiz):
+            for i, e in itens(raiz + d - alto) if t == tipo and d >= alto else ():
+                while e >= alto:
+                    e = itens(raiz + e - alto)[0][1]
+                rva, tam = struct.unpack_from("<II", b, raiz + e)
+                r[i] = bytes(b[pos(rva):pos(rva) + min(tam, 1 << 22)])
+        return r
+    return _ler(caminho, f, {})
+
+
+def ficha(caminho):
+    """O que o Windows mostra em Propriedades: {ProductName, FileDescription, ProductVersion}."""
+    r = {}
+    for b in recursos(caminho, 16).values():
+        for nome in ("ProductName", "FileDescription", "ProductVersion"):
+            k = nome.encode("utf-16-le") + b"\0\0"
+            p = b.find(k)
+            if p < 0:
+                continue
+            p += len(k)
+            p += -p % 4
+            t = b[p:p + 512].decode("utf-16-le", "replace").split("\0")[0].strip()
+            if t:
+                r.setdefault(nome, t)
+    return r
+
+
+def abridor(caminho):
+    """(o programa de verdade, o que o abridor passa para ele), se este for o abridor pequeno dos jogos em Unreal."""
+    if os.path.getsize(caminho) > 8 << 20:
+        return None
+    d = recursos(caminho, 10)
+    if 201 not in d:
+        return None
+    dentro, args = (d.get(i, b"").decode("utf-16-le", "replace").split("\0")[0].strip() for i in (201, 202))
+    return (dentro.replace("\\", "/").lstrip("/"), args) if dentro.lower().endswith(".exe") else None
+
+
+def _pede(caminho):
+    """As DLLs que um programa pede, sem o ".dll", e se ele é de janela."""
+    def f(b):
+        maq, _, pastas, _, pede, depois = porte.ler(b)
+        o = struct.unpack_from("<I", b, 60)[0]
+        return maq, pastas[14] != 0, struct.unpack_from("<H", b, o + 24 + 68)[0] == 2, frozenset(os.path.splitext(d)[0].lower() for d in [*(d for d, _ in pede), *depois])
+    return _ler(caminho, f, (0, False, False, frozenset()))
+
+
+def _filho(pasta, caminho):
+    """PASTA/CAMINHO sem diferenciar maiúsculas, como no Windows, ou None."""
+    for parte in caminho.split("/"):
+        try:
+            pasta = os.path.join(pasta, next(n for n in os.listdir(pasta) if n.lower() == parte.lower()))
+        except (OSError, StopIteration):
+            return None
+    return pasta
+
+
+def _exes(pasta):
+    try:
+        return sorted(e.path for e in os.scandir(pasta) if e.is_file() and e.name.lower().endswith(".exe") and not NAO_E_O_JOGO.search(e.name))
+    except OSError:
+        return []
+
+
+def _pastas(raiz, fundo=3):
+    fila = [(raiz, 0)]
+    while fila:
+        p, n = fila.pop(0)
+        yield p
+        try:
+            fila += [(e.path, n + 1) for e in sorted(os.scandir(p), key=lambda e: e.name.lower()) if n < fundo and e.is_dir(follow_symlinks=False) and not PULAR.match(e.name)]
+        except OSError:
+            continue
+
+
+def _letras(t):
+    return re.sub(r"[^a-z0-9]", "", t.lower())
+
+
+def _tronco(caminho):
+    return os.path.splitext(os.path.basename(caminho))[0]
+
+
+def _achado(raiz, exe, motor, args="", abre=None):
+    f = ficha(exe)
+    nome = f.get("ProductName", "")
+    if motor == "unity":
+        info = _filho(os.path.dirname(exe), _tronco(exe) + "_Data/app.info")
+        linhas = open(info, encoding="utf-8", errors="replace").read(400).split("\n") if info else []
+        nome = linhas[1].strip() if len(linhas) > 1 and linhas[1].strip() else nome
+    if SEM_NOME.match(nome) or re.search(r"install|setup", nome, re.I):
+        nome = _tronco(abre or exe)
+        nome = re.sub(r"-?Win(64|32)-Shipping$|[-_ ]?(x64|x86|win64|win32|64|32)$", "", nome, flags=re.I) or nome
+        nome = nome.replace("_", " ").strip()
+    v = f.get("ProductVersion", "")
+    return {"raiz": raiz, "exe": exe, "motor": motor, "nome": nome or "Jogo", "versao": v if re.fullmatch(r"\d+([.,] ?\d+){1,3}", v) else "", "argumentos": args}
+
+
+def achar(pasta):
+    """O jogo de Windows de PASTA: {raiz, exe, motor, nome, versao, argumentos}, ou None. NaoAbre diz o que falta."""
+    falta = None
+    for p in _pastas(pasta):
+        exes = _exes(p)
+        for e in exes:
+            a = abridor(e)
+            if a:
+                exe = _filho(p, a[0])
+                if exe:
+                    return _achado(p, exe, "unreal", a[1], e)
+                falta = falta or (os.path.basename(e), a[0])
+        for sub in sorted(os.listdir(p)) if os.path.isdir(p) else ():  # Unreal sem o abridor
+            bin_ = _filho(p, sub + "/Binaries/Win64")
+            dentro = _exes(bin_) if bin_ and _filho(p, sub + "/Content") else []
+            if dentro:
+                return _achado(p, max(dentro, key=lambda c: ("shipping" in c.lower(), os.path.getsize(c))), "unreal")
+        for e in exes:
+            if _filho(p, _tronco(e) + "_Data"):
+                return _achado(p, e, "unity")
+        melhor = max(((_nota(e, p), os.path.getsize(e), e) for e in exes if not abridor(e)), default=None)
+        if melhor and melhor[0] > 0:
+            return _achado(p, melhor[2], "")
+    if falta:
+        raise NaoAbre(f"{falta[0]} é só o abridor: o jogo é {falta[1]}, que não está aqui. Traga a pasta inteira do jogo, num .zip")
+    return None
+
+
+def _nota(exe, pasta):
+    """Quanto este programa parece ser o jogo. Zero: não é, ou não abriria."""
+    maq, dotnet, janela, dlls = _pede(exe)
+    if maq not in (0x8664, 0x14C) or dotnet or not janela and not any(VIDEO.match(d) for d in dlls):
+        return 0
+    a, b = _letras(_tronco(exe)), _letras(os.path.basename(pasta))
+    return 5 + 4 * any(VIDEO.match(d) for d in dlls) + 3 * bool(a and b and (a in b or b in a)) - 4 * bool(MENOS.search(_tronco(exe)))
+
+
+def do_programa(exe):
+    """O mesmo, partindo de um .exe escolhido: com a pasta dele, se o jogo depende dela, ou só ele."""
+    pasta = os.path.dirname(os.path.abspath(exe))
+    a = abridor(exe)
+    if a:
+        certo = _filho(pasta, a[0])
+        if not certo:
+            raise NaoAbre(f"{os.path.basename(exe)} é só o abridor: o jogo é {a[0]}, que não está aqui. Traga a pasta inteira do jogo, num .zip")
+        return _achado(pasta, certo, "unreal", a[1], exe)
+    maq, dotnet, janela, dlls = _pede(exe)
+    if dotnet:
+        raise NaoAbre("é um programa .NET, e o Windows que vai dentro do APK não traz o .NET")
+    if maq not in (0x8664, 0x14C):
+        raise NaoAbre("não é um programa de Windows para PC (x86 ou x64)")
+    if not janela and not any(VIDEO.match(d) for d in dlls):
+        raise NaoAbre("é um programa de linha de comando: não tem janela para mostrar")
+    vizinhos = {n.lower() for n in os.listdir(pasta)}
+    unity = _tronco(exe).lower() + "_data" in vizinhos
+    return _achado(pasta if unity or any(d + ".dll" in vizinhos for d in dlls) else exe, exe, "unity" if unity else "")
+
+
+# ── como ele abre ──
+
+
+def _dlls_do_jogo(j):
+    """Tudo o que o programa e as DLLs ao lado dele pedem."""
+    pasta = os.path.dirname(j["exe"])
+    r = set(_pede(j["exe"])[3])
+    if j["raiz"] != j["exe"]:
+        ao_lado = {os.path.splitext(n)[0].lower(): os.path.join(pasta, n) for n in os.listdir(pasta) if n.lower().endswith(".dll")}
+        for nome in [d for d in list(r) if d in ao_lado][:40]:
+            r |= _pede(ao_lado[nome])[3]
+    return r
+
+
+def _sombras(raiz):
+    """Para que placas o jogo em Unreal foi montado: os nomes que estão no índice dos pacotes."""
+    achados = set()
+    for pasta, _, arqs in os.walk(raiz):
+        for a in arqs:
+            if not a.lower().endswith((".utoc", ".pak")) or os.path.basename(pasta).lower() != "paks":
+                continue
+            with open(os.path.join(pasta, a), "rb") as f:
+                tam = f.seek(0, 2)
+                f.seek(max(0, tam - (96 << 20)))  # o índice fica no fim
+                d = f.read()
+            for m in re.finditer(rb"(?:P\0?C\0?D\0?3\0?D\0?_\0?S\0?M\0?[56]|S\0?F\0?_\0?V\0?U\0?L\0?K\0?A\0?N\0?_\0?S\0?M\0?[56])", d):
+                achados.add(m[0].replace(b"\0", b"").decode())
+    return achados
+
+
+def modos(j):
+    """Os jeitos de abrir, do melhor para o último: se um não servir no aparelho, o app oferece o seguinte."""
+    if j["motor"] == "unreal":
+        s = _sombras(j["raiz"])
+        r = [{"nome": "DirectX 11", "dxwrapper": "dxvk", "argumentos": "-dx11"}] if not s or "PCD3D_SM5" in s else []
+        if not s or s & {"PCD3D_SM5", "PCD3D_SM6"}:
+            r.append({"nome": "DirectX 12", "dxwrapper": "dxvk", "argumentos": "-dx12"})
+        if s & {"SF_VULKAN_SM5", "SF_VULKAN_SM6"}:
+            r.append({"nome": "Vulkan", "argumentos": "-vulkan"})
+        return r
+    vulkan, opengl = {"nome": "DirectX pelo Vulkan", "dxwrapper": "dxvk"}, {"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d"}
+    if j["motor"] == "unity":
+        return [vulkan, opengl, {"nome": "OpenGL", "argumentos": "-force-glcore"}]
+    dlls = _dlls_do_jogo(j)
+    directx = any(re.match(r"d3d\d|dxgi$", d) for d in dlls)
+    if "ddraw" in dlls and not directx:
+        return [{"nome": "DirectDraw", "dxwrapper": "dxvk", "dxwrapperConfig": "ddrawWrapper=cnc-ddraw"}, opengl]
+    if "opengl32" in dlls and not directx:
+        return [{"nome": f"OpenGL ({n})", "driver": n.lower()} for n in ("Gladio", "Zink", "VirGL")]
+    if "vulkan-1" in dlls and not directx:
+        return [{"nome": "Vulkan"}, opengl]
+    return [vulkan, opengl]
+
+
+def arquivos(j):
+    """{caminho no jogo: arquivo} do que o jogo precisa."""
+    if j["raiz"] == j["exe"]:
+        return {os.path.basename(j["exe"]): j["exe"]}
+    r = {}
+    for pasta, dirs, arqs in os.walk(j["raiz"]):
+        dirs.sort()
+        for a in sorted(arqs):
+            c = os.path.join(pasta, a)
+            rel = os.path.relpath(c, j["raiz"]).replace(os.sep, "/")
+            if os.path.isfile(c) and not FORA.search(rel):
+                r[rel] = c
+    return r
+
+
+def perfil(j, lista, arquivo=""):
+    """O assets/jogo.json. ARQUIVO é o nome do pacote de onde o jogo veio, para o app achar no celular."""
+    marca = hashlib.sha256()
+    total = 0
+    for rel, c in sorted(lista.items()):
+        tam = os.path.getsize(c)
+        total += tam
+        with open(c, "rb") as f:
+            marca.update(f"{rel}\0{tam}\0".encode() + f.read(1 << 16))
+    base = os.path.dirname(j["exe"]) if j["raiz"] == j["exe"] else j["raiz"]
+    return {"nome": j["nome"], "exe": os.path.relpath(j["exe"], base).replace(os.sep, "/"), "versao": marca.hexdigest()[:12], "argumentos": j["argumentos"],
+            "arquivo": arquivo, "tela": "1280x720", "toque": "direto", "dentro": total <= DENTRO, "tamanho": total, "modos": modos(j)}
+
+
+def pacote(nome):
+    """Um nome de pacote do tamanho certo, sempre o mesmo para o mesmo jogo."""
+    letras = "abcdefghijklmnopqrstuvwxyz0123456789"
+    n = int.from_bytes(hashlib.sha256(nome.strip().lower().encode()).digest()[:8], "big")
+    fim = ""
+    while len(fim) < 4:
+        n, r = divmod(n, 36)
+        fim += letras[r]
+    comeco = re.sub(r"[^a-z]", "", _letras(nome))[:3] or "win"
+    return ("jogo." + comeco + fim).ljust(CASA, "x")

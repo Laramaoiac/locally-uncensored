@@ -20,6 +20,7 @@ import zlib
 
 import apk
 import formatos
+import windows
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
 MODELOS = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
@@ -32,7 +33,7 @@ LOVE_URL = "https://github.com/love2d/love-android/releases/download/{0}/love-{0
 GODOT_URL = "https://github.com/godotengine/godot-builds/releases/download/{0}-stable/Godot_v{0}-stable_export_templates.tpz"
 PAISAGEM, RETRATO, LIVRE, DE_QUEM_USA = 6, 7, 10, 13  # a última respeita a trava de rotação do aparelho
 MOTORES_APK = {"renpy": "Ren'Py", "love": "LÖVE", "godot": "Godot", "web": "HTML5", "rpgmaker": "RPG Maker MV/MZ",
-               "easyrpg": "RPG Maker 2000/2003", "swf": "Flash"}
+               "easyrpg": "RPG Maker 2000/2003", "swf": "Flash", "windows": "Windows"}
 
 
 class SemModelo(Exception):
@@ -506,6 +507,13 @@ def modelo_renpy(versao):
     return (servem[-1] if servem else ok[0])[1]
 
 
+def modelo_windows():
+    ok = na_bancada("windows")
+    if not ok:
+        raise SemModelo("falta o modelo dos jogos de Windows")
+    return ok[0][1]
+
+
 def modelo_easyrpg():
     ok = na_bancada("easyrpg")
     if not ok:
@@ -842,9 +850,40 @@ def _montar_easyrpg(jogo, dest, chave, dizer, soltar):
     return n
 
 
+def de_windows(achado, arquivo=""):
+    """O Jogo de um programa que o `windows` achou. ARQUIVO é o nome do pacote de onde ele veio."""
+    lista = windows.arquivos(achado)
+    j = Jogo("windows", achado["raiz"], achado["nome"], (), PAISAGEM, _icone(achado["exe"]))
+    j.pacote, j.lista, j.perfil = windows.pacote(j.nome), lista, windows.perfil(achado, lista, arquivo)
+    j.numero = achado["versao"].replace(", ", ".").replace(",", ".") or "1.0"
+    if not j.perfil["dentro"]:
+        j.avisos.append(f"O jogo tem {j.perfil['tamanho'] / 1e9:.1f} GB e ficou fora do APK, para não ocupar três vezes o espaço: deixe a pasta ou o .zip dele em Download. "
+                        "O app acha sozinho, só na primeira vez.")
+    return j
+
+
+def _montar_windows(jogo, dest, chave, dizer, soltar):
+    m = Montador(modelo_windows(), dest)
+    velho = m.m.pacote
+    pacote = m.identidade(jogo, jogo.numero)
+    # As bibliotecas têm a pasta do app escrita dentro; o que sai dos pacotes de assets/ o próprio app troca.
+    de, para = (f"/data/data/{p}".encode() for p in (velho, pacote))
+    if len(de) != len(para):
+        raise NaoDa(f"o nome de pacote {pacote} não cabe no lugar de {velho}")
+    for nome in m.z.namelist():
+        if nome.startswith("lib/") and de in (d := m.z.read(nome)):
+            m.trocas[nome] = d.replace(de, para)
+    m.por("assets/jogo.json", json.dumps(jogo.perfil, ensure_ascii=False).encode())
+    if jogo.perfil["dentro"]:
+        for rel, c in jogo.lista.items():
+            m.por("assets/jogo/" + rel, c)
+    m.terminar(chave)
+    return len(jogo.lista)
+
+
 def montar(jogo, dest, chave, soltar, dizer=lambda t: None):
     """Monta e assina o APK de JOGO em DEST. Devolve (arquivos do jogo, pacote)."""
-    func = {"renpy": _montar_renpy, "love": _montar_love, "godot": _montar_godot, "easyrpg": _montar_easyrpg}
+    func = {"renpy": _montar_renpy, "love": _montar_love, "godot": _montar_godot, "easyrpg": _montar_easyrpg, "windows": _montar_windows}
     n = func.get(jogo.motor, _montar_web)(jogo, dest, chave, dizer, soltar)
     m = apk.conferir(dest)
     if not apk.assinado(dest):

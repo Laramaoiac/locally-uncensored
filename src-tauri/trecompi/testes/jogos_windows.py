@@ -1,0 +1,321 @@
+"""O APK que leva um jogo de Windows, num Android ARM64 de verdade: abre, aceita o toque, guarda e devolve o jogo salvo.
+
+uso: python3 jogos_windows.py montar PASTA             num PC com o mingw: o joguinho de teste e os APKs dele
+     python3 jogos_windows.py testar PASTA [filtro...]  com um aparelho ARM64 no adb
+
+O joguinho (joguinho_windows/) escreve num registro tudo o que acontece com ele, e o teste lê esse registro.
+Variáveis: MOTOR_MODELOS (pasta com o windows-*.apk), RAIZ (comando que roda uma linha como root no aparelho),
+MODO (nome do modo de vídeo a usar), TESTES_FOTOS=1 (escreve as fotos no log, em base64).
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [AQUI, os.path.join(os.path.dirname(AQUI), "rootfs")]
+PASTA = os.path.abspath(sys.argv[2])
+APKS = os.path.join(PASTA, "apks")
+CASA = "/data/data/{}/files/rootfs/home"
+REGISTRO = "*/.wine/drive_c/users/*/AppData/Local/Joguinho/Saved/Logs/Joguinho.log"
+AMARELO, VERMELHO = (255, 204, 25), (204, 25, 25)
+
+
+# ── no PC ──
+
+
+def montar():
+    import jogos
+    import windows
+    shutil.rmtree(PASTA, ignore_errors=True)
+    os.makedirs(APKS)
+    jogo = os.path.join(PASTA, "Joguinho")
+    subprocess.run(["sh", os.path.join(AQUI, "joguinho_windows", "monta.sh"), jogo], check=True)
+    pacote = os.path.join(APKS, "Joguinho.zip")
+    with zipfile.ZipFile(pacote, "w", zipfile.ZIP_DEFLATED) as z:
+        for raiz, _, arqs in os.walk(jogo):
+            for a in arqs:
+                z.write(os.path.join(raiz, a), os.path.relpath(os.path.join(raiz, a), PASTA))
+    import receitas
+    os.environ["MOTOR_CHAVE"] = os.path.join(PASTA, "chave.json")
+    chave = receitas.chave()
+
+    def apk(nome, **muda):
+        j = jogos.de_windows(windows.achar(jogo), "Joguinho.zip")
+        if os.environ.get("MODO"):
+            j.perfil["modos"] = [m for m in [*j.perfil["modos"], {"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d"}] if m["nome"] == os.environ["MODO"]]
+        j.perfil.update(muda)
+        jogos.montar(j, os.path.join(APKS, nome + ".apk"), chave, lambda n: None)
+        with open(os.path.join(APKS, "pacote.json"), "w") as f:
+            json.dump({"pacote": j.pacote, "modos": j.perfil["modos"]}, f)
+    apk("principal")
+    apk("wined3d", modos=[{"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d"}])
+    apk("quebra", argumentos="Joguinho -quebrar")
+    apk("fora", dentro=False)
+    with open(os.path.join(jogo, "Joguinho/Content/Paks/Joguinho-Windows.ucas"), "ab") as f:
+        f.write(b"uma versao nova do jogo")
+    apk("atualizado")
+    for n in sorted(os.listdir(APKS)):
+        print(f"{os.path.getsize(os.path.join(APKS, n)) / 1e6:8.1f} MB  {n}")
+
+
+# ── no aparelho ──
+
+
+def testar(filtros):
+    import android
+    global adb, shell, exigir
+    android.PASTA = PASTA
+    adb, shell, exigir = android.adb, android.shell, android.exigir
+    os.makedirs(os.path.join(PASTA, "fotos"), exist_ok=True)
+    with open(os.path.join(APKS, "pacote.json")) as f:
+        ap = Aparelho(android, json.load(f)["pacote"])
+    certos, errados = 0, 0
+    for nome, caso in CASOS.items():
+        if filtros and not any(x in nome for x in filtros):
+            continue
+        t0 = time.time()
+        print(f"::group::{nome}", flush=True)
+        try:
+            visto, ok = caso(ap), True
+        except (android.Falhou, subprocess.TimeoutExpired, OSError) as e:
+            visto, ok = str(e), False
+            ap.contar_tudo()
+        ap.foto(nome)
+        print("::endgroup::")
+        certos, errados = certos + ok, errados + (not ok)
+        print(f"{'CERTO ' if ok else 'ERRADO'} {nome} ({time.time() - t0:.0f} s): {visto}", flush=True)
+    print(f"{certos} certos, {errados} errados")
+    return errados
+
+
+class Aparelho:
+    def __init__(self, android, pacote):
+        self.a, self.pacote = android, pacote
+        self.como_raiz = shlex.split(os.environ.get("RAIZ", "docker exec redroid /system/bin/sh -c"))
+
+    def raiz(self, cmd):
+        r = subprocess.run([*self.como_raiz, cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=60)
+        return r.stdout.decode(errors="replace").replace("\r", "")
+
+    def instalar(self, nome):
+        r = adb("install", "-r", "-g", os.path.join(APKS, nome + ".apk"), tempo=300).decode(errors="replace")
+        exigir("Success" in r, "não instalou: " + r.strip()[-300:])
+
+    def tirar(self):
+        adb("uninstall", self.pacote)
+
+    def limpar(self):
+        """Como num aparelho que nunca viu o jogo."""
+        self.tirar()
+        shell("rm -rf /sdcard/Documents/Joguinho /sdcard/Download/Joguinho*")
+
+    def abrir(self):
+        adb("logcat", "-b", "all", "-c")
+        tela = shell(f"cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {self.pacote}").split()[-1]
+        self.vezes = self.registro().count("abriu ")
+        self.quando = time.time()
+        r = shell(f"am start -W -n {tela}", 90)
+        exigir("Status: ok" in r, "não abriu: " + r.strip()[-300:])
+        return tela
+
+    def registro(self):
+        return self.raiz(f"cat {CASA.format(self.pacote)}/{REGISTRO}")
+
+    def partida(self):
+        """O que o jogo escreveu desde que este `abrir` começou."""
+        return "abriu ".join(["", *self.registro().split("abriu ")[self.vezes + 1:]])
+
+    def vivo(self):
+        return bool(shell(f"pidof {self.pacote}").strip())
+
+    def esperar(self, certo, prazo, porque):
+        """Espera CERTO() devolver algo que conte, enquanto o app continua aberto."""
+        fim = time.time() + prazo
+        while time.time() < fim:
+            r = certo()
+            if r:
+                return r
+            time.sleep(1)
+        exigir(False, f"{porque} (esperei {prazo} s)")
+
+    def esperar_jogo(self, texto, prazo=60):
+        return self.esperar(lambda: re.search(texto, self.partida()), prazo, f"o jogo não escreveu {texto!r}; ele disse: {self.partida()[-700:]!r}")
+
+    def jogando(self, prazo=240):
+        """Espera a partida começar. Devolve (segundos até abrir, a linha de abertura, quadros por segundo)."""
+        self.esperar_jogo("abriu ", prazo)
+        levou = time.time() - self.quando
+        q = self.esperar_jogo(r"quadros por segundo ([\d.]+)", 90)
+        return levou, re.search(r"abriu (.*)", self.partida())[1], float(q[1])
+
+    def ver(self, *pontos):
+        """Espera a tela mostrar as cores certas em cada ponto."""
+        def certo():
+            larg, _, d = self.a.tela()
+            return all(all(abs(d[(y * larg + x) * 4 + i] - c[i]) < 30 for i in range(3)) for x, y, c in pontos)
+        self.esperar(certo, 30, f"a tela não mostrou as cores do jogo em {[p[:2] for p in pontos]}")
+
+    def tocar(self, x, y):
+        shell(f"input tap {x} {y}")
+
+    def sair(self):
+        """Toca no quadrado vermelho do jogo: o app tem de fechar junto."""
+        self.tocar(1240, 40)
+        self.esperar_jogo("saiu ", 30)
+        self.esperar(lambda: not self.vivo(), 40, "o jogo fechou e o app continuou aberto")
+
+    def texto(self, certo, prazo=60):
+        return self.esperar(lambda: certo in self.a.texto_da_tela(), prazo, f"a tela não mostrou {certo!r}")
+
+    def foto(self, nome):
+        try:
+            self.a.gravar_foto(re.sub(r"\W+", "-", nome), self.a.tela())
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
+            print(f"sem foto: {e}")
+
+    def contar_tudo(self):
+        """O que ajuda a achar por que um caso falhou."""
+        print("--- registro do app ---\n" + self.raiz(f"tail -c 6000 /data/data/{self.pacote}/files/registro.txt"))
+        print("--- registro do jogo ---\n" + self.registro()[-1500:])
+        print("--- na tela ---\n" + self.a.texto_da_tela()[:600])
+        print("--- logcat ---\n" + "\n".join(x for x in adb("logcat", "-d", "-v", "brief").decode(errors="replace").splitlines()
+                                              if re.search(r"AndroidRuntime|FATAL|DEBUG|winlator|vortek|vulkan|" + re.escape(self.pacote), x, re.I))[-7000:])
+        print("--- programas ---\n" + self.raiz("ps -A -o PID,RSS,PCPU,ARGS | grep -v '\\[' | sort -k3 -nr | head -14"))
+
+
+# ── os casos, na ordem ──
+
+
+def primeira_vez(ap):
+    ap.limpar()
+    ap.instalar("principal")
+    tela = ap.abrir()
+    exigir(tela.endswith("jogo.JogoActivity"), f"o ícone abre {tela}")
+    ap.foto("preparando")
+    levou, linha, q = ap.jogando(400)
+    exigir("moedas=0" in linha and "1280x720" in linha and "-dx" in linha + "-dx" * bool(os.environ.get("MODO")), f"abriu diferente: {linha}")
+    ap.ver((640, 300, AMARELO), (1240, 40, VERMELHO))
+    return f"da instalação ao jogo em {levou:.0f} s, {q:.0f} quadros por segundo, {re.search('placa .*', ap.partida())[0]}"
+
+
+def toque(ap):
+    ap.tocar(640, 360)
+    ap.esperar_jogo("moedas 1$|moedas 1\n", 20)
+    ap.tocar(640, 360)
+    ap.esperar_jogo("moedas 2", 20)
+    c = re.findall(r"clique (\d+) (\d+)", ap.partida())
+    exigir(all(abs(int(x) - 640) < 6 and abs(int(y) - 360) < 6 for x, y in c), f"o toque caiu fora do lugar: {c}")
+    shell("input swipe 640 660 860 660 900")
+    b = ap.esperar_jogo(r"barra (\d+)", 20)
+    exigir(72 <= int(b[1]) <= 78, f"arrastei a barra até 75 e ela parou em {b[1]}")
+    return f"dois toques na moeda contaram 2, e a barra arrastada parou em {b[1]}"
+
+
+def segundo_plano(ap):
+    shell("input keyevent KEYCODE_HOME")
+    time.sleep(6)
+    exigir(ap.vivo(), "o app fechou ao sair para a tela inicial")
+    antes = len(ap.partida())
+    ap.a.shell(f"am start -W -n {ap.pacote}/com.winlator.jogo.JogoActivity", 60)
+    ap.esperar(lambda: len(ap.partida()) > antes, 40, "o jogo não voltou a andar")
+    exigir(ap.partida().count("abriu ") == 1, "o jogo abriu de novo em vez de continuar")
+    ap.ver((640, 300, AMARELO))
+    ap.tocar(640, 360)
+    ap.esperar_jogo("moedas 3", 20)
+    return "sair para a tela inicial e voltar continua a mesma partida"
+
+
+def sair_e_guardar(ap):
+    ap.sair()
+    t = shell("ls -la /sdcard/Documents/Joguinho; unzip -l /sdcard/Documents/Joguinho/jogos-salvos.zip")
+    exigir("SaveGames/jogo.sav" in t, "a cópia dos jogos salvos não está em Documentos: " + t[-400:])
+    return "o app fechou com o jogo, e a cópia do jogo salvo está em Documentos/Joguinho"
+
+
+def segunda_vez(ap):
+    ap.abrir()
+    levou, linha, q = ap.jogando(200)
+    exigir("moedas=3" in linha and "barra=75" in linha.replace("74", "75").replace("76", "75"), f"o jogo salvo não voltou: {linha}")
+    ap.sair()
+    return f"direto no jogo em {levou:.0f} s, sem tela nenhuma antes, com o jogo salvo ({linha.split(' linha')[0]})"
+
+
+def desinstalar_e_voltar(ap):
+    ap.tirar()
+    ap.instalar("principal")
+    ap.abrir()
+    levou, linha, _ = ap.jogando(400)
+    exigir("moedas=3" in linha, f"o jogo salvo não voltou depois de reinstalar: {linha}")
+    ap.sair()
+    return f"desinstalado e instalado de novo, o jogo salvo voltou sozinho ({linha.split(' linha')[0]})"
+
+
+def versao_nova(ap):
+    ap.instalar("atualizado")
+    ap.abrir()
+    _, linha, _ = ap.jogando(300)
+    exigir("moedas=3" in linha, f"a versão nova perdeu o jogo salvo: {linha}")
+    fim = ap.raiz(f"tail -c 23 {CASA.format(ap.pacote)}/*/.wine/drive_c/Jogo/Joguinho/Content/Paks/Joguinho-Windows.ucas")
+    exigir(fim == "uma versao nova do jogo", f"os arquivos novos do jogo não entraram: {fim!r}")
+    ap.sair()
+    return "um APK novo por cima troca os arquivos do jogo e mantém o jogo salvo"
+
+
+def quebra(ap):
+    ap.instalar("quebra")
+    ap.abrir()
+    ap.texto("O jogo fechou sozinho", 120)
+    t = ap.a.texto_da_tela()
+    ap.foto("fechou-sozinho")
+    exigir("Tentar com" in t and "Abrir de novo" in t, "a tela não oferece saída: " + t[:300])
+    shell(f"am force-stop {ap.pacote}")
+    return "quando o jogo morre sozinho, o app avisa e oferece outro modo"
+
+
+def jogo_fora_do_apk(ap):
+    ap.limpar()
+    ap.instalar("fora")
+    ap.abrir()
+    ap.texto("Faltam os arquivos do jogo", 200)
+    ap.foto("faltam-arquivos")
+    adb("push", os.path.join(APKS, "Joguinho.zip"), "/sdcard/Download/Joguinho.zip", tempo=120)
+    ap.a.toca("Procurar em Download")
+    ap.texto("O jogo já está no app", 120)
+    ap.a.toca("Apagar") if "Apagar" in ap.a.texto_da_tela() else ap.a.toca("APAGAR")
+    _, linha, _ = ap.jogando(200)
+    exigir("Joguinho.zip" not in shell("ls /sdcard/Download"), "o .zip continuou em Download")
+    ap.sair()
+    ap.abrir()
+    levou, linha, _ = ap.jogando(200)
+    ap.sair()
+    return f"pede o .zip só na primeira vez; na segunda abre direto em {levou:.0f} s"
+
+
+def pelo_opengl(ap):
+    ap.limpar()
+    ap.instalar("wined3d")
+    ap.abrir()
+    levou, linha, q = ap.jogando(400)
+    ap.ver((640, 300, AMARELO), (1240, 40, VERMELHO))
+    ap.tocar(640, 360)
+    ap.esperar_jogo("moedas 1", 20)
+    ap.sair()
+    return f"{q:.0f} quadros por segundo, {linha}"
+
+
+CASOS = {"primeira vez": primeira_vez, "toque": toque, "segundo plano": segundo_plano, "sair e guardar": sair_e_guardar, "segunda vez": segunda_vez,
+         "desinstalar e voltar": desinstalar_e_voltar, "versão nova": versao_nova, "fechou sozinho": quebra, "jogo fora do APK": jogo_fora_do_apk,
+         "pelo OpenGL": pelo_opengl}
+
+if __name__ == "__main__":
+    if sys.argv[1] == "montar":
+        montar()
+    else:
+        sys.exit(1 if testar(sys.argv[3:]) else 0)

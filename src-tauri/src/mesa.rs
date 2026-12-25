@@ -64,6 +64,7 @@ const MOTOR_FILES: &[(&str, &[u8])] = motor_files![
     "formatos.py",
     "apk.py",
     "jogos.py",
+    "windows.py",
     "cerebro.py",
     "cerebro.pesos",
     "compat.h",
