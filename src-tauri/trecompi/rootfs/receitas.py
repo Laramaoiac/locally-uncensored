@@ -90,7 +90,7 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             destinos.escolheu(self.cerebro, self.ident, self.alvo, self.destino)
         if (self.destino or "").startswith("modulo:"):
             self.modulo(*self.destino.split(":")[1:])
-        elif self.destino == "limpa":
+        elif self.destino == "limpa" and self.ident["tipo"] != "endereco":
             self.do_zero()
         elif self.destino == "legenda":
             self.legendas()
@@ -1246,7 +1246,15 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
         if prof > 2:
             return
         pasta = os.path.join(self.saida, "extraido" if not prof else f"extraido-{prof}")
+        if not self.abrir_pacote(alvo, pasta):
+            return self.trancado("O pacote não abriu. Se tiver senha, extraia com ela no terminal da Mesa e rode o motor na pasta.")
+        self.rendeu("recursos", pasta)
+        self.r_pasta(pasta, ident, prof + 1)
 
+    r_arquivo = r_instalador = r_zip
+
+    def abrir_pacote(self, alvo, pasta):
+        """Descompacta ALVO em PASTA, pelo caminho que der certo."""
         def com(nome, func, precisa=()):
             def f(log):
                 shutil.rmtree(pasta, ignore_errors=True)
@@ -1265,18 +1273,12 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
 
         def python(_):
             extrair_zip_seguro(alvo, pasta) if zipfile.is_zipfile(alvo) else extrair_tar_seguro(alvo, pasta)
-        r = self.resolver("extrair", [
+        return self.resolver("extrair", [
             Rota("extrair", "o extrair da bancada", com("extrair", extrair, ["extrair"]), 2),
             Rota("motor", "o próprio motor", com("descompactar", python), 0, {"ferramenta": 1, "interno": 0.6, "zip_ruim": 0.4},
                  serve=zipfile.is_zipfile(alvo) or tarfile.is_tarfile(alvo)),
             Rota("garimpar", "tirar o que der de dentro do arquivo", lambda: self.garimpar(alvo, pasta), -2, {"zip_ruim": 1, "entrada": 0.6}, ultimo=True),
         ])
-        if not r:
-            return self.trancado("O pacote não abriu. Se tiver senha, extraia com ela no terminal da Mesa e rode o motor na pasta.")
-        self.rendeu("recursos", pasta)
-        self.r_pasta(pasta, ident, prof + 1)
-
-    r_arquivo = r_instalador = r_zip
 
     def r_pasta(self, pasta, ident, prof):
         """Descobre o que a pasta é e segue a receita disso."""
@@ -1348,6 +1350,8 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             i = identificar(exe)
             self.conhecer(i, dentro)
             return self.r_elf(exe, i, prof)
+        if self.rende.get("codigo") == [pasta] and self.destino is None:
+            return None  # um repositório clonado: o código dele já é o resultado
         return self.manual("Não achei nada que o motor conheça na pasta. O plano em plano/ traz a lista dos arquivos e como investigar.")
 
     def unity_pc(self, pasta, por, dentro):
@@ -1422,25 +1426,32 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
 
     def jogo_em_apk(self, alvo, jogo=None):
         """Põe o jogo de PC no motor de Android dele, e nas outras saídas que fizerem sentido."""
-        if not self.quer("apk", "web", "linux", "ios"):
+        if not self.quer("apk", "web", "linux", "ios", "aovivo"):
             return
         jogo = jogo or self.achar_jogo(alvo)
         if not jogo:
             return
-        if jogo.motor == "web" and os.path.isdir(jogo.raiz):
+        if jogo.motor == "web" and os.path.isdir(jogo.raiz) and not jogo.site:
             if not self.parede(jogo.raiz):
                 return
             self.raiz_web(jogo)
+
+        def montar(dest):
+            n, pacote = jogos.montar(jogo, dest, chave(), self.soltar, lambda t: self.dizer("    | " + t))
+            return f"{n} arquivos {'da cópia' if jogo.site else 'do jogo'} em {pacote} ({tamanho_legivel(os.path.getsize(dest))})"
         if self.quer("apk"):
             dest = os.path.join(self.dir("pronto"), nome_arquivo(jogo.nome) + ".apk")
-
-            def montar():
-                n, pacote = jogos.montar(jogo, dest, chave(), self.soltar, lambda t: self.dizer("    | " + t))
-                return f"{n} arquivos do jogo em {pacote} ({tamanho_legivel(os.path.getsize(dest))})"
-            if self.interna("apk", f"Montar o APK de {jogo.nome} ({jogo.motor_nome})", montar, saida=dest, principal=True):
+            if self.interna("apk", f"Montar o APK de {jogo.nome} ({'cópia do site' if jogo.site else jogo.motor_nome})", lambda: montar(dest), saida=dest, principal=True):
                 self.saiu("apk", dest)
                 for a in jogo.avisos:
                     self.proximo(a)
+        if jogo.site and self.quer("aovivo"):
+            nome, pacote = jogo.nome, jogo.pacote
+            jogo.vivo, jogo.nome, jogo.pacote = True, nome + " ao vivo", pacote + ".aovivo"
+            vivo = os.path.join(self.dir("pronto"), nome_arquivo(jogo.nome) + ".apk")
+            if self.interna("aovivo", f"Montar o APK de {nome} (site ao vivo)", lambda: montar(vivo), saida=vivo, principal=self.destino == "aovivo"):
+                self.saiu("aovivo", vivo)
+            jogo.vivo, jogo.nome, jogo.pacote = False, nome, pacote
         if jogo.motor in ("web", "rpgmaker", "swf") and self.quer("web", "linux", "ios"):
             self.site(jogo)
 

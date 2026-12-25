@@ -1,6 +1,8 @@
 """Reconhece o que é um arquivo ou uma pasta, pelo conteúdo."""
 
+import html
 import os
+import plistlib
 import re
 import struct
 import tarfile
@@ -199,6 +201,43 @@ COMUNS = (  # posição, marca, nome, que mídia é (o ffmpeg converte)
 PECAS_JUNTAS = {"libil2cpp.so", "libapp.so", "libUE4.so", "libUnreal.so"}
 
 
+# Um endereço da internet, escrito por quem usa ou guardado num atalho (.url do Windows, .webloc do Mac, .desktop do Linux).
+BIBLIOTECA = r"(?:npm|pip|pypi|crate|cargo|gem|nuget|composer|pub|maven):(?!//)[\w@./:+-]+"
+ENDERECO = re.compile(r"\s*(https?://[^\s<>\"]+|" + BIBLIOTECA + r")\s*", re.I)
+NO_ATALHO = re.compile(r"^\s*URL(?:\[\$e\])?\s*=\s*(\S+)|<key>URL</key>\s*<string>([^<]+)", re.M | re.I)
+LUGARES = tuple((re.compile(e, re.I), k, n) for e, k, n in (  # o que há lá, só pelo jeito do endereço; quem confirma é o clonar
+    (r"^" + BIBLIOTECA + r"|^https?://(www\.)?(npmjs\.com/package|pypi\.org/project|crates\.io/crates|rubygems\.org/gems|nuget\.org/packages|packagist\.org/packages|"
+     r"pub\.dev/packages|mvnrepository\.com/artifact|central\.sonatype\.com/artifact)/", "biblioteca", "Biblioteca de programação"),
+    (r"^https?://(www\.)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|gitee\.com)/[^/?#]+/[^/?#]+/?([?#].*)?$|\.git$", "repositorio", "Repositório de código"),
+    (r"^https?://[^/?#]+/[^?#]*\.(apk|xapk|apks|aab|ipa|exe|msi|jar|zip|7z|rar|gz|tgz|xz|bz2|tar|iso|img|dmg|deb|rpm|swf|pdf|mp[34]|ogg|wav|webm|mkv|png|jpe?g|gif|webp|whl|nupkg|crate)([?#].*)?$",
+     "baixado", "Arquivo da internet"),
+    (r"", "site", "Site")))
+
+
+def endereco(t):
+    """O que há num endereço da internet, ou None se T não for um."""
+    m = ENDERECO.fullmatch(t)
+    if not m:
+        return None
+    dentro, nome = next((k, n) for e, k, n in LUGARES if e.search(m[1]))
+    return {"tipo": "endereco", "nome": nome, "motor_jogo": None, "dentro": dentro, "endereco": m[1], "evidencias": [m[1]]}
+
+
+def _do_atalho(caminho, ext):
+    b = ler_cabeca(caminho)
+    if b[:6] == b"bplist":
+        try:
+            t = str(plistlib.loads(b).get("URL"))
+        except (ValueError, AttributeError, plistlib.InvalidFileException):
+            return None
+    else:
+        t = b.decode("utf-16" if b[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+        if ext != ".txt":
+            m = NO_ATALHO.search(t)
+            t = html.unescape(m[1] or m[2]) if m else ""
+    return endereco(t)
+
+
 def identificar(caminho, cerebro=None):
     """{tipo, nome, motor_jogo, evidencias}. CEREBRO opina quando o cabeçalho não diz nada."""
     r = _pelo_cabecalho(os.path.abspath(caminho))
@@ -233,6 +272,10 @@ def _pelo_cabecalho(caminho):
     tam = os.path.getsize(caminho)
     r = {"tipo": "desconhecido", "nome": "Desconhecido", "motor_jogo": None, "evidencias": []}
 
+    if ext in (".url", ".webloc", ".desktop", ".txt") and tam < 1 << 15:
+        i = _do_atalho(caminho, ext)
+        if i:
+            return i
     if cab[:2] != b"MZ" and zipfile.is_zipfile(caminho):
         try:
             return identificar_zip(caminho, ext)

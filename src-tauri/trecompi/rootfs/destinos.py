@@ -71,11 +71,15 @@ OPCOES = {
     "wasm": "apk web",
     "imagem": "png:ffmpeg jpg:ffmpeg", "som": "mp3:ffmpeg ogg:ffmpeg wav:ffmpeg legenda:legendar+ffmpeg", "video": "mp4:ffmpeg webm:ffmpeg mp3:ffmpeg legenda:legendar+ffmpeg",
     "xml_android": "codigo",
+    "site": "apk:clonar aovivo:clonar web:clonar linux:clonar ios:clonar codigo:clonar limpa:clonar",
+    "repositorio": "codigo:clonar apk:clonar web:clonar linux:clonar windows:clonar jar:clonar",
+    "biblioteca": "codigo:clonar",
+    "baixado": "recursos:clonar codigo:clonar apk:clonar",
     "zip": "recursos apk codigo limpa",
     "desconhecido": "recursos",
 }
 # De onde saem os sons de um jogo, saem as legendas das falas. Destes só saem imagens, modelos ou texto.
-MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller"}
+MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller", "baixado"}
 OPCOES.update({k: re.sub(r"( limpa)?$", r" legenda:legendar+ffmpeg\1", v, count=1) for k, v in OPCOES.items()
                if k not in MUDOS and (k == "web" or re.search(r"\brecursos\b", v))})
 IGUAIS = {"xapk": "apks", "html": "web", "asar": "web", "pe": "elf", "macho": "elf", "arquivo": "zip", "instalador": "zip", "pasta": "zip",
@@ -96,6 +100,8 @@ def _falta(precisa):
         alternativas = nome.split("|")
         if not any(achar(a) for a in alternativas):
             return dica_ferramenta(alternativas[0]), None
+    if precisa == "clonar":
+        return None, "precisa de internet para copiar o que há no endereço"
     return None, "baixa de 0,5 a 1 GB do Hugging Face na primeira vez; depois funciona sem internet" if "legendar" in precisa and not voz_aqui() else None
 
 

@@ -90,6 +90,7 @@ FERRAMENTAS = {
     "imhex": ("imhex", COMPLEMENTOS, "os campos do arquivo pelos padrões do ImHex"),
     "mediainfo": ("mediainfo", COMPLEMENTOS, "ficha técnica de vídeo e som"),
     "legendar": ("legendar", COMPLEMENTOS, "ouvir as falas e legendar em português"),
+    "clonar": ("clonar", COMPLEMENTOS, "copiar sites, repositórios e bibliotecas pelo endereço"),
 }
 
 # O que se pode pedir: um destino, e o arquivo final dele em pronto/.
@@ -99,6 +100,7 @@ DESTINOS = {
     "codigo": ("Código-fonte", "um .zip com o código legível"),
     "recursos": ("Imagens, sons e textos", "um .zip com os recursos"),
     "projeto": ("Projeto editável", "um .zip que abre no editor do motor"),
+    "aovivo": ("APK do site ao vivo", "abre o site de verdade, com login e tudo; sem internet, mostra a cópia"),
     "web": ("Página web", "um .zip que abre no navegador"),
     "linux": ("Programa para Linux", "um .zip para PC e para ARM64"),
     "windows": ("Programa para Windows", "um .exe de 64 bits"),
@@ -358,6 +360,7 @@ class Nucleo:
     pedido = False  # o destino foi escolhido por quem usa, e não pelo motor
     sem_codigo = False  # o APK de origem só tem recursos
     vazio = False  # o trabalho foi feito inteiro, e o arquivo não tinha o que se pediu
+    nome = None  # o dos arquivos prontos, se não for o do original
 
     def __init__(self, alvo, saida, completo=False, reempacotar=True, eventos=False, destino=None, memoria=None, esforco=None, diario=None):
         self.alvo, self.saida, self.completo, self.reemp, self.eventos = alvo, saida, completo, reempacotar, eventos
@@ -745,7 +748,7 @@ class Nucleo:
                     for p in self.rende[d]:
                         # Uma pasta só entra direto; várias, com o caminho na saída (ou o nome, se for do usuário).
                         base = p if so_uma else self.saida if p.startswith(self.saida + os.sep) else os.path.dirname(p)
-                        for c in [p] if os.path.isfile(p) else sorted(os.path.join(r, a) for r, _, fs in os.walk(p) for a in fs):
+                        for c in [p] if os.path.isfile(p) else sorted(os.path.join(r, a) for r, _, fs in os.walk(p) if ".git" not in r.split(os.sep) for a in fs):
                             nome = os.path.relpath(c, base)
                             if os.path.isfile(c) and not os.path.islink(c) and nome not in z.NameToInfo:
                                 z.write(c, nome, zipfile.ZIP_STORED if c.lower().endswith(JA_COMPRIMIDO) else None)
@@ -783,7 +786,7 @@ class Nucleo:
         return bons
 
     def nome_base(self):
-        n = os.path.splitext(os.path.basename(self.alvo.rstrip("/")))[0]
+        n = self.nome or os.path.splitext(os.path.basename(self.alvo.rstrip("/")))[0]
         return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", n)[:80] or "saida"
 
     def relatorio(self, cancelado=False):

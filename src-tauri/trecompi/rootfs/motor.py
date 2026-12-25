@@ -7,6 +7,8 @@ uso: motor ARQUIVO [--para X] [--saida PASTA] [--completo] [--sem-reempacotar] [
        que leva a X e entrega um arquivo pronto e conferido em pronto/. O esforço (leve, médio, forte,
        máximo) sai do aparelho se você não disser. Com --sem-rede, nada é baixado.
      motor converter ARQUIVO [--para X] ...   o mesmo; sem --para, escolhe o destino mais provável
+     motor clonar ENDEREÇO [--para X] ...     copia o que há num endereço da internet (site, repositório, biblioteca
+                                              ou arquivo) e segue com o que veio; ARQUIVO também pode ser um endereço
      motor destinos ARQUIVO [--json]          em que este arquivo pode virar
      motor continuar PASTA_DE_SAIDA           segue um trabalho interrompido sem refazer o que já terminou
      motor recompilar PASTA_DE_SAIDA          remonta o APK depois de você mexer em apktool/
@@ -23,6 +25,7 @@ pronto/ e uma pasta por etapa. Com --eventos, cada passo vira uma linha "MOTOR {
 
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -34,11 +37,11 @@ import destinos  # noqa: E402
 import esforco  # noqa: E402
 import limpa  # noqa: E402
 from diario import Diario, pedido_de  # noqa: E402
-from identidade import MOTORES, identificar  # noqa: E402
+from identidade import MOTORES, endereco, identificar  # noqa: E402
 from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro, marca  # noqa: E402
-from receitas import Motor  # noqa: E402
+from receitas import Motor, pasta_do_aparelho  # noqa: E402
 
-MOTOR_REVISAO = 7
+MOTOR_REVISAO = 8
 Motor.REVISAO = MOTOR_REVISAO
 SINAIS = (signal.SIGTERM, signal.SIGINT)  # como a Mesa e o terminal mandam parar
 
@@ -83,6 +86,11 @@ internet, M = manual: o motor diz o que é e escreve o plano):
                                do Hugging Face uma vez só (de 0,5 a 1 GB; mais, se a língua não for inglês)
   Zip, 7z, rar, tar, instalador
                             A  extrai e segue com o que achar dentro
+  Endereço da internet      A  copia (motor clonar ENDEREÇO) e segue com o que veio:
+    Site                    A  APK, página, Linux e projeto do Xcode com a cópia, que funciona sem internet; e um APK que abre o
+                               site de verdade. O que só existe no servidor (contas, pagamento, tempo real) fica só no ao vivo
+    Repositório             A  o código e, se for um projeto que a bancada monta, o programa
+    Biblioteca              A  npm, PyPI, crates.io, RubyGems, NuGet, Packagist, pub.dev e Maven
   ELF, Mach-O, EXE nativo   S  C aproximado (Ghidra), que serve de guia para portar
   Qualquer jogo ou app      A  "Refazer do zero" (--para limpa): mede o original por fora e cria um projeto novo que já
                                abre; a parede confere se nada do original passou para ele
@@ -100,6 +108,27 @@ def saida_padrao(alvo):
     while os.path.exists(p) and os.listdir(p):
         p, i = f"{base}-{i}", i + 1
     return p
+
+
+def arquivo_de(t, clonar=False):
+    """O caminho de T: o próprio arquivo ou, se T for um endereço da internet, um atalho .url para ele. None se não for nada disso."""
+    if os.path.exists(t):
+        return os.path.abspath(t)
+    i = endereco(t) or (endereco("https://" + t) if clonar or t.lower().startswith("www.") else None)
+    if not i:
+        return None
+    nome = re.sub(r"[^\w.-]+", "-", re.sub(r"^https?://(www\.)?", "", i["endereco"], flags=re.I)).strip("-.")[:80]
+    arq, texto = os.path.join(pasta_do_aparelho(), "enderecos", nome + ".url"), f"[InternetShortcut]\nURL={i['endereco']}\n"
+    os.makedirs(os.path.dirname(arq), exist_ok=True)
+    try:
+        with open(arq, encoding="utf-8") as f:
+            igual = f.read() == texto  # um trabalho interrompido confere se o arquivo não mudou
+    except OSError:
+        igual = False
+    if not igual:
+        with open(arq, "w", encoding="utf-8") as f:
+            f.write(texto)
+    return arq
 
 
 def uso():
@@ -201,18 +230,18 @@ def trabalhar(m, func):
         return 1
 
 
-def rodar(argv, converter=False):
+def rodar(argv, converter=False, clonar=False):
     o = opcoes(argv)
     if not o:
         return uso()
-    if not os.path.exists(o["alvo"]):
-        print(f"motor: {o['alvo']} não existe", file=sys.stderr)
+    alvo = arquivo_de(o["alvo"], clonar)
+    if not alvo:
+        print(f"motor: {o['alvo']} não {'é um endereço da internet' if clonar else 'existe'}", file=sys.stderr)
         return 1
     para = o["para"]
     if para and para not in DESTINOS and not para.startswith("modulo:"):
         print(f"motor: não conheço o destino {para}. Os que existem: {', '.join(DESTINOS)}", file=sys.stderr)
         return 2
-    alvo = os.path.abspath(o["alvo"])
     if converter and not para:
         c = cerebro.Cerebro() if cerebro else None
         lista = destinos.listar(identificar(alvo, c), alvo, c)
@@ -301,17 +330,20 @@ def main(argv):
         alvo = [a for a in resto if a != "--json"]
         if len(alvo) != 1:
             return uso()
-        if not os.path.exists(alvo[0]):
+        arq = arquivo_de(alvo[0])
+        if not arq:
             print(f"motor: {alvo[0]} não existe", file=sys.stderr)
             return 1
-        return olhar(alvo[0], "--json" in resto, c == "destinos")
+        return olhar(arq, "--json" in resto, c == "destinos")
     if c in ("recompilar", "continuar"):
         return (recompilar if c == "recompilar" else continuar)(resto)
     if c == "aparelho":
         return aparelho("--json" in resto)
     if c == "conferir":
         return limpa.comando(resto)
-    return rodar(resto, True) if c == "converter" else rodar(resto if c == "rodar" else argv)
+    if c in ("converter", "clonar"):
+        return rodar(resto, c == "converter", c == "clonar")
+    return rodar(resto if c == "rodar" else argv)
 
 
 if __name__ == "__main__":

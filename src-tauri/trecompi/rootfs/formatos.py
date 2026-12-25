@@ -933,6 +933,16 @@ def icone_exe(caminho):
         return None
 
 
+def icone_ico(b):
+    """O maior desenho de um .ico, em PNG, ou None."""
+    try:
+        itens = [struct.unpack_from("<II", b, 14 + 16 * i) for i in range(u16(b, 4) if u32(b, 0) == 0x10000 else 0)]
+        d = max((b[o:o + n] for n, o in itens), key=lambda d: medida_png(d)[0] if d[:4] == b"\x89PNG" else u32(d, 4) + u16(d, 14) / 100)
+        return d if d[:4] == b"\x89PNG" else _dib_png(d)
+    except (ValueError, struct.error, IndexError, Erro):
+        return None
+
+
 def quadrado(imagem, lado_max=512):
     """Uma imagem PNG de 8 bits como ícone quadrado (margem transparente), ou None."""
     try:

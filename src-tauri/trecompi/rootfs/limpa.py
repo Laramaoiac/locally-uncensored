@@ -401,9 +401,9 @@ SAIDAS = ("Refaça o que foi apontado a partir da ficha e do que você observou 
 class Limpa:
     """A parte do Motor que faz o "Refazer do zero"."""
 
-    def do_zero(self):
+    def do_zero(self, original=None):
         def fazer():
-            d = escrever(self.saida, self.alvo, self.ident, self.dizer)
+            d = escrever(self.saida, original or self.alvo, self.ident, self.dizer)
             return f"medi {d['arquivos']} arquivos por fora ({tamanho_legivel(d['bytes'])}); nenhum código aberto"
         if self.interna("ficha", "Medir o original por fora e criar o projeto novo", fazer, saida="projeto", principal=True):
             self.rendeu("limpa", "ficha", "projeto")

@@ -30,7 +30,7 @@ RENPY = os.environ.get("MOTOR_RENPY", "/opt/bench/renpy")
 ABIS_APK = tuple(a for a in os.environ.get("MOTOR_ABIS", "arm64-v8a").split(",") if a)
 LOVE_URL = "https://github.com/love2d/love-android/releases/download/{0}/love-{0}-android-embed-norecording.apk"
 GODOT_URL = "https://github.com/godotengine/godot-builds/releases/download/{0}-stable/Godot_v{0}-stable_export_templates.tpz"
-PAISAGEM, RETRATO, LIVRE = 6, 7, 10
+PAISAGEM, RETRATO, LIVRE, DE_QUEM_USA = 6, 7, 10, 13  # a última respeita a trava de rotação do aparelho
 MOTORES_APK = {"renpy": "Ren'Py", "love": "LÖVE", "godot": "Godot", "web": "HTML5", "rpgmaker": "RPG Maker MV/MZ",
                "easyrpg": "RPG Maker 2000/2003", "swf": "Flash"}
 
@@ -49,6 +49,8 @@ class Jogo:
         self.motor, self.raiz, self.nome, self.versao = motor, raiz, nome, tuple(versao)
         self.orientacao, self.icone, self.inicio, self.teclas = orientacao, icone, inicio, teclas
         self.avisos = list(avisos)
+        # A cópia de um site: o endereço dele, o nome do pacote, e se o APK abre o site de verdade.
+        self.site, self.pacote, self.vivo = None, None, False
 
     @property
     def motor_nome(self):
@@ -525,7 +527,7 @@ class Montador:
         self.w = apk.EscritorApk(dest + ".parcial")
 
     def identidade(self, jogo, versao="1.0", codigo=1):
-        pacote = pacote_de(jogo.nome)
+        pacote = jogo.pacote or pacote_de(jogo.nome)
         velho = self.m.renomear_pacote(pacote)
         self.tab.renomear_pacote(velho, pacote)
         self.m.rotular(jogo.nome)
@@ -595,6 +597,8 @@ def arquivos(pasta, fora=None):
 
 def arquivos_web(jogo):
     """({caminho: arquivo ou bytes} da página, avisos)."""
+    if jogo.site:  # tudo ali foi o próprio site que entregou
+        return dict(arquivos(jogo.raiz)), []
     if jogo.motor != "swf":
         achados = dict(arquivos(jogo.raiz, FORA_WEB))
         fora = [r for r, _ in arquivos(jogo.raiz) if r not in achados and re.search(r"(^|/)(\.env|id_|credentials|secrets?\.)|\.(pem|p12|pfx|jks|keystore)$", r, re.I)]
@@ -620,7 +624,8 @@ def _montar_web(jogo, dest, chave, dizer, soltar):
     for rel, origem in lista.items():
         m.por("assets/www/" + rel, origem)
     m.por("assets/trecompi-arquivos.txt", "\n".join(lista).encode() + b"\n")
-    m.por("assets/trecompi.properties", f"inicio={'index.html' if jogo.motor == 'swf' else jogo.inicio}\nteclas={jogo.teclas}\n".encode())
+    m.por("assets/trecompi.properties", (f"inicio={'index.html' if jogo.motor == 'swf' else jogo.inicio}\nteclas={jogo.teclas}\n" + ("site=1\n" if jogo.site else "") +
+                                         (f"aovivo={jogo.site}\n" if jogo.vivo else "")).encode())
     m.terminar(chave)
     return len(lista)
 

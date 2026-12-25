@@ -19,6 +19,7 @@ import time
 import zipfile
 
 import amostras
+import clonagem
 import legendas
 
 MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
@@ -549,8 +550,9 @@ def main():
         vigias = ex.submit(vigia) if not filtro or "vigia" in filtro else None
         paredes = ex.submit(parede) if not filtro or "parede" in filtro else None
         r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else []) + (paredes.result() if paredes else [])
-    if not filtro or "legenda" in filtro:
-        r += legendas.tudo()
+    with concurrent.futures.ThreadPoolExecutor(2) as ex:
+        for feitos in [ex.submit(m.tudo) for m, f in ((legendas, "legenda"), (clonagem, "clonar")) if not filtro or f in filtro]:
+            r += feitos.result()
     for nome, estado, porque, t in r:
         if estado != "ok" or os.environ.get("TESTES_TUDO"):
             print(f"{estado:<7}{nome:<32}{t:5.1f}s  {porque}")

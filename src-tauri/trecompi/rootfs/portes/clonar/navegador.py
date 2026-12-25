@@ -64,6 +64,9 @@ def achar():
     dito = os.environ.get("CLONAR_NAVEGADOR")
     if dito:
         return dito if os.path.isfile(dito) else None
+    junto = os.path.join(os.path.dirname(os.path.realpath(__file__)), "chrome-headless-shell")  # na bancada, ele vem ao lado
+    if os.path.isfile(junto):
+        return junto
     return next((c for c in (shutil.which(n) for n in NOMES) if c), None)
 
 

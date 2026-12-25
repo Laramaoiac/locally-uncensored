@@ -592,7 +592,7 @@ addon_clonar() {
   chmod 755 "$dest/chrome-headless-shell"
   install -m 644 "$HERE/portes/clonar/clonar.py" "$HERE/portes/clonar/navegador.py" "$HERE/portes/clonar/paginas.py" \
     "$HERE/portes/clonar/rede.py" "$HERE/portes/clonar/ponte.js" "$dest/"
-  wrapper clonar "CLONAR_NAVEGADOR=\${CLONAR_NAVEGADOR-$dest/chrome-headless-shell} exec /opt/venv/bin/python3 -I $dest/clonar.py \"\$@\""
+  wrapper clonar "exec /opt/venv/bin/python3 -I $dest/clonar.py \"\$@\""
   du -sh "$dest" "$dest/navegador" "$dest/lib"
   clonar --provar
 }

@@ -9,14 +9,16 @@ import shutil
 import struct
 import subprocess
 import time
+import urllib.parse
 import zipfile
 
 import apk
+import formatos
 import jogos
 import provas
 from formatos import seguro
-from identidade import C_EXT, FORA_FONTE, H_EXT, MIDIAS, nomes_da_pasta, projeto_de
-from nucleo import Falha, Rota, achar, contar_arquivos, tamanho_legivel, tem_arquivos
+from identidade import C_EXT, FORA_FONTE, H_EXT, MIDIAS, identificar, nomes_da_pasta, projeto_de
+from nucleo import Falha, Rota, achar, contar_arquivos, no_singular, tamanho_legivel, tem_arquivos
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
 ZIG = {"linux-arm64": "aarch64-linux-musl", "linux-x86_64": "x86_64-linux-musl", "windows-x86_64": "x86_64-windows-gnu", "windows-arm64": "aarch64-windows-gnu",
@@ -67,6 +69,39 @@ cd "$(dirname "$0")/www" || exit 1
 porta=${1:-8080}
 (sleep 1; xdg-open "http://127.0.0.1:$porta/" 2>/dev/null || echo "Abra http://127.0.0.1:$porta/ no navegador") &
 exec python3 -m http.server --bind 127.0.0.1 "$porta"
+"""
+# A cópia de um site tem página de erro própria, e tipos de arquivo que o Python não conhece.
+SERVIDOR_SITE = """\
+#!/usr/bin/env python3
+import http.server
+import os
+import sys
+
+
+class Site(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm",
+                      ".webp": "image/webp", ".avif": "image/avif", ".woff": "font/woff", ".woff2": "font/woff2", ".html": "text/html; charset=utf-8"}
+
+    def send_error(self, codigo, *resto):
+        if codigo != 404 or not os.path.isfile("404.html"):
+            return super().send_error(codigo, *resto)
+        with open("404.html", "rb") as f:
+            pagina = f.read()
+        self.send_response(404)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(pagina)))
+        self.end_headers()
+        self.wfile.write(pagina)
+
+    def list_directory(self, _):
+        return self.send_error(404)
+
+    def log_message(self, *_):
+        pass
+
+
+os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "www"))
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Site).serve_forever()
 """
 
 
@@ -491,7 +526,9 @@ class Fontes:
             return
         for a in avisos:
             self.proximo(a)
-        nome = self.nome_base()
+        nome, servir = self.nome_base(), [("abrir.sh", SERVIDOR.encode(), True)]
+        if jogo.site:
+            servir = [("abrir.sh", SERVIDOR.replace("/www\"", '"').replace("-m http.server --bind 127.0.0.1", "servidor.py").encode(), True), ("servidor.py", SERVIDOR_SITE.encode(), True)]
 
         def fazer(destino, sufixo, titulo, extras, prefixo):
             def f():
@@ -503,10 +540,112 @@ class Fontes:
         if self.destino == "web" or self.destino is None:
             fazer("web", "-web.zip", "Empacotar a página", [], "")
         if self.destino == "linux":
-            fazer("linux", "-linux.zip", "Empacotar a página para o Linux", [("abrir.sh", SERVIDOR.encode(), True)], "www/")
+            fazer("linux", "-linux.zip", "Empacotar a página para o Linux", servir, "www/")
         if self.destino == "ios":
             fazer("ios", "-ios.zip", "Montar o projeto do Xcode", projeto_ios(jogo, nome), f"{nome}/www/")
             self.proximo("O projeto abre no Xcode, num Mac: escolha a sua conta em Signing & Capabilities e aperte Run.")
+
+    # ── endereços da internet ──
+
+    def r_endereco(self, alvo, ident, prof):
+        """Copia o que há no endereço (clonar) e segue com o que veio."""
+        url, pasta = ident["endereco"], self.dir("clone")
+        ficha = os.path.join(pasta, "clone.json")
+        # Ao vivo, a cópia é só para quando falta internet.
+        limites = {"aovivo": (25, 200, 5, 5)}.get(self.destino) or ((1500, 3000, 60, 90) if self.completo else (150, 400, 4 if self.esforco.id == "N0" else 10, 20))
+
+        def ler():
+            with open(ficha, encoding="utf-8") as f:
+                return json.load(f)
+
+        def resumo():
+            c = ler()
+            if c["especie"] != "site":
+                return f"{c['titulo']}, {tamanho_legivel(c['bytes'])}"
+            iguais = [p["texto"] for p in c["provadas"]]
+            return f"{c['paginas']} páginas e {c['arquivos']} arquivos ({tamanho_legivel(c['bytes'])})" + \
+                (f"; {len(iguais)} páginas abertas sem internet, com {sum(iguais) * 100 // len(iguais):.0f}% do texto do original" if iguais else "")
+
+        def porque():
+            linhas = [x for x in ler_bytes(os.path.join(self.saida, self.etapas[-1].log)).decode("utf-8", "replace").split("\n") if x.startswith("erro: ")]
+            return linhas[-1][6:].capitalize() if linhas else None
+        if not self.externa("clonar", f"Copiar o que há em {url}", ["clonar", url, "--saida", pasta, *(x for p in zip(("--paginas", "--megas", "--navegador", "--minutos"), map(str, limites)) for x in p)],
+                            precisa=["clonar"], cwd=self.saida, saida=pasta, sucesso=lambda: self.etapas[-1].rc in (0, 3) and os.path.isfile(ficha), aceita_rc=True,
+                            resumo_ok=resumo, dica_falha=porque, rede="o clonar copia o que há no endereço"):
+            if self.etapas[-1].estado == "falhou":
+                self.manual("Nada veio desse endereço: confira se ele abre no navegador e rode de novo.")
+            return None
+        c = ler()
+        if c["especie"] == "site":
+            return self.site_clonado(c, self.etapas[-1].rc)
+        caminho = c["caminho"]
+        self.nome = re.sub(r'[\\/:*?"<>|\x00-\x1f ]+', "-", c["titulo"] if c["especie"] != "arquivo" else os.path.splitext(c["titulo"])[0]).strip("-")[:80]
+        if c["especie"] == "biblioteca":
+            return self.biblioteca(c)
+        i = identificar(caminho, self.cerebro)
+        self.conhecer(i, "de " + urllib.parse.urlsplit(url).netloc)
+        if c["especie"] == "repositorio":
+            self.rendeu("codigo", caminho)
+            if self.destino == "codigo":
+                return None
+        return self.receita(caminho, i, prof + 1)
+
+    def biblioteca(self, c):
+        """O pacote de uma loja de bibliotecas, aberto."""
+        i = identificar(c["caminho"], self.cerebro)
+        self.conhecer(i, f"{c['titulo']}, de {c['loja']}")
+        if i["tipo"] == "jar":
+            self.receita(c["caminho"], i, 1)
+        else:
+            pasta = self.dir("codigo")
+            if not self.abrir_pacote(c["caminho"], pasta):
+                return self.trancado("O pacote da biblioteca não abriu.")
+            if c["loja"] == "gem":  # um .gem é um tar com outro dentro
+                dentro = os.path.join(pasta, "data.tar.gz")
+                if not os.path.isfile(dentro) or not self.abrir_pacote(dentro, os.path.join(pasta, "data")):
+                    return self.manual("O pacote do RubyGems abriu, mas o código de dentro dele não.")
+            self.rendeu("codigo", "codigo")
+        if c["repositorio"]:
+            self.proximo(f"O projeto inteiro dela, com testes e histórico, está em {c['repositorio']}: esse endereço também dá para clonar.")
+        return None
+
+    def site_clonado(self, c, rc):
+        """A cópia de um site vira APK, página, pacote para Linux e projeto do Xcode."""
+        host = urllib.parse.urlsplit(c["site"]).hostname.removeprefix("www.")
+        jogo = jogos.Jogo("web", c["caminho"], nome_do_site(c["titulo"], host), (), jogos.DE_QUEM_USA, self.icone_do_site(c), c["inicio"].lstrip("/"))
+        jogo.site, jogo.pacote, self.nome = c["site"], jogos.pacote_de(host), host
+        self.conhecer({**self.ident, "nome": f"Site: {jogo.nome}", "evidencias": [f"{c['paginas']} páginas"] + (["o navegador executou os programas da página"] if c["programa"] else [])})
+        if self.destino == "limpa":
+            return self.do_zero(jogo.raiz)
+        self.rendeu("codigo", jogo.raiz)
+        self.jogo_em_apk(jogo.raiz, jogo)
+        if c["fica_no_servidor"]:
+            self.proximo(f"Fica no servidor do original, e a cópia não tem: {'; '.join(c['fica_no_servidor'])}. O APK do site ao vivo tem.")
+        for quantos, texto in ((c["na_fila"], "Faltaram {} páginas, pelo limite: ligue Completo para copiar mais."), (
+                c["barreiras"], "O site barrou robôs em {} páginas, e eu não passo por cima disso: use o APK do site ao vivo."),
+                (c["barradas_pelo_robots"], "{} páginas ficaram de fora porque o site pede para robôs não lerem."), (
+                c["n_nao_vieram"], "{} arquivos do site não vieram: a lista está em clone/clone.json.")):
+            if quantos:
+                self.proximo(no_singular(texto.format(quantos)))
+        if rc:
+            self.manual("A cópia ficou incompleta. Rode de novo com Completo ligado, ou use o APK do site ao vivo.")
+        return None
+
+    def icone_do_site(self, c):
+        """O ícone do site em PNG, ou None para o do modelo."""
+        arq = c["icone"] and os.path.join(c["caminho"], c["icone"])
+        if not arq or not os.path.isfile(arq):
+            return None
+        b = ler_bytes(arq)
+        if b[:4] == b"\0\0\1\0":
+            b = formatos.icone_ico(b) or b""
+        elif b[:4] != b"\x89PNG" or b[24:25] != b"\x08":
+            try:
+                b = subprocess.run([achar("ffmpeg") or "ffmpeg", "-loglevel", "error", "-i", arq, "-frames:v", "1", "-pix_fmt", "rgba", "-c:v", "png", "-f", "image2pipe", "-"],
+                                   capture_output=True, timeout=60, stdin=subprocess.DEVNULL).stdout
+            except (OSError, subprocess.SubprocessError):
+                return None
+        return formatos.quadrado(b) if b[:4] == b"\x89PNG" and min(formatos.medida_png(b)) >= 32 else None
 
     # ── mídia ──
 
@@ -575,6 +714,16 @@ class Fontes:
                 Rota("trocar", "só trocar o recipiente, sem perder qualidade", lambda: ffmpeg(trocar, "ffmpeg-copia"), 0.5, serve=bool(trocar)),
                 Rota("recodificar", "recodificar", lambda: ffmpeg(recodificar, "ffmpeg"), 0, {"entrada": 1, "versao": 1, "interno": 1})]):
             self.saiu(d, dest)
+
+
+def nome_do_site(titulo, host):
+    """O nome curto de um site: a parte do título que lembra o endereço dele, ou a primeira."""
+    def limpo(t):
+        return re.sub(r"[\W_]", "", t).lower()
+    partes = [p.strip() for p in re.split(r"\s+[|–—·•:»-]+\s+|:\s+", titulo) if p.strip()]
+    chave = limpo(max(host.split(".")[:-1] or [host], key=len))
+    nome = ([p for p in partes if len(limpo(p)) > 2 and (chave in limpo(p) or limpo(p) in chave)] or partes or [host])[0]
+    return nome if len(nome) <= 40 else host
 
 
 def ler_bytes(c, limite=-1):
@@ -681,14 +830,22 @@ final class Arquivos: NSObject, WKURLSchemeHandler {
 
     func webView(_ v: WKWebView, start tarefa: WKURLSchemeTask) {
         guard let url = tarefa.request.url else { return }
-        let caminho = url.path.isEmpty || url.path == "/" ? "/INICIO" : url.path
-        let arquivo = raiz.appendingPathComponent(caminho).standardizedFileURL
+        var arquivo = raiz.appendingPathComponent(url.path.isEmpty || url.path == "/" ? "/INICIO" : url.path).standardizedFileURL
+        var pasta: ObjCBool = false
+        if FileManager.default.fileExists(atPath: arquivo.path, isDirectory: &pasta), pasta.boolValue {
+            arquivo.appendPathComponent("index.html")
+        }
+        var codigo = 200
+        if !FileManager.default.fileExists(atPath: arquivo.path) {
+            arquivo = raiz.appendingPathComponent("404.html")
+            codigo = 404
+        }
         guard arquivo.path.hasPrefix(raiz.path), let dados = try? Data(contentsOf: arquivo) else {
             tarefa.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
         let tipo = tipos[arquivo.pathExtension.lowercased()] ?? "application/octet-stream"
-        tarefa.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+        tarefa.didReceive(HTTPURLResponse(url: url, statusCode: codigo, httpVersion: "HTTP/1.1",
                                           headerFields: ["Content-Type": tipo, "Content-Length": String(dados.count)])!)
         tarefa.didReceive(dados)
         tarefa.didFinish()
@@ -736,8 +893,11 @@ def projeto_ios(jogo, nome):
                f'INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = "{ori}"; '
                f'INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "{ori}"; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = "{pacote}"; '
                'PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";')
-    inicio = "index.html" if jogo.motor == "swf" else jogo.inicio
-    return [(f"{nome}/App.swift", SWIFT.replace("INICIO", inicio).encode(), False),
+    codigo = SWIFT.replace("INICIO", "index.html" if jogo.motor == "swf" else jogo.inicio or "index.html")
+    if jogo.site:  # um site rola, volta com o dedo e deixa a barra do aparelho à vista
+        codigo = codigo.replace(".ignoresSafeArea().statusBarHidden()", ".ignoresSafeArea(edges: .bottom)").replace(
+            "v.scrollView.bounces = false", "v.allowsBackForwardNavigationGestures = true").replace("v.isOpaque = false", "v.isOpaque = true").replace(".black", ".systemBackground")
+    return [(f"{nome}/App.swift", codigo.encode(), False),
             (f"{nome}/App.xcodeproj/project.pbxproj", PBXPROJ.replace("AJUSTES", ajustes).encode(), False)]
 
 
