@@ -1337,7 +1337,7 @@ addon_unity() {
   rm -rf "$dest"
   mkdir -p "$dest/py"
   /opt/venv/bin/python3 -m pip install -q --no-cache-dir --only-binary :all: --target "$dest/py" "UnityPy==$UNITYPY_VERSION"
-  rm -rf "$dest/py/bin" "$dest/py/share"
+  rm -rf "$dest/py/bin" "$dest/py/share" "$dest/py/UnityPy/lib"  # a lib é o FMOD, que só serve para os sons
   install -m 644 "$HERE/portes/unity/unity.py" "$HERE/portes/unity/codigo.py" "$HERE/portes/unity/frases-do-motor.bin" "$dest/"
   wrapper unity-textos "exec /opt/venv/bin/python3 -I $dest/unity.py \"\$@\""
   (cd "$dest" && /opt/venv/bin/python3 -I -c 'import sys; sys.path.insert(0, "'"$dest"'"); import unity, codigo; assert len(codigo.do_motor()) > 20000')
