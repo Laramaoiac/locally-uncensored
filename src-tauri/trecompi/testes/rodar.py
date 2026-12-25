@@ -26,9 +26,9 @@ MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
 PASTA = os.path.abspath(sys.argv[1])
 AMBIENTE = {**os.environ, "MOTOR_CEREBRO": os.path.join(PASTA, "memoria"), "MOTOR_CHAVE": os.path.join(PASTA, "chave.json"), "MOTOR_SEM_ENV": "1"}
 ARM = platform.machine() == "aarch64"
-MODELOS = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
+MODELOS = [n for d in (os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos"), os.environ.get("MOTOR_MODELO_WINDOWS", "/opt/bench/windows")) if os.path.isdir(d) for n in os.listdir(d)]
 # Com o modelo na bancada, o jogo de Windows sai em APK mesmo sem ninguém pedir.
-JOGO_SOLTO = "semiautomatico" if os.path.isdir(MODELOS) and any(n.startswith("windows-") for n in os.listdir(MODELOS)) else "manual"
+JOGO_SOLTO = "semiautomatico" if any(n.startswith("windows-") for n in MODELOS) else "manual"
 
 
 class Falhou(Exception):
@@ -330,7 +330,7 @@ def ha(precisa):
         elif f == "@dumper7":
             ok = os.path.isfile(os.path.join(os.environ.get("MOTOR_DUMPER7", "/opt/bench/dumper7"), "android-arm64/libDumper-7.so"))
         elif f[0] == "@":
-            ok = os.path.isdir(MODELOS) and any(n.startswith(f[1:] + "-") for n in os.listdir(MODELOS))
+            ok = any(n.startswith(f[1:] + "-") for n in MODELOS)
         elif f == "aapt2":  # na bancada ele só existe dentro do SDK, e o motor sabe disso
             ok = bool(shutil.which(f) or glob.glob("/opt/android-sdk/build-tools/*/aapt2"))
         else:
@@ -410,7 +410,7 @@ def reconhecer():
         ("unreal", amostras.UNREAL_PC, "Queda/Binaries/Win64/Queda-Win64-Shipping.exe", "A Queda", "1.2.3", "DirectX 12 -dx12"),
         ("unreal-sem-abridor", {k: v for k, v in amostras.UNREAL_PC.items() if k != "Queda.exe"}, "Queda/Binaries/Win64/Queda-Win64-Shipping.exe", "A Queda", "1.2.3", "DirectX 12 -dx12"),
         ("unity", amostras.UNITY_PC, "MeuJogo.exe", "Meu Jogo", "", "DirectX pelo Vulkan; DirectX pelo OpenGL; OpenGL -force-glcore"),
-        ("gamemaker", {"meu_jogo.exe": usa("d3d11"), "data.win": b"FORM", "options.ini": "", "crashpad_handler.exe": caixa}, "meu_jogo.exe", "meu jogo", "", "DirectX pelo Vulkan; DirectX pelo OpenGL"),
+        ("gamemaker", {"meu_jogo.exe": usa("d3d11", "som"), "som.dll": usa("fmod"), "data.win": b"FORM", "options.ini": "", "crashpad_handler.exe": caixa}, "meu_jogo.exe", "meu jogo", "", "DirectX pelo Vulkan; DirectX pelo OpenGL"),
         ("antigo", {"JOGO.EXE": usa("ddraw", "dsound", maquina=0x14C), "SETUP.EXE": caixa, "dados/a.dat": b"1"}, "JOGO.EXE", "Antigo", "", "DirectDraw; DirectX pelo OpenGL"),
         ("extraido", {"Meu_Jogo/game.exe": usa("d3d9"), "Meu_Jogo/launcher.exe": usa("d3d9")}, "Meu_Jogo/game.exe", "Meu Jogo", "", "DirectX pelo Vulkan"),
         ("extraido-1", {"game.exe": usa("d3d9")}, "game.exe", "Nome do Zip", "", "DirectX pelo Vulkan"),
@@ -432,6 +432,9 @@ def reconhecer():
             erros.append(f"{nome}: achou {visto}")
         if j and (len(windows.pacote(j["nome"])) != windows.CASA or any("Redist" in a for a in windows.arquivos(j))):
             erros.append(f"{nome}: pacote {windows.pacote(j['nome'])}, arquivos {sorted(windows.arquivos(j))}")
+        falta = windows.faltam(j, {"system32": ["kernel32.dll", "dsound.dll"], "syswow64": ["kernel32.dll"]}) if j else []
+        if falta != {"antigo": ["dsound.dll"], "gamemaker": ["fmod.dll"]}.get(nome, []):
+            erros.append(f"{nome}: diz que faltam {falta}")
         if nome == "numa-pasta" and "Leia.txt" not in windows.arquivos(j):
             erros.append("numa-pasta: ficou de fora o que está ao lado de bin/")
     return "windows", "ERRO" if erros else "ok", " | ".join(erros), time.time() - t0

@@ -92,12 +92,13 @@ def abridor(caminho):
     return (dentro.replace("\\", "/").lstrip("/"), args) if dentro.lower().endswith(".exe") else None
 
 
-def _pede(caminho):
-    """As DLLs que um programa pede, sem o ".dll", e se ele é de janela."""
+def _pede(caminho, so_ao_abrir=False):
+    """(máquina, é .NET?, é de janela?, as DLLs que um programa pede, sem o ".dll")."""
     def f(b):
         maq, _, pastas, _, pede, depois = porte.ler(b)
         o = struct.unpack_from("<I", b, 60)[0]
-        return maq, pastas[14] != 0, struct.unpack_from("<H", b, o + 24 + 68)[0] == 2, frozenset(os.path.splitext(d)[0].lower() for d in [*(d for d, _ in pede), *depois])
+        dlls = [d for d, _ in pede] + ([] if so_ao_abrir else depois)
+        return maq, pastas[14] != 0, struct.unpack_from("<H", b, o + 24 + 68)[0] == 2, frozenset(re.sub(r"\.dll$", "", d.lower()) for d in dlls)
     return _ler(caminho, f, (0, False, False, frozenset()))
 
 
@@ -243,15 +244,24 @@ def serve(alvo):
 # ── como ele abre ──
 
 
-def _dlls_do_jogo(j):
-    """Tudo o que o programa e as DLLs ao lado dele pedem."""
+def _dlls_do_jogo(j, so_ao_abrir=False):
+    """(tudo o que o programa e as DLLs ao lado dele pedem, as que estão ao lado)."""
     pasta = os.path.dirname(j["exe"])
-    r = set(_pede(j["exe"])[3])
-    if j["raiz"] != j["exe"]:
-        ao_lado = {os.path.splitext(n)[0].lower(): os.path.join(pasta, n) for n in os.listdir(pasta) if n.lower().endswith(".dll")}
-        for nome in [d for d in list(r) if d in ao_lado][:40]:
-            r |= _pede(ao_lado[nome])[3]
-    return r
+    ao_lado = {} if j["raiz"] == j["exe"] else {n.lower()[:-4]: os.path.join(pasta, n) for n in os.listdir(pasta) if n.lower().endswith(".dll")}
+    r, fila = set(), [j["exe"]]
+    while fila:
+        novas = _pede(fila.pop(), so_ao_abrir)[3] - r
+        r |= novas
+        fila += [ao_lado[d] for d in sorted(novas) if d in ao_lado]
+    return r, set(ao_lado)
+
+
+def faltam(j, do_windows):
+    """As DLLs que o jogo pede já ao abrir e que não vêm com ele nem com o Windows de dentro. DO_WINDOWS é o common_dlls.json do modelo."""
+    pasta = do_windows.get("system32" if _pede(j["exe"])[0] == 0x8664 else "syswow64", ())
+    tem = {re.sub(r"\.dll$", "", n.lower()) for n in pasta} | {"d3d8", "d3d9", "d3d10", "d3d10_1", "d3d10core", "d3d11", "d3d12", "d3d12core", "dxgi", "ddraw", "vulkan-1", "opengl32"}
+    pede, ao_lado = _dlls_do_jogo(j, so_ao_abrir=True)
+    return sorted(d + ".dll" for d in pede - ao_lado - tem if not re.match(r"(api|ext)-ms-", d) and not d.endswith(".drv"))
 
 
 def _sombras(raiz):
@@ -283,7 +293,7 @@ def modos(j):
     vulkan, opengl = {"nome": "DirectX pelo Vulkan", "dxwrapper": "dxvk"}, {"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d"}
     if j["motor"] == "unity":
         return [vulkan, opengl, {"nome": "OpenGL", "argumentos": "-force-glcore"}]
-    dlls = _dlls_do_jogo(j)
+    dlls = _dlls_do_jogo(j)[0]
     directx = any(re.match(r"d3d\d|dxgi$", d) for d in dlls)
     if "ddraw" in dlls and not directx:
         return [{"nome": "DirectDraw", "dxwrapper": "dxvk", "dxwrapperConfig": "ddrawWrapper=cnc-ddraw"}, opengl]

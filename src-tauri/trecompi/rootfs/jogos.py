@@ -24,6 +24,7 @@ import windows
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
 MODELOS = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
+MODELO_WINDOWS = os.environ.get("MOTOR_MODELO_WINDOWS", "/opt/bench/windows")  # grande: vem numa peça só dele
 CACHE = os.environ.get("MOTOR_CACHE", os.path.expanduser("~/.cache/trecompi-motor"))
 RUFFLE_WEB = os.environ.get("MOTOR_RUFFLE_WEB", "/opt/bench/ruffle/web/selfhosted")
 RENPY = os.environ.get("MOTOR_RENPY", "/opt/bench/renpy")
@@ -433,7 +434,7 @@ def _versao(t):
 def na_bancada(prefixo, maior=None):
     """Os APKs-modelo PREFIXO-<versão>.apk da bancada e do cache, o mais novo primeiro."""
     achados = []
-    for pasta in (MODELOS, CACHE):
+    for pasta in (MODELOS, MODELO_WINDOWS, CACHE):
         try:
             nomes = os.listdir(pasta)
         except OSError:
@@ -855,7 +856,7 @@ def de_windows(achado, arquivo=""):
     arquivo = arquivo if arquivo.lower().endswith(".zip") else ""  # é o que o app sabe abrir
     lista = windows.arquivos(achado)
     j = Jogo("windows", achado["raiz"], achado["nome"], (), PAISAGEM, _icone(achado["exe"]))
-    j.pacote, j.lista, j.perfil = windows.pacote(j.nome), lista, windows.perfil(achado, lista, arquivo)
+    j.pacote, j.lista, j.perfil, j.achado = windows.pacote(j.nome), lista, windows.perfil(achado, lista, arquivo), achado
     j.numero = achado["versao"].replace(", ", ".").replace(",", ".") or "1.0"
     if not j.perfil["dentro"]:
         j.avisos.append(f"O jogo tem {j.perfil['tamanho'] / 1e9:.1f} GB e ficou fora do APK, para não ocupar três vezes o espaço. Deixe em Download "
@@ -874,6 +875,9 @@ def _montar_windows(jogo, dest, chave, dizer, soltar):
     for nome in m.z.namelist():
         if nome.startswith("lib/") and de in (d := m.z.read(nome)):
             m.trocas[nome] = d.replace(de, para)
+    falta = windows.faltam(jogo.achado, json.loads(m.z.read("assets/common_dlls.json")))
+    if falta:
+        jogo.avisos.append(f"O jogo pede {', '.join(falta[:5])} para abrir, e o Windows de dentro do APK não tem: pode não abrir. Ponha essa DLL ao lado do programa do jogo e rode de novo.")
     m.por("assets/jogo.json", json.dumps(jogo.perfil, ensure_ascii=False).encode())
     if jogo.perfil["dentro"]:
         for rel, c in jogo.lista.items():
