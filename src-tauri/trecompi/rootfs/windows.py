@@ -9,6 +9,7 @@ import mmap
 import os
 import re
 import struct
+import zipfile
 
 import porte
 
@@ -21,7 +22,8 @@ FORA = re.compile(r"(^|/)(_?common_?redist|__installer|\.git)/|(^|/)engine/extra
 PULAR = re.compile(r"^(_?common_?redist|redist(ributables?)?|directx|dotnet|vcredist|__installer|engine|\.git|node_modules)$", re.I)
 NAO_E_O_JOGO = re.compile(r"unins|setup|install|crash|report|redist|prereq|dotnet|dxweb|update|patch(er)?$|elevate|notification|helper|server$|python|cefprocess|subprocess|7z|unrar", re.I)
 MENOS = re.compile(r"launch|config|setting|option|editor|tool|benchmark|debug|modkit|viewer|register", re.I)
-SEM_NOME = re.compile(r"^(bootstrappackagedgame|unreal ?(engine|game)?|ue\d?-?\w*|epic games.*|product ?name|untitled|default|games?|app(lication)?|launcher|my ?(game|project|product)|todo.*|new unity project)?$", re.I)
+SEM_NOME = re.compile(r"^(bootstrappackagedgame|unreal ?(engine|game)?|ue\d?-?\w*|epic games.*|product ?name|untitled|default|app(lication)?|launcher|"
+                      r"my ?(game|project|product)|todo.*|new unity project|games?|jogo|start|main|play)?$", re.I)
 VIDEO = re.compile(r"^(d3d(8|9|10(_1|core)?|11|12)|dxgi|ddraw|opengl32|vulkan-1|sdl[23]?|glfw3|unityplayer)$")
 
 
@@ -135,7 +137,7 @@ def _tronco(caminho):
     return os.path.splitext(os.path.basename(caminho))[0]
 
 
-def _achado(raiz, exe, motor, args="", abre=None):
+def _achado(raiz, exe, motor, args="", abre=None, apelido=""):
     f = ficha(exe)
     nome = f.get("ProductName", "")
     if motor == "unity":
@@ -145,14 +147,19 @@ def _achado(raiz, exe, motor, args="", abre=None):
     if SEM_NOME.match(nome) or re.search(r"install|setup", nome, re.I):
         nome = _tronco(abre or exe)
         nome = re.sub(r"-?Win(64|32)-Shipping$|[-_ ]?(x64|x86|win64|win32|64|32)$", "", nome, flags=re.I) or nome
+        if SEM_NOME.match(nome) and raiz != exe:  # jogo.exe, game.exe: a pasta diz mais
+            nome = next((n for n in (os.path.basename(raiz), apelido) if n and not re.match(r"extraido(-\d)?$|bin$", n) and not SEM_NOME.match(n)), nome)
         nome = nome.replace("_", " ").strip()
     v = f.get("ProductVersion", "")
-    return {"raiz": raiz, "exe": exe, "motor": motor, "nome": nome or "Jogo", "versao": v if re.fullmatch(r"\d+([.,] ?\d+){1,3}", v) else "", "argumentos": args}
+    return {"raiz": raiz, "exe": exe, "motor": motor, "nome": nome or "Jogo", "versao": v if re.fullmatch(r"\d+([.,] ?\d+){1,3}", v) else "", "argumentos": args,
+            "jogo": bool(motor) or any(VIDEO.match(d) for d in _pede(exe)[3])}
 
 
-def achar(pasta):
-    """O jogo de Windows de PASTA: {raiz, exe, motor, nome, versao, argumentos}, ou None. NaoAbre diz o que falta."""
-    falta = None
+def achar(pasta, apelido=""):
+    """O jogo de Windows de PASTA: {raiz, exe, motor, nome, versao, argumentos, jogo}, ou None. NaoAbre diz o que falta.
+
+    APELIDO é o nome do pacote de onde a pasta saiu, para um jogo que não diz o próprio nome."""
+    falta, soltos = None, []
     for p in _pastas(pasta):
         exes = _exes(p)
         for e in exes:
@@ -160,22 +167,31 @@ def achar(pasta):
             if a:
                 exe = _filho(p, a[0])
                 if exe:
-                    return _achado(p, exe, "unreal", a[1], e)
+                    return _achado(p, exe, "unreal", a[1], e, apelido)
                 falta = falta or (os.path.basename(e), a[0])
         for sub in sorted(os.listdir(p)) if os.path.isdir(p) else ():  # Unreal sem o abridor
             bin_ = _filho(p, sub + "/Binaries/Win64")
             dentro = _exes(bin_) if bin_ and _filho(p, sub + "/Content") else []
             if dentro:
-                return _achado(p, max(dentro, key=lambda c: ("shipping" in c.lower(), os.path.getsize(c))), "unreal")
+                return _achado(p, max(dentro, key=lambda c: ("shipping" in c.lower(), os.path.getsize(c))), "unreal", apelido=apelido)
         for e in exes:
             if _filho(p, _tronco(e) + "_Data"):
-                return _achado(p, e, "unity")
-        melhor = max(((_nota(e, p), os.path.getsize(e), e) for e in exes if not abridor(e)), default=None)
-        if melhor and melhor[0] > 0:
-            return _achado(p, melhor[2], "")
+                return _achado(p, e, "unity", apelido=apelido)
+        fundo = os.path.relpath(p, pasta).count(os.sep) + (p != pasta)
+        soltos += [(n - fundo, -fundo, os.path.getsize(e), p, e) for e in exes if (n := _nota(e, p)) and not abridor(e)]
+    if soltos:
+        *_, p, e = max(soltos)
+        return _achado(_raiz_de(p, pasta), e, "", apelido=apelido)
     if falta:
         raise NaoAbre(f"{falta[0]} é só o abridor: o jogo é {falta[1]}, que não está aqui. Traga a pasta inteira do jogo, num .zip")
     return None
+
+
+def _raiz_de(p, pasta):
+    """Um programa em bin/ usa o que está ao lado de bin/: a raiz do jogo é a pasta de cima."""
+    while p != pasta and re.match(r"(bin(aries)?|x64|x86|win(dows)?_?(32|64)?|release|system)$", os.path.basename(p), re.I):
+        p = os.path.dirname(p)
+    return p
 
 
 def _nota(exe, pasta):
@@ -184,7 +200,7 @@ def _nota(exe, pasta):
     if maq not in (0x8664, 0x14C) or dotnet or not janela and not any(VIDEO.match(d) for d in dlls):
         return 0
     a, b = _letras(_tronco(exe)), _letras(os.path.basename(pasta))
-    return 5 + 4 * any(VIDEO.match(d) for d in dlls) + 3 * bool(a and b and (a in b or b in a)) - 4 * bool(MENOS.search(_tronco(exe)))
+    return 8 + 4 * any(VIDEO.match(d) for d in dlls) + 3 * bool(a and b and (a in b or b in a)) - 4 * bool(MENOS.search(_tronco(exe)))
 
 
 def do_programa(exe):
@@ -206,6 +222,22 @@ def do_programa(exe):
     vizinhos = {n.lower() for n in os.listdir(pasta)}
     unity = _tronco(exe).lower() + "_data" in vizinhos
     return _achado(pasta if unity or any(d + ".dll" in vizinhos for d in dlls) else exe, exe, "unity" if unity else "")
+
+
+def serve(alvo):
+    """Para a lista de resultados, olhando só nomes: None se não há programa de Windows ali, "" se há, ou o que falta para ele abrir."""
+    if os.path.isdir(alvo):
+        return "" if any(_exes(p) for p in _pastas(alvo)) else None
+    if alvo.lower().endswith(".exe"):
+        try:
+            do_programa(alvo)
+            return ""
+        except NaoAbre as x:
+            return str(x)
+    if zipfile.is_zipfile(alvo):
+        with zipfile.ZipFile(alvo) as z:
+            return "" if any(n.lower().endswith(".exe") and not NAO_E_O_JOGO.search(os.path.basename(n)) for n in z.namelist()) else None
+    return "" if re.search(r"\.(7z|rar|iso|tar|t?gz|t?xz|zst)$", alvo, re.I) else None
 
 
 # ── como ele abre ──

@@ -27,7 +27,7 @@ TROCAS = (
 
 CAMINHOS = {
     "pe": ("Programa de Windows", [
-        "Rodar como está no celular: winlator (Wine + Box64). Se abrir, não é preciso portar.",
+        "Rodar como está no celular: `motor PASTA --para apk` põe o programa e o Windows (Wine e Box64) num APK só. Se abrir bem, não é preciso portar.",
         "Descompilar o programa: `analyzeHeadless` (Ghidra) ou `motor ARQUIVO --para codigo` para ter o C aproximado.",
         "Achar o motor do jogo (textos, DLLs, extensões dos dados): se for um motor conhecido, os dados dele bastam.",
         "Tirar os dados (imagens, sons, mapas) com `extrair` e com o motor na pasta do jogo.",

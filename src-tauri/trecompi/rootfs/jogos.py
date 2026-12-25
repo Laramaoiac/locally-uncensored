@@ -510,7 +510,7 @@ def modelo_renpy(versao):
 def modelo_windows():
     ok = na_bancada("windows")
     if not ok:
-        raise SemModelo("falta o modelo dos jogos de Windows")
+        raise SemModelo('falta o modelo dos jogos de Windows: toque em "Baixar complementos" no app')
     return ok[0][1]
 
 
@@ -852,13 +852,14 @@ def _montar_easyrpg(jogo, dest, chave, dizer, soltar):
 
 def de_windows(achado, arquivo=""):
     """O Jogo de um programa que o `windows` achou. ARQUIVO é o nome do pacote de onde ele veio."""
+    arquivo = arquivo if arquivo.lower().endswith(".zip") else ""  # é o que o app sabe abrir
     lista = windows.arquivos(achado)
     j = Jogo("windows", achado["raiz"], achado["nome"], (), PAISAGEM, _icone(achado["exe"]))
     j.pacote, j.lista, j.perfil = windows.pacote(j.nome), lista, windows.perfil(achado, lista, arquivo)
     j.numero = achado["versao"].replace(", ", ".").replace(",", ".") or "1.0"
     if not j.perfil["dentro"]:
-        j.avisos.append(f"O jogo tem {j.perfil['tamanho'] / 1e9:.1f} GB e ficou fora do APK, para não ocupar três vezes o espaço: deixe a pasta ou o .zip dele em Download. "
-                        "O app acha sozinho, só na primeira vez.")
+        j.avisos.append(f"O jogo tem {j.perfil['tamanho'] / 1e9:.1f} GB e ficou fora do APK, para não ocupar três vezes o espaço. Deixe em Download "
+                        f"{'o ' + arquivo if arquivo else 'a pasta do jogo, ou um .zip dela'}: o app acha sozinho, só na primeira vez.")
     return j
 
 

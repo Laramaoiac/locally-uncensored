@@ -176,8 +176,30 @@ def bola():
     return formatos.png(32, 32, p)
 
 
-def pe64(dlls, codigo=b"\xc3" * 64):
-    """Um .exe de 64 bits com o cabeçalho, o CODIGO e a tabela de importação. Não roda: serve para ser lido."""
+def pasta_de_recursos(recursos, base):
+    """A seção .rsrc de {tipo: {número: bytes}}, que vai ficar no endereço BASE."""
+    achatado = [(t, i, b) for t, itens in sorted(recursos.items()) for i, b in sorted(itens.items())]
+
+    def nivel(itens):
+        return struct.pack("<12xHH", 0, len(itens)) + b"".join(struct.pack("<II", *x) for x in itens)
+    onde_num = 16 + 8 * len(recursos)
+    onde_lingua = onde_num + sum(16 + 8 * len(v) for v in recursos.values())
+    onde_ficha = onde_lingua + 24 * len(achatado)
+    onde_dados = onde_ficha + 16 * len(achatado)
+    raiz, nums, linguas, fichas, dados, n = [], b"", b"", b"", b"", 0
+    for t, itens in sorted(recursos.items()):
+        raiz.append((t, 1 << 31 | onde_num + len(nums)))
+        nums += nivel([(i, 1 << 31 | onde_lingua + 24 * (n + k)) for k, i in enumerate(sorted(itens))])
+        for i in sorted(itens):
+            linguas += nivel([(1033, onde_ficha + 16 * n)])
+            fichas += struct.pack("<4I", base + onde_dados + len(dados), len(itens[i]), 0, 0)
+            dados += itens[i].ljust(-len(itens[i]) // 4 * -4, b"\0")
+            n += 1
+    return nivel(raiz) + nums + linguas + fichas + dados
+
+
+def pe64(dlls, codigo=b"\xc3" * 64, recursos=None, janela=False, maquina=0x8664):
+    """Um .exe de 64 bits com o cabeçalho, o CODIGO, a tabela de importação e os RECURSOS. Não roda: serve para ser lido."""
     base, d = 0x100000, bytearray(20 * (len(dlls) + 1))
     for i, (dll, funcs) in enumerate(dlls.items()):
         nomes = []
@@ -192,11 +214,40 @@ def pe64(dlls, codigo=b"\xc3" * 64):
     d += struct.pack("<3I", 0x1000, 0x1000 + len(codigo), 0)
     pastas = [0] * 32
     pastas[2:4], pastas[6:8] = (base, 20 * len(dlls) + 20), (pdata, 12)
-    cab = b"MZ" + b"\0" * 58 + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 2, 0, 0, 0, 240, 0x22)
-    cab += struct.pack("<H", 0x20B) + b"\0" * 14 + struct.pack("<I", 0x1000) + b"\0" * 4 + struct.pack("<Q", 0x140000000) + b"\0" * 76 + struct.pack("<I32I", 16, *pastas)
-    for nome, va, dados, onde, tipo in ((b".text", 0x1000, codigo, 0x400, 0x60000020), (b".rdata", base, d, 0x400 + len(codigo), 0x40000040)):
+    rsrc = pasta_de_recursos(recursos, 0x200000) if recursos else b""
+    pastas[4:6] = (0x200000, len(rsrc)) if rsrc else (0, 0)
+    secoes = [(b".text", 0x1000, codigo, 0x400, 0x60000020), (b".rdata", base, d, 0x400 + len(codigo), 0x40000040)]
+    if rsrc:
+        secoes.append((b".rsrc", 0x200000, rsrc, 0x400 + len(codigo) + len(d), 0x40000040))
+    cab = b"MZ" + b"\0" * 58 + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<HHIIIHH", maquina, len(secoes), 0, 0, 0, 240, 0x22)
+    cab += struct.pack("<H", 0x20B) + b"\0" * 14 + struct.pack("<I", 0x1000) + b"\0" * 4 + struct.pack("<Q", 0x140000000)
+    cab += b"\0" * 36 + struct.pack("<H", 2 if janela else 3) + b"\0" * 38 + struct.pack("<I32I", 16, *pastas)
+    for nome, va, dados, onde, tipo in secoes:
         cab += struct.pack("<8s4I12xI", nome, len(dados), va, len(dados), onde, tipo)
-    return cab.ljust(0x400, b"\0") + codigo + bytes(d)
+    return cab.ljust(0x400, b"\0") + codigo + bytes(d) + rsrc
+
+
+def _larga(t):
+    return t.encode("utf-16-le") + b"\0\0"
+
+
+def versao(**campos):
+    """O recurso com o que aparece em Propriedades, no Windows."""
+    r = b""
+    for k, t in campos.items():
+        r += _larga(k)
+        r = r.ljust(-len(r) // 4 * -4, b"\0") + _larga(t)
+    return {1: r}
+
+
+UNITY_PC = {"MeuJogo.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "UnityPlayer.dll": ["UnityMain"]}, janela=True), "UnityPlayer.dll": b"MZ" + b"\0" * 62,
+            "UnityCrashHandler64.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True), "MeuJogo_Data/app.info": "Empresa\nMeu Jogo", "MeuJogo_Data/level0": b"\0" * 99}
+UNREAL_ABRIDOR = pe64({"KERNEL32.dll": ["CreateProcessW"]}, janela=True, recursos={
+    10: {201: _larga("Queda\\Binaries\\Win64\\Queda-Win64-Shipping.exe"), 202: _larga("Queda")}, 16: versao(ProductName="BootstrapPackagedGame")})
+UNREAL_PC = {"Queda.exe": UNREAL_ABRIDOR, "Queda/Content/Paks/Queda-Windows.utoc": b"\0" * 64 + b"ShaderArchive-Global-PCD3D_SM6\0", "Queda/Content/Paks/Queda-Windows.ucas": b"x" * 999,
+             "Queda/Binaries/Win64/Queda-Win64-Shipping.exe": pe64({"d3d11.dll": ["D3D11CreateDevice"], "d3d12.dll": ["#101"]}, janela=True,
+                                                                  recursos={16: versao(ProductName="A Queda", ProductVersion="1.2.3")}),
+             "Engine/Extras/Redist/en-us/UEPrereqSetup_x64.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True)}
 
 
 def gpak(arquivos):
@@ -502,6 +553,12 @@ def criar(pasta):
     grava("direct3d.exe", pe64({"KERNEL32.dll": ["ExitProcess"], "d3d11.dll": ["D3D11CreateDevice"]}))
     grava("cifrado.exe", pe64({"KERNEL32.dll": ["ExitProcess"]}, os.urandom(1 << 16)))
     solta("jogo-com-dll", {"Jogo.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "motor.dll": ["Comecar"]}), "Motor.dll": b"MZ" + b"\0" * 62, "dados.txt": "fase"})
+    # Jogos de Windows como eles vêm: o programa certo no meio de instaladores, abridores e ferramentas.
+    solta("unity-pc", {**{f"Meu Jogo/{n}": b for n, b in UNITY_PC.items()}, "Meu Jogo/_CommonRedist/vcredist_x64.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True)})
+    zipa("jogo-de-windows.zip", {f"Aventura/{n}": b for n, b in {
+        "aventura.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "d3d9.dll": ["Direct3DCreate9"]}, janela=True, recursos={3: {1: formatos.png(48, 48, bytes((200, 40, 40, 255)) * 2304)}}),
+        "unins000.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True), "dados/fase1.bin": os.urandom(5000)}.items()})
+    grava("abridor.exe", UNREAL_ABRIDOR)
     if shutil.which("repak"):
         solta("jogo-unreal", {"Jogo/Content/Textos/pt.txt": "Olá", "Jogo/Config/DefaultGame.ini": "[/Script/Jogo]\nVida=3\n"})
         subprocess.run(["repak", "pack", "-q", "--version", "V11", j("jogo-unreal"), j("jogo.pak")], check=True, stdout=subprocess.DEVNULL)

@@ -5,7 +5,7 @@ uso: python3 jogos_windows.py montar PASTA             num PC com o mingw: o jog
 
 O joguinho (joguinho_windows/) escreve num registro tudo o que acontece com ele, e o teste lê esse registro.
 Variáveis: MOTOR_MODELOS (pasta com o windows-*.apk), RAIZ (comando que roda uma linha como root no aparelho),
-MODO (nome do modo de vídeo a usar), TESTES_FOTOS=1 (escreve as fotos no log, em base64).
+MODO=opengl (os APKs abrem pelo OpenGL em vez do Vulkan) ou MODO=vulkan (só o primeiro APK), TESTES_FOTOS=1 (escreve as fotos no log, em base64).
 """
 
 import json
@@ -48,19 +48,19 @@ def montar():
 
     def apk(nome, **muda):
         j = jogos.de_windows(windows.achar(jogo), "Joguinho.zip")
-        if os.environ.get("MODO"):
-            j.perfil["modos"] = [m for m in [*j.perfil["modos"], {"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d"}] if m["nome"] == os.environ["MODO"]]
+        if os.environ.get("MODO") == "opengl":
+            j.perfil["modos"] = [{"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d", "argumentos": "-dx11"}, *j.perfil["modos"]]
         j.perfil.update(muda)
         jogos.montar(j, os.path.join(APKS, nome + ".apk"), chave, lambda n: None)
         with open(os.path.join(APKS, "pacote.json"), "w") as f:
             json.dump({"pacote": j.pacote, "modos": j.perfil["modos"]}, f)
     apk("principal")
-    apk("wined3d", modos=[{"nome": "DirectX pelo OpenGL", "dxwrapper": "wined3d"}])
-    apk("quebra", argumentos="Joguinho -quebrar")
-    apk("fora", dentro=False)
-    with open(os.path.join(jogo, "Joguinho/Content/Paks/Joguinho-Windows.ucas"), "ab") as f:
-        f.write(b"uma versao nova do jogo")
-    apk("atualizado")
+    if os.environ.get("MODO") != "vulkan":
+        apk("quebra", argumentos="Joguinho -quebrar")
+        apk("fora", dentro=False)
+        with open(os.path.join(jogo, "Joguinho/Content/Paks/Joguinho-Windows.ucas"), "ab") as f:
+            f.write(b"uma versao nova do jogo")
+        apk("atualizado")
     for n in sorted(os.listdir(APKS)):
         print(f"{os.path.getsize(os.path.join(APKS, n)) / 1e6:8.1f} MB  {n}")
 
@@ -200,7 +200,7 @@ def primeira_vez(ap):
     exigir(tela.endswith("jogo.JogoActivity"), f"o ícone abre {tela}")
     ap.foto("preparando")
     levou, linha, q = ap.jogando(400)
-    exigir("moedas=0" in linha and "1280x720" in linha and "-dx" in linha + "-dx" * bool(os.environ.get("MODO")), f"abriu diferente: {linha}")
+    exigir("moedas=0" in linha and "1280x720" in linha and "-dx11" in linha, f"abriu diferente: {linha}")
     ap.ver((640, 300, AMARELO), (1240, 40, VERMELHO))
     return f"da instalação ao jogo em {levou:.0f} s, {q:.0f} quadros por segundo, {re.search('placa .*', ap.partida())[0]}"
 
@@ -298,21 +298,8 @@ def jogo_fora_do_apk(ap):
     return f"pede o .zip só na primeira vez; na segunda abre direto em {levou:.0f} s"
 
 
-def pelo_opengl(ap):
-    ap.limpar()
-    ap.instalar("wined3d")
-    ap.abrir()
-    levou, linha, q = ap.jogando(400)
-    ap.ver((640, 300, AMARELO), (1240, 40, VERMELHO))
-    ap.tocar(640, 360)
-    ap.esperar_jogo("moedas 1", 20)
-    ap.sair()
-    return f"{q:.0f} quadros por segundo, {linha}"
-
-
 CASOS = {"primeira vez": primeira_vez, "toque": toque, "segundo plano": segundo_plano, "sair e guardar": sair_e_guardar, "segunda vez": segunda_vez,
-         "desinstalar e voltar": desinstalar_e_voltar, "versão nova": versao_nova, "fechou sozinho": quebra, "jogo fora do APK": jogo_fora_do_apk,
-         "pelo OpenGL": pelo_opengl}
+         "desinstalar e voltar": desinstalar_e_voltar, "versão nova": versao_nova, "fechou sozinho": quebra, "jogo fora do APK": jogo_fora_do_apk}
 
 if __name__ == "__main__":
     if sys.argv[1] == "montar":

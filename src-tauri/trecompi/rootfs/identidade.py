@@ -10,6 +10,7 @@ import time
 import zipfile
 
 import formatos
+import windows
 from formatos import HERMES_MAGIC, u16, u32, versao_pyc
 from nucleo import ler_cabeca
 
@@ -587,6 +588,11 @@ def identificar_pe(caminho, cab, tam):
         r["evidencias"].append("MZ sem cabeçalho PE (DOS?)")
         return r
     r["evidencias"].append(f"{'DLL' if pe['dll'] else 'EXE'} {pe['maquina']}")
+    abre = windows.abridor(caminho)
+    if abre:
+        r["nome"] = "Abridor de um jogo em Unreal (Windows)"
+        r["evidencias"].append(f"abre {abre[0]}")
+        return r
     if pe["dotnet"]:
         r.update(tipo="pe_dotnet", nome="Programa .NET (C#)")
         r["evidencias"].append("cabeçalho CLR (.NET)")

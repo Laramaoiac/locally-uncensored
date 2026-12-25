@@ -68,7 +68,9 @@ internet, M = manual: o motor diz o que é e escreve o plano):
   IPA                       S  Info.plist, imagens, Unity, Hermes e Clickteam; o que está cifrado precisa do iPhone
   JAR, DEX, .class          A  jadx
   Jogo de PC para APK       A  Ren'Py, LÖVE, Godot (menos C#), RPG Maker 2000/2003/MV/MZ, HTML5, Electron/NW.js, Flash
-  Jogo Unity de PC          S  C# e projeto; o APK sai do editor da Unity
+  Jogo de Windows           A  Unity, Unreal, GameMaker, Clickteam e outros: APK com o programa original e o Windows dentro, que
+                               abre direto no jogo. Até 600 MB vai tudo no APK; maior, o app acha a pasta ou o .zip em Download
+  Jogo Unity de PC          A  também o C# e o projeto
   .exe .NET                 A  projeto C# (ILSpy)
   .exe do PyInstaller, .pyc A  Python legível (pycdc)
   .rpa, .rpyc, .pck, .gpak, data.win, .ccn, UnityFS, .hbc, SWF, .WWD, .smk

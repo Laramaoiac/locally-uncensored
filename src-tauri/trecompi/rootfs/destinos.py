@@ -4,6 +4,7 @@ import re
 
 import jogos
 import modulos
+import windows
 from nucleo import DESTINOS, achar, dica_ferramenta, voz_aqui
 
 # O que se pode pedir para cada tipo de arquivo, do mais comum ao menos comum. Depois dos dois-pontos, do que
@@ -45,17 +46,17 @@ OPCOES = {
     "rpyc": "codigo:unrpyc",
     "pyc": "codigo:pycdc|pycdas",
     "pyinstaller": "codigo:pycdc|pycdas recursos",
-    "gamemaker": "recursos:undertalemodcli codigo:undertalemodcli limpa",
-    "clickteam": "projeto:ctfak recursos:ctfak|ctfak1 codigo:ctfak limpa",
+    "gamemaker": "apk:@windows recursos:undertalemodcli codigo:undertalemodcli limpa",
+    "clickteam": "apk:@windows projeto:ctfak recursos:ctfak|ctfak1 codigo:ctfak limpa",
     "hermes": "codigo:hermes-dec",
     "pe_dotnet": "codigo:ilspycmd limpa",
     "unity_bundle": "recursos:assetripper projeto:assetripper limpa",
-    "unity_il2cpp": "codigo:il2cppdumper|cpp2il recursos:assetripper projeto:assetripper limpa",
-    "unity_mono": "codigo:ilspycmd recursos:assetripper projeto:assetripper limpa",
+    "unity_il2cpp": "apk:@windows codigo:il2cppdumper|cpp2il recursos:assetripper projeto:assetripper limpa",
+    "unity_mono": "apk:@windows codigo:ilspycmd recursos:assetripper projeto:assetripper limpa",
     "wwd": "web:wwd2html",
-    "gpak": "recursos limpa",
+    "gpak": "apk:@windows recursos limpa",
     "smk": "recursos:smk-extract",
-    "unreal_pak": "recursos:repak limpa",
+    "unreal_pak": "apk:@windows recursos:repak limpa",
     "unreal_pkg": "recursos:umodel",
     "switch": "recursos:nxextractor",
     "repkg": "recursos:repkg",
@@ -63,6 +64,7 @@ OPCOES = {
     "disco": "recursos:extrair|binwalk",
     "car": "recursos:carutil",
     "elf": "codigo:ghidra|r2 limpa",
+    "pe": "apk:@windows codigo:ghidra|r2 limpa",
     "fonte_c": "apk:zig web:zig linux:zig windows:zig wasm:zig macos:zig",
     "fonte_java": "jar:javac",
     "fonte_py": "linux",
@@ -84,10 +86,10 @@ OPCOES.update({k: re.sub(r"(?<!\S)apk(:\S+)?", r"\g<0> clone", v, count=1) for k
 MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller", "baixado"}
 OPCOES.update({k: re.sub(r"( limpa)?$", r" legenda:legendar+ffmpeg\1", v, count=1) for k, v in OPCOES.items()
                if k not in MUDOS and (k == "web" or re.search(r"\brecursos\b", v))})
-IGUAIS = {"xapk": "apks", "html": "web", "asar": "web", "pe": "elf", "macho": "elf", "arquivo": "zip", "instalador": "zip", "pasta": "zip",
+IGUAIS = {"xapk": "apks", "html": "web", "asar": "web", "macho": "elf", "arquivo": "zip", "instalador": "zip", "pasta": "zip",
           "apk/capacitor": "apk/cordova", "apk/unity_pc": "apk/unity"}
 MODELOS = {"love": (11, "baixa o motor LÖVE (7 MB) na primeira vez"), "godot": (None, "baixa o motor Godot da versão do jogo na primeira vez"),
-           "renpy": (None, None), "easyrpg": (None, None)}
+           "renpy": (None, None), "easyrpg": (None, None), "windows": (None, None)}
 
 
 def _falta(precisa):
@@ -135,6 +137,11 @@ def listar(ident, alvo, cerebro=None):
     for i, item in enumerate(OPCOES[k].split() if k else ()):
         d, _, precisa = item.partition(":")
         falta, aviso = _falta(precisa)
+        if precisa == "@windows":
+            impede = windows.serve(alvo)
+            if impede is None:
+                continue
+            falta = impede or falta
         p = cerebro.chance(f"destino:{d}", contexto(ident), -0.8 * i) if cerebro else 1 / (1 + i)
         r.append((falta is not None, -p, i, {"id": d, "nome": DESTINOS[d][0], "descricao": DESTINOS[d][1], "estado": "falta" if falta else "baixa" if aviso else "pronto",
                                              "motivo": falta or aviso}))

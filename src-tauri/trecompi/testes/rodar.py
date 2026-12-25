@@ -26,6 +26,9 @@ MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
 PASTA = os.path.abspath(sys.argv[1])
 AMBIENTE = {**os.environ, "MOTOR_CEREBRO": os.path.join(PASTA, "memoria"), "MOTOR_CHAVE": os.path.join(PASTA, "chave.json"), "MOTOR_SEM_ENV": "1"}
 ARM = platform.machine() == "aarch64"
+MODELOS = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
+# Com o modelo na bancada, o jogo de Windows sai em APK mesmo sem ninguém pedir.
+JOGO_SOLTO = "semiautomatico" if os.path.isdir(MODELOS) and any(n.startswith("windows-") for n in os.listdir(MODELOS)) else "manual"
 
 
 class Falhou(Exception):
@@ -91,6 +94,19 @@ def teclado(teclas, espera):
                 os.write(fd, fila.pop(0).encode())
         os.waitpid(pid, 0)
         exigir(espera.encode() in t, f"o programa escreveu {t[-300:]!r}")
+    return f
+
+
+def de_windows(exe, modo, quantos):
+    """O APK leva o jogo inteiro e diz à casca como abrir; e o nome do pacote mudou até dentro dos programas."""
+    def f(saida, p, r):
+        with zipfile.ZipFile(p["apk"]) as z:
+            j = json.loads(z.read("assets/jogo.json"))
+            dados = [n for n in z.namelist() if n.startswith("assets/jogo/")]
+            velho = [n for n in z.namelist() if n.startswith("lib/") and b"/data/data/com.winlator" in z.read(n)]
+        exigir(j["exe"] == exe and j["modos"][0]["nome"] == modo and "assets/jogo/" + exe in dados, f"a casca recebeu {j}")
+        exigir(len(dados) == quantos, f"foram {dados}")
+        exigir(not velho, f"o nome antigo do pacote ficou em {velho}")
     return f
 
 
@@ -281,10 +297,13 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("roteador.img", "recursos", "automatico", pasta("extraido/etc/hostname"), "extrair"),
     ("captura.pcap", None, "semiautomatico", pasta("estrutura.txt"), "kaitai"),
     ("pasta-do-isaac", None, "manual", manual("tboi-recomp"), "r2"),
-    ("serve.exe", None, "manual", junto(etapa("porte", "ok", "já tem as 3"), manual("Porte de verdade")), "r2"),
+    ("serve.exe", None, JOGO_SOLTO, junto(etapa("porte", "ok", "já tem as 3"), manual("Porte de verdade")), "r2"),
     ("falta.exe", None, "manual", junto(etapa("porte", "ok", "só tem 1 das 3"), manual("as 2 funções que faltam"), conteudo("porte.json", "CreateWindowExW")), "r2"),
-    ("direct3d.exe", None, "manual", etapa("porte", "ok", "não serve: usa d3d11"), "r2"),
+    ("direct3d.exe", None, JOGO_SOLTO, etapa("porte", "ok", "não serve: usa d3d11"), "r2"),
     ("cifrado.exe", None, "manual", etapa("porte", "ok", "cifrado ou comprimido"), "r2"),
+    ("jogo-de-windows.zip", "apk", "automatico", de_windows("aventura.exe", "DirectX pelo Vulkan", 2), "@windows"),
+    ("unity-pc", "apk", "automatico", de_windows("MeuJogo.exe", "DirectX pelo Vulkan", 5), "@windows"),
+    ("abridor.exe", "apk", "manual", manual("é só o abridor: o jogo é Queda/Binaries/Win64/Queda-Win64-Shipping.exe"), ""),
     ("jogo-com-dll", None, "manual", etapa("porte", "ok", "não serve: depende de motor.dll"), "r2"),
     ("escondido-xor.bin", None, "automatico", etapa("abrir", "ok", "5ac31190"), ""),
     ("escondido.b64", None, "automatico", None, ""),
@@ -311,8 +330,7 @@ def ha(precisa):
         elif f == "@dumper7":
             ok = os.path.isfile(os.path.join(os.environ.get("MOTOR_DUMPER7", "/opt/bench/dumper7"), "android-arm64/libDumper-7.so"))
         elif f[0] == "@":
-            d = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
-            ok = os.path.isdir(d) and any(n.startswith(f[1:] + "-") for n in os.listdir(d))
+            ok = os.path.isdir(MODELOS) and any(n.startswith(f[1:] + "-") for n in os.listdir(MODELOS))
         elif f == "aapt2":  # na bancada ele só existe dentro do SDK, e o motor sabe disso
             ok = bool(shutil.which(f) or glob.glob("/opt/android-sdk/build-tools/*/aapt2"))
         else:
@@ -377,6 +395,46 @@ def cancelar():
     except (Falhou, OSError, ValueError, KeyError, subprocess.SubprocessError) as x:
         return "cancelar", "ERRO", f"{type(x).__name__} {x}", time.time() - t0
     return "cancelar", "ok", "", time.time() - t0
+
+
+def reconhecer():
+    """Em pastas de jogo como elas vêm, qual é o programa certo e como ele abre."""
+    sys.path.insert(0, amostras.ROOTFS)
+    import windows
+    base, t0 = os.path.join(PASTA, "saidas", "windows"), time.time()
+    dll, caixa = {"KERNEL32.dll": ["ExitProcess"]}, amostras.pe64({"USER32.dll": ["MessageBoxW"]}, janela=True)
+
+    def usa(*dlls, **mais):
+        return amostras.pe64({**dll, **{d + ".dll": ["x"] for d in dlls}}, janela=True, **mais)
+    casos = (
+        ("unreal", amostras.UNREAL_PC, "Queda/Binaries/Win64/Queda-Win64-Shipping.exe", "A Queda", "1.2.3", "DirectX 12 -dx12"),
+        ("unreal-sem-abridor", {k: v for k, v in amostras.UNREAL_PC.items() if k != "Queda.exe"}, "Queda/Binaries/Win64/Queda-Win64-Shipping.exe", "A Queda", "1.2.3", "DirectX 12 -dx12"),
+        ("unity", amostras.UNITY_PC, "MeuJogo.exe", "Meu Jogo", "", "DirectX pelo Vulkan; DirectX pelo OpenGL; OpenGL -force-glcore"),
+        ("gamemaker", {"meu_jogo.exe": usa("d3d11"), "data.win": b"FORM", "options.ini": "", "crashpad_handler.exe": caixa}, "meu_jogo.exe", "meu jogo", "", "DirectX pelo Vulkan; DirectX pelo OpenGL"),
+        ("antigo", {"JOGO.EXE": usa("ddraw", "dsound", maquina=0x14C), "SETUP.EXE": caixa, "dados/a.dat": b"1"}, "JOGO.EXE", "Antigo", "", "DirectDraw; DirectX pelo OpenGL"),
+        ("extraido", {"Meu_Jogo/game.exe": usa("d3d9"), "Meu_Jogo/launcher.exe": usa("d3d9")}, "Meu_Jogo/game.exe", "Meu Jogo", "", "DirectX pelo Vulkan"),
+        ("extraido-1", {"game.exe": usa("d3d9")}, "game.exe", "Nome do Zip", "", "DirectX pelo Vulkan"),
+        ("numa-pasta", {"Leia.txt": "", "bin/nave.exe": usa("opengl32", "SDL2"), "bin/SDL2.dll": b"MZ", "nave-config.exe": usa()}, "bin/nave.exe", "nave", "", "OpenGL"),
+        ("so-ferramenta", {"conta.exe": amostras.pe64(dll), "leia.txt": ""}, None, "", "", ""),
+        ("so-instalador", {"setup.exe": caixa}, None, "", "", ""),
+    )
+    erros = []
+    for nome, itens, exe, titulo, versao, modos in casos:
+        d = os.path.join(base, "Antigo" if nome == "antigo" else nome)
+        shutil.rmtree(d, ignore_errors=True)
+        for n, b in itens.items():
+            os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
+            with open(os.path.join(d, n), "wb") as f:
+                f.write(b.encode() if isinstance(b, str) else b)
+        j = windows.achar(d, "Nome do Zip")
+        visto = j and (os.path.relpath(j["exe"], d), j["nome"], j["versao"], "; ".join(f"{m['nome']} {m.get('argumentos', '')}".strip() for m in windows.modos(j)))
+        if exe is None and j or exe and (not j or visto[:3] != (exe, titulo, versao) or not visto[3].startswith(modos)):
+            erros.append(f"{nome}: achou {visto}")
+        if j and (len(windows.pacote(j["nome"])) != windows.CASA or any("Redist" in a for a in windows.arquivos(j))):
+            erros.append(f"{nome}: pacote {windows.pacote(j['nome'])}, arquivos {sorted(windows.arquivos(j))}")
+        if nome == "numa-pasta" and "Leia.txt" not in windows.arquivos(j):
+            erros.append("numa-pasta: ficou de fora o que está ao lado de bin/")
+    return "windows", "ERRO" if erros else "ok", " | ".join(erros), time.time() - t0
 
 
 JADX_FALSO = r"""#!/bin/sh
@@ -549,7 +607,9 @@ def main():
         parada = ex.submit(cancelar) if not filtro or "cancelar" in filtro else None
         vigias = ex.submit(vigia) if not filtro or "vigia" in filtro else None
         paredes = ex.submit(parede) if not filtro or "parede" in filtro else None
-        r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else []) + (paredes.result() if paredes else [])
+        achados = ex.submit(reconhecer) if not filtro or "windows" in filtro else None
+        r = list(ex.map(caso, casos)) + ([parada.result()] if parada else []) + (vigias.result() if vigias else []) + (paredes.result() if paredes else []) + \
+            ([achados.result()] if achados else [])
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         for feitos in [ex.submit(m.tudo) for m, f in ((legendas, "legenda"), (clonagem, "clonar")) if not filtro or f in filtro]:
             r += feitos.result()

@@ -28,6 +28,7 @@ import jogos
 import modulos
 import porte
 import provas
+import windows
 from fontes import MIDIA, Fontes
 from formatos import HERMES_MAGIC, seguro
 from identidade import FORA_FONTE, MOTORES, PECAS_JUNTAS, analisar_pasta, identificar, macho_cifrado, nomes_da_pasta, prioridade_abi
@@ -79,6 +80,7 @@ def achar_todos(pasta, *sufixos):
 
 class Motor(Fontes, Pacotes, Limpa, Nucleo):
     MOTORES = MOTORES
+    aberta, tentou_windows = None, False  # a pasta que a receita abriu; o APK de Windows é tentado uma vez só
 
     def rodar(self):
         self.evento("inicio", revisao=self.REVISAO, arquivo=self.alvo, saida=self.saida, completo=self.completo, destino=self.destino,
@@ -95,8 +97,9 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             self.do_zero()
         elif self.destino == "legenda":
             self.legendas()
-        else:
+        elif not (self.destino == "apk" and self.ident["tipo"] in ("pe", "clickteam") and self.windows_em_apk(self.alvo)):
             self.receita(self.alvo, self.ident)
+            self.windows_em_apk(self.aberta or self.alvo)
         return self.relatorio()
 
     def retomar(self, r, etapas):
@@ -1203,8 +1206,8 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             self.proximo(f"{os.path.basename(alvo)} é uma parte do jogo: rode o motor no APK inteiro, que tem o que falta para abrir o código.")
         if ident["tipo"] == "pe":
             self.projeto_do_jogo([os.path.basename(alvo)])
-            self.triagem_do_porte(alvo)
-            self.proximo("Programa de Windows: roda no Android pelo winlator (app à parte) ou no Linux com Box64 + Wine.")
+            if not windows.abridor(alvo):
+                self.triagem_do_porte(alvo)
         if self.completo or self.destino == "codigo":
             self.nativo_em_c(alvo)
         else:
@@ -1320,6 +1323,12 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
         self.dizer(f"Na pasta: {', '.join(f'{len(v)} {k}' for k, v in por.items()) or 'nada conhecido'}")
         self.projeto_do_jogo(nomes_da_pasta(pasta))
         dentro = "dentro da pasta" if self.alvo == pasta else "dentro do pacote"
+        self.aberta = pasta
+        jogo = None
+        if self.destino == "apk" and "exe" in por:
+            jogo = self.achar_jogo(pasta)
+            if not jogo and self.windows_em_apk(pasta, so_jogo=True):
+                return None
         if "unity_il2cpp" in por or "unity_mono" in por:
             return self.unity_pc(pasta, por, dentro)
         if "gamemaker" in por:
@@ -1329,7 +1338,7 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             return self.sons_de_jogo(por["som_jogo"], pasta)
         if self.destino in MIDIA:
             return self.lote(pasta)
-        jogo = self.achar_jogo(pasta)
+        jogo = jogo or self.achar_jogo(pasta)
         if jogo and jogo.motor == "web" and FORA_FONTE.search(os.path.relpath(jogo.raiz, pasta) + "/") and self.projeto_fonte(pasta, dentro):
             return None  # a página era a documentação do projeto
         if jogo:
@@ -1407,11 +1416,29 @@ class Motor(Fontes, Pacotes, Limpa, Nucleo):
             if self.quer("codigo"):
                 self.ilspy_jogo(managed)
         self.unity_projeto(raiz)
-        if self.quer("apk"):
-            self.manual("Jogo Unity de PC para APK: só com o projeto aberto no editor da Unity (Completo gera o projeto com o AssetRipper). "
-                        "O motor da Unity para Android não pode ser posto por fora.")
 
     # ── jogos de PC para Android ──
+
+    def windows_em_apk(self, alvo, so_jogo=False):
+        """O caminho que serve a mais jogos, para quando nenhum motor de Android serve: o programa original num APK, com o Windows junto.
+
+        Verdadeiro se ALVO tem um programa que abre assim. Com SO_JOGO, um programa que não é jogo fica para as outras receitas."""
+        if not self.quer("apk") or self.finais.get("apk") or self.tentou_windows:
+            return False
+        try:
+            achado = windows.achar(alvo, os.path.splitext(os.path.basename(self.alvo))[0]) if os.path.isdir(alvo) else windows.do_programa(alvo) if alvo.lower().endswith(".exe") else None
+        except windows.NaoAbre as x:
+            if self.destino:
+                self.manual(f"Não dá para montar o APK: {x}.")
+            else:
+                self.proximo(f"{str(x)[0].upper()}{str(x)[1:]}.")
+            return False
+        sem_pedir = not self.destino and not (achado and achado["jogo"]) and not self.ident["motor_jogo"]
+        if not achado or sem_pedir or so_jogo and not achado["jogo"]:
+            return False
+        self.tentou_windows = True
+        self.jogo_em_apk(alvo, jogos.de_windows(achado, os.path.basename(self.alvo)))
+        return True
 
     def achar_jogo(self, alvo):
         try:
