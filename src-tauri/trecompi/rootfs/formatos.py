@@ -207,7 +207,8 @@ def _texto_rpa(n):
         return n
 
 
-def extrair_rpa(arq, pasta):
+def indice_rpa(arq):
+    """{nome: [(começo, tamanho, bytes que vêm antes)]} de um .rpa."""
     with open(arq, "rb") as f:
         partes = f.readline(512).split()
         versao = partes[0].decode("ascii", "replace") if partes else ""
@@ -219,25 +220,35 @@ def extrair_rpa(arq, pasta):
             chave ^= int(sub, 16)
         f.seek(offset)
         d = zlib.decompressobj()
-        dados = d.decompress(f.read(), 512 << 20)
-        indice = _SemClasses(io.BytesIO(dados), encoding="latin-1").load()
-        if not isinstance(indice, dict):
-            raise Erro("índice do .rpa inválido")
-        n = 0
+        indice = _SemClasses(io.BytesIO(d.decompress(f.read(), 512 << 20)), encoding="latin-1").load()
+    if not isinstance(indice, dict):
+        raise Erro("índice do .rpa inválido")
+    return {_texto_rpa(nome): [(int(p[0]) ^ chave, int(p[1]) ^ chave, p[2].encode("latin-1") if len(p) > 2 and isinstance(p[2], str) else p[2] if len(p) > 2 else b"") for p in pedacos]
+            for nome, pedacos in indice.items()}
+
+
+def ler_rpa(arq, pedacos):
+    """O arquivo de dentro do .rpa que está nestes PEDACOS do índice."""
+    with open(arq, "rb") as f:
+        r = []
+        for off, tam, prefixo in pedacos:
+            f.seek(off)
+            r += [prefixo, f.read(tam - len(prefixo))]
+        return b"".join(r)
+
+
+def extrair_rpa(arq, pasta):
+    indice = indice_rpa(arq)
+    with open(arq, "rb") as f:
         for nome, pedacos in indice.items():
-            dest = seguro(pasta, _texto_rpa(nome))
+            dest = seguro(pasta, nome)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "wb") as out:
-                for p in pedacos:
-                    off, tam = int(p[0]) ^ chave, int(p[1]) ^ chave
-                    prefixo = p[2] if len(p) > 2 else b""
-                    if isinstance(prefixo, str):
-                        prefixo = prefixo.encode("latin-1")
+                for off, tam, prefixo in pedacos:
                     out.write(prefixo)
                     f.seek(off)
                     _copiar(f, out, tam - len(prefixo), nome)
-            n += 1
-    return n
+    return len(indice)
 
 
 def _copiar(f, out, n, nome):

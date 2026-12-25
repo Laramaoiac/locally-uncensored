@@ -7,6 +7,7 @@ tabela textos/textos.csv para quem quiser corrigir e montar de novo.
 
 import collections
 import csv
+import functools
 import io
 import json
 import os
@@ -19,6 +20,7 @@ import zipfile
 import apk
 import idioma
 import textos
+import textos_jogos
 from documentos import ABERTO
 from identidade import identificar, nomes_da_pasta
 from nucleo import Falha, achar, chave, dica_ferramenta, tamanho_legivel, tradutor_aqui
@@ -29,6 +31,9 @@ NAO_SAIU = "não saiu uma tradução que preste: ficou o original"
 _FORA = re.compile(r"(?:^|/)(?:\.[^/]+|__MACOSX|saves?|logs?|cache|_copia)/|(?:^|/)AndroidManifest\.xml$", re.I)
 # O programa acha estes arquivos pelo nome: a versão traduzida sai com o mesmo.
 _PELO_NOME = re.compile(r"\.(?:win|droid|unx|ios|locres|arsc|strings|pak|rpy|properties|lang)$", re.I)
+
+
+_FONTE = re.compile(r"\.(?:ttf|otf|woff2?)$", re.I)
 
 
 def milhar(n):
@@ -57,7 +62,8 @@ class Solto:
 
 class Pasta(Solto):
     def __init__(self, raiz):
-        self.raiz, self.nomes = raiz, nomes_da_pasta(raiz)
+        self.raiz = raiz
+        self.nomes = [n for n in nomes_da_pasta(raiz) if os.path.isfile(self.arquivo(n))]  # um atalho pode não levar a nada
 
     def arquivo(self, n):
         return os.path.join(self.raiz, n)
@@ -92,8 +98,11 @@ class Colheita:
     def __init__(self, lugar, para, sozinho=False):
         self.lugar, self.para, self.sozinho = lugar, para, sozinho
         self.leitores, self.copias, self.ja, self.ruins = {}, {}, [], []
+        self.escolher = {}  # os arquivos que fazem o jogo abrir na língua pedida, quando ele já a traz
         self.servem = idioma.servem(para)
-        bons = [n for n in lugar.nomes if sozinho or textos.pelo_nome(n) and not _FORA.search(n)]
+        jogos = [] if sozinho else textos_jogos.achar(lugar, para)
+        self.meus = {n for x in jogos for n in x.meus}
+        bons = [n for n in lugar.nomes if n not in self.meus and (sozinho or textos.pelo_nome(n) and not _FORA.search(n))]
         juntos, de_outras = textos.conjuntos(bons, para)
         for n in bons:
             x = None if n in de_outras else self.abrir(n)
@@ -101,6 +110,12 @@ class Colheita:
                 self.ja.append(n)
             elif x:
                 self.leitores[n] = x
+        for x in jogos:
+            if x.pronta or idioma.detectar(list(x.itens.values())) in self.servem:
+                self.ja.append(x.arquivo)
+                self.escolher |= x.gravar({}) if x.pronta else {}
+            elif x.itens or x.avisos:
+                self.leitores[x.arquivo] = x
         for j in juntos:
             x = self.leitores.get(j.fonte)
             if not x:
@@ -143,10 +158,13 @@ class Colheita:
 
     def gravar(self, novos):
         """{nome: bytes} do que muda com NOVOS, {(arquivo, chave): texto}. O que não volta igual ao ser lido fica como era, e entra em `ruins`."""
-        r = {}
+        r = dict(self.escolher)
         for n, x in self.leitores.items():
             trocas = x.novos({c: novos[n, c] for c in x.itens if (n, c) in novos})
             if not trocas:
+                continue
+            if isinstance(x, textos_jogos.Jogo):
+                r |= x.gravar(trocas)
                 continue
             b = x.gravar(trocas, self.para) if isinstance(x, textos.Recursos) else x.gravar(trocas)
             if not self.confere(x, n, b, trocas):
@@ -201,12 +219,15 @@ class Traducao:
             if pular:
                 pular(c)
             if not c.quantos():
-                return f"já está em {lingua}" if c.ja else "não há aí texto que a mesa saiba trocar"
+                return f"o jogo já traz {lingua}: passa a abrir nele" if c.escolher else f"já está em {lingua}" if c.ja else "não há aí texto que a mesa saiba trocar"
             de = c.lingua()
             return f"{milhar(c.quantos())} textos em {len(c.leitores)} arquivos" + (f", em {idioma.nome(de)}" if de else "")
         if not self.interna("textos", "Achar os textos", colher, principal=self.destino == "traduz"):
             return None
         c = r["c"]
+        if not c.quantos() and c.escolher:
+            self.falando = self.lingua
+            return c.escolher
         if not c.quantos():
             self.vazio = self.destino == "traduz"
             self.proximo(f"Os textos já estão em {lingua}: não havia o que traduzir." if c.ja else "Não achei textos que a mesa saiba trocar neste arquivo.")
@@ -222,10 +243,13 @@ class Traducao:
                 self.proximo(f"{milhar(len(prontos))} dos textos já vinham traduzidos no próprio arquivo: usei esses.")
         else:
             novos = {(n, k): (self.tabela.get((n, k)) or t, "") for n, x in c.leitores.items() for k, t in x.itens.items()}
+        letras = self.completar_letras(lugar, c, novos)
         sem_jeito = self.so_com_as_letras(c, novos, fontes or {})
 
         def gravar():
             r["mudou"] = c.gravar({k: t for k, (t, _) in novos.items()})
+            if r["mudou"]:
+                r["mudou"] |= letras
             self.linhas = (*self.linhas, *((n, k, t, *novos[n, k]) for n, x in c.leitores.items() for k, t in x.itens.items()))
             self.escrever_tabela()
             if c.ruins and not r["mudou"]:
@@ -238,6 +262,41 @@ class Traducao:
             self.falando = self.lingua
         self.refazer = {"pasta": "textos", "lingua": self.lingua, "desde": 0}
         return r["mudou"]
+
+    def completar_letras(self, lugar, c, novos):
+        """{nome: bytes} das fontes de letra do jogo, do app ou do site com as letras que a tradução usa e elas não têm."""
+        def letras(ts):
+            return "".join(sorted({x for t in ts for x in idioma.sem_codigos(t) if x > " "}))
+        usa, antes = letras(t for t, _ in novos.values()), letras(t for x in c.leitores.values() for t in x.itens.values())
+        fontes = {n: functools.partial(lugar.ler, n) for n in lugar.nomes if _FONTE.search(n) and n not in c.meus and not _FORA.search(n) and lugar.tamanho(n) < textos.GRANDE}
+        jogos = [x for x in c.leitores.values() if isinstance(x, textos_jogos.Jogo)]
+        for x in jogos:
+            fontes |= x.letras()
+        if c.sozinho or not fontes or set(usa) <= set(antes) or not achar("letras"):
+            return {}
+        pasta, feitas = self.soltar("letras"), {}
+        pares = {n: [os.path.join(pasta, f"{i}{d}", os.path.basename(n)) for d in ("", "-nova")] for i, n in enumerate(fontes)}
+        for n, (de, para) in pares.items():
+            for p in (de, para):
+                os.makedirs(os.path.dirname(p))
+            with open(de, "wb") as f:
+                f.write(fontes[n]())
+        pedido = os.path.join(pasta, "pedido.json")
+        with open(pedido, "w", encoding="utf-8") as f:
+            json.dump({"usa": usa, "antes": antes, "fontes": list(pares.values())}, f, ensure_ascii=False)
+
+        def prontas():
+            return [n for n, (_, para) in pares.items() if os.path.isfile(para)]
+        if self.externa("letras", "Completar a letra do jogo", ["letras", pedido], precisa=["letras"], principal=False,
+                        resumo_ok=lambda: f"{len(prontas())} fontes ganharam as letras que faltavam" if prontas() else "não faltava nenhuma"):
+            for n in prontas():
+                with open(pares[n][1], "rb") as f:
+                    feitas[n] = f.read()
+            for t in self.disse("aviso"):
+                self.proximo(t)
+        for x in jogos:
+            x.completadas = feitas
+        return feitas
 
     def so_com_as_letras(self, c, novos, fontes):
         """Troca em NOVOS as letras que as fontes do jogo não têm, e devolve as que não têm jeito."""

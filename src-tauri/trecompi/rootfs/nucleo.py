@@ -102,6 +102,7 @@ FERRAMENTAS = {
     "rsvg-convert": ("rsvg-convert", COMPLEMENTOS, "desenhos SVG"),
     "magick": ("magick", COMPLEMENTOS, "fotos RAW e outras imagens (ImageMagick)"),
     "fonte": ("fonte", COMPLEMENTOS, "fontes de letra"),
+    "letras": ("letras", COMPLEMENTOS, "completar a letra do jogo com o que outra língua usa"),
     "assimp": ("assimp", COMPLEMENTOS, "modelos 3D"),
     "mdb-export": ("mdb-export", COMPLEMENTOS, "bancos do Access"),
     "fluidsynth": ("fluidsynth", COMPLEMENTOS, "músicas MIDI"),

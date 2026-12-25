@@ -26,7 +26,9 @@ ROOTFS = os.path.join(os.path.dirname(AQUI), "rootfs")
 sys.path[:0] = [AQUI, ROOTFS, os.path.join(ROOTFS, "portes", "legendas")]
 import amostras  # noqa: E402
 import idioma  # noqa: E402
+import jogos_traduzidos  # noqa: E402
 import textos  # noqa: E402
+from jogos_traduzidos import de_dentro  # noqa: E402
 
 # Um app de prova, montado com o aapt2: textos com marcas, plurais, listas, francês, português e tela deitada.
 ARSC = ("c-q~R-)|d55Xa}vKXP{M)+GthsFgNVQ>cWJrUWQKNC--xQXfzowMD9Awz;)^?fUlEy-RE%L>_p6N8b7eAORBpMfn4G>>t4Y5x%?Lkdx&Isq$0L`gnKdW_RXhXEvl3wVFf$SuWC}kmwD}F*xNRhKo)hdK26PUw{W72S0+}!C&BS@B;i}mtyT2"
@@ -476,11 +478,6 @@ def marca_da(pasta):
     return {os.path.relpath(os.path.join(d, n), pasta): hashlib.sha256(open(os.path.join(d, n), "rb").read()).hexdigest() for d, _, ns in os.walk(pasta) for n in ns}
 
 
-def de_dentro(caminho):
-    with zipfile.ZipFile(caminho) as z:
-        return {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
-
-
 INGLES, FRANCES = b'{"menu": {"start": "Start game", "quit": "Quit"}}', b'{"menu": {"start": "Commencer", "quit": "Quitter"}}'
 APP = {"AndroidManifest.xml": FICHA, "res/layout/tela.xml": TELA, "resources.arsc": ARSC}
 
@@ -633,7 +630,7 @@ def escolher_lingua(t):
 
 
 LEITORES = (ler_e_gravar, do_jeito_do_arquivo, num_zip, um_por_lingua, letras, codigos, linguas)
-DO_MOTOR = (num_apk, apk_com_lingua, pasta_de_jogo, num_pacote, soltos, fonte_sem_acento, nada_a_fazer, documentos, num_site, escolher_lingua)
+DO_MOTOR = (num_apk, apk_com_lingua, pasta_de_jogo, num_pacote, soltos, fonte_sem_acento, nada_a_fazer, documentos, num_site, escolher_lingua, *jogos_traduzidos.CASOS)
 
 
 def um(f):
@@ -645,6 +642,8 @@ def um(f):
             with tempfile.TemporaryDirectory(prefix="traduz-", delete=not os.environ.get("TESTES_GUARDAR")) as d:
                 f(Trabalho(d))
         return f"textos {f.__name__}", "ok", "", time.time() - t0
+    except jogos_traduzidos.Falta as x:
+        return f"textos {f.__name__}", "pulado", str(x), 0
     except Exception as x:
         return f"textos {f.__name__}", "ERRO", f"{type(x).__name__} {x}", time.time() - t0
 
@@ -659,4 +658,4 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["falso"]:
         sys.exit(falso(sys.argv[2:]))
     for nome_, estado_, porque_, t_ in tudo(sys.argv[1:]):
-        print(f"{estado_:<5}{nome_:<28}{t_:5.1f}s  {porque_}")
+        print(f"{estado_:<7}{nome_:<28}{t_:5.1f}s  {porque_}")

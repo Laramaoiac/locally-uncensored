@@ -48,7 +48,7 @@ from identidade import MOTORES, endereco, identificar  # noqa: E402
 from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro, lingua_da_mesa, marca, pasta_do_aparelho  # noqa: E402
 from receitas import Motor  # noqa: E402
 
-MOTOR_REVISAO = 9
+MOTOR_REVISAO = 10
 Motor.REVISAO = MOTOR_REVISAO
 SINAIS = (signal.SIGTERM, signal.SIGINT)  # como a Mesa e o terminal mandam parar
 
@@ -96,7 +96,8 @@ internet, M = manual: o motor diz o que é e escreve o plano):
                                traduz aqui mesmo; os modelos vêm do Hugging Face uma vez só (de 0,5 a 2,2 GB)
   Textos de app, jogo, site, documento ou arquivo de tradução
                             A  o mesmo arquivo em qualquer das 101 línguas (motor traduzir), com os códigos no lugar. Tudo o
-                               que mudou fica em textos/textos.csv: corrija ali e peça de novo (motor recompilar)
+                               que mudou fica em textos/textos.csv: corrija ali e peça de novo (motor recompilar). A letra
+                               do jogo ganha os acentos e o alfabeto que não tinha
   Zip, 7z, rar, tar, instalador
                             A  extrai e segue com o que achar dentro
   Endereço da internet      A  copia (motor clonar ENDEREÇO) e segue com o que veio:

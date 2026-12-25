@@ -39,7 +39,7 @@ def vale(texto):
     t = idioma.sem_codigos(texto).strip()
     if len(idioma.LETRA.findall(t)) < 2 and not re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", t):
         return False
-    if t.lower().strip(" :") in _IGUAIS:
+    if t.lower().strip(" :") in _IGUAIS or re.fullmatch(r"(?:%[-#]?[A-Za-z]|[\W\d_])+", t):  # ... ou uma data por montar
         return False
     if " " not in t and "\n" not in t:
         return not _NAO.fullmatch(t.strip("\"'()[]:;,.!?…"))

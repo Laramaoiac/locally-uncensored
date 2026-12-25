@@ -1330,6 +1330,35 @@ addon_documentos() {
   du -sh "$dest" /usr/lib/libreoffice /usr/bin/pandoc /usr/share/tesseract-ocr
 }
 
+# O letras completa a fonte de um jogo com as letras de outra língua. As Noto e
+# a Droid (licenças OFL e Apache) dão os acentos e os alfabetos que ela não tem.
+addon_letras() {
+  local dest=$BENCH/letras t=/tmp/letras-teste e p
+  rm -rf "$dest" "$t"
+  mkdir -p "$dest/py" "$dest/fontes" "$t"
+  build_deps fonts-noto-core fonts-droid-fallback
+  for e in "" Arabic Devanagari Thai Hebrew Bengali Tamil Telugu Gujarati Gurmukhi Kannada Malayalam Oriya Sinhala Khmer Lao Myanmar Ethiopic Armenian Georgian; do
+    for p in Regular Bold; do install -m 644 "/usr/share/fonts/truetype/noto/NotoSans$e-$p.ttf" "$dest/fontes/"; done
+  done
+  install -m 644 /usr/share/fonts/truetype/noto/NotoSerifTibetan-{Regular,Bold}.ttf /usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf "$dest/fontes/"
+  for p in fonts-noto-core fonts-droid-fallback; do install -m 644 "/usr/share/doc/$p/copyright" "$dest/fontes/LICENCA-$p.txt"; done
+  build_deps_done
+  /opt/venv/bin/python3 -m pip install -q --no-cache-dir --only-binary :all: --target "$dest/py" "fonttools==$FONTTOOLS_VERSION" "brotli==$BROTLI_VERSION"
+  rm -rf "$dest/py/bin" "$dest/py/share"
+  install -m 644 "$HERE/portes/letras/letras.py" "$dest/"
+  wrapper letras "exec /opt/venv/bin/python3 -I $dest/letras.py \"\$@\""
+  # Uma fonte só com o alfabeto inglês ganha os acentos, e depois outro alfabeto.
+  PYTHONPATH=$dest/py /opt/venv/bin/python3 -m fontTools.subset "$dest/fontes/NotoSans-Regular.ttf" --unicodes=20-7e --output-file="$t/a.ttf"
+  printf '{"usa": "ação é", "antes": "action", "fontes": [["%s/a.ttf", "%s/b.ttf"]]}' "$t" "$t" >"$t/pt.json"
+  printf '{"usa": "यह दरवाज़ा बंद है पहले चाबी ढूँढो", "antes": "action", "fontes": [["%s/a.ttf", "%s/c.ttf"]]}' "$t" "$t" >"$t/hi.json"
+  letras "$t/pt.json" | tee "$t/pt.txt"
+  grep '3 letras (ã ç é) montadas' "$t/pt.txt"
+  letras "$t/hi.json" | grep NotoSansDevanagari
+  [[ -s $t/b.ttf && -s $t/c.ttf ]]
+  rm -rf "$t"
+  du -sh "$dest" "$dest/fontes"
+}
+
 # O APK-modelo dos jogos de Windows, com o Wine e o Box64 dentro: é grande e
 # muda pouco, por isso tem a peça dele. Sai do testar-jogos-windows do
 # bancada-workbench-apk, só depois de passar nos testes no Android.
