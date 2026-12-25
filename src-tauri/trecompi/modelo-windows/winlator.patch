@@ -314,6 +314,19 @@ index 80a20a3..64eeaa4 100644
      public static void install(final MainActivity activity) {
          AppUtils.keepScreenOn(activity);
          RootFS rootFS = RootFS.find(activity);
+diff --git a/app/src/main/java/com/winlator/xserver/extensions/MITSHMExtension.java b/app/src/main/java/com/winlator/xserver/extensions/MITSHMExtension.java
+index 45617d2..3727f31 100644
+--- a/app/src/main/java/com/winlator/xserver/extensions/MITSHMExtension.java
++++ b/app/src/main/java/com/winlator/xserver/extensions/MITSHMExtension.java
+@@ -60,7 +60,7 @@ public class MITSHMExtension extends Extension {
+             outputStream.writeShort(MINOR_VERSION);
+             outputStream.writeShort((short)0);
+             outputStream.writeShort((short)0);
+-            outputStream.writeByte((byte)0);
++            outputStream.writePad(16);
+         }
+     }
+ 
 diff --git a/app/src/main/res/menu/xserver_menu.xml b/app/src/main/res/menu/xserver_menu.xml
 index 81fd492..eeb1324 100644
 --- a/app/src/main/res/menu/xserver_menu.xml

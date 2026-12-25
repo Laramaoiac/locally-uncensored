@@ -97,16 +97,20 @@ def teclado(teclas, espera):
     return f
 
 
-def de_windows(exe, modo, quantos):
-    """O APK leva o jogo inteiro e diz à casca como abrir; e o nome do pacote mudou até dentro dos programas."""
+def de_windows(exe, modo, quantos, visual=0):
+    """O APK leva o jogo inteiro e diz à casca como abrir; o nome do pacote mudou até dentro dos programas; e o Visual C++
+    que veio com o jogo vai para a pasta do Windows, na versão mais nova."""
     def f(saida, p, r):
         with zipfile.ZipFile(p["apk"]) as z:
             j = json.loads(z.read("assets/jogo.json"))
             dados = [n for n in z.namelist() if n.startswith("assets/jogo/")]
             velho = [n for n in z.namelist() if n.startswith("lib/") and b"/data/data/com.winlator" in z.read(n)]
+            dlls = {n: z.read(n) for n in z.namelist() if n.startswith("assets/windows/")}
         exigir(j["exe"] == exe and j["modos"][0]["nome"] == modo and "assets/jogo/" + exe in dados, f"a casca recebeu {j}")
         exigir(len(dados) == quantos, f"foram {dados}")
         exigir(not velho, f"o nome antigo do pacote ficou em {velho}")
+        exigir(len(dlls) == visual and bool(j.get("windows")) == bool(visual), f"do Visual C++ foram {list(dlls)}")
+        exigir(all(amostras._larga("14.50.35719.0") in b for b in dlls.values()), "a versão do Visual C++ não é a mais nova")
     return f
 
 
@@ -327,7 +331,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("direct3d.exe", None, JOGO_SOLTO, etapa("porte", "ok", "não serve: usa d3d11"), "r2"),
     ("cifrado.exe", None, "manual", etapa("porte", "ok", "cifrado ou comprimido"), "r2"),
     ("jogo-de-windows.zip", "apk", "automatico", de_windows("aventura.exe", "DirectX pelo Vulkan", 2), "@windows"),
-    ("unity-pc", "apk", "automatico", de_windows("MeuJogo.exe", "DirectX pelo Vulkan", 5), "@windows"),
+    ("unity-pc", "apk", "automatico", de_windows("MeuJogo.exe", "DirectX pelo Vulkan", 5, 2), "@windows"),
     ("abridor.exe", "apk", "manual", manual("é só o abridor: o jogo é Queda/Binaries/Win64/Queda-Win64-Shipping.exe"), ""),
     ("jogo-com-dll", None, "manual", etapa("porte", "ok", "não serve: depende de motor.dll"), "r2"),
     ("escondido-xor.bin", None, "automatico", etapa("abrir", "ok", "5ac31190"), ""),

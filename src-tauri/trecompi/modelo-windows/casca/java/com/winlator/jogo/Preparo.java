@@ -12,6 +12,7 @@ import com.winlator.container.ContainerManager;
 import com.winlator.container.GraphicsDrivers;
 import com.winlator.core.AppUtils;
 import com.winlator.core.FileUtils;
+import com.winlator.core.WineRegistryEditor;
 import com.winlator.core.WineThemeManager;
 import com.winlator.xenvironment.RootFS;
 import com.winlator.xenvironment.RootFSInstaller;
@@ -44,7 +45,7 @@ final class Preparo {
 
     /** Nas escolhas: o jogador quer apontar outros arquivos do jogo. */
     static final String PEDIR = "pedir";
-    private static final String PASTA = ".wine/drive_c/Jogo";
+    private static final String PASTA = ".wine/drive_c/Jogo", WINDOWS = ".wine/drive_c/windows";
     private static final long FOLGA = 300L << 20;
     private static final long AMBIENTE = 900L << 20;
     private final Context c;
@@ -84,7 +85,11 @@ final class Preparo {
 
     static boolean pronto(Context c, Perfil p) {
         Container casa = ambiente(c) ? casa(c) : null;
-        return casa != null && programa(c, p, casa) != null;
+        return casa != null && janelas(c, p) && programa(c, p, casa) != null;
+    }
+
+    private static boolean janelas(Context c, Perfil p) {
+        return p.janelas.equals(Perfil.escolhas(c).getString("windows", ""));
     }
 
     // ── o trabalho da primeira vez ──────────────────────────────────────────
@@ -97,6 +102,7 @@ final class Preparo {
                 casa = criarCasa();
                 Salvos.trazerDepoisDeInstalar(c, p, casa);
             }
+            if (!janelas(c, p)) porJanelas(casa);
             if (programa(c, p, casa) == null) porJogo(casa);
         }
         catch (IOException | JSONException e) {
@@ -129,6 +135,17 @@ final class Preparo {
         Container casa = new ContainerManager(c).createContainer(d);
         if (casa == null) throw new Falha("Não consegui criar o computador do jogo.");
         return casa;
+    }
+
+    /** As DLLs que o instalador que veio com o jogo poria no Windows. Sem dizer "native", o Wine continua usando as dele. */
+    private void porJanelas(Container casa) throws IOException {
+        try (Zip z = new Zip(new FileInputStream(c.getPackageCodePath()));
+             WineRegistryEditor r = new WineRegistryEditor(new File(casa.getRootDir(), ".wine/user.reg"))) {
+            for (String dll : z.abrir("assets/" + Perfil.JANELAS + "/", new File(casa.getRootDir(), WINDOWS), feito -> {})) {
+                r.setStringValue("Software\\Wine\\DllOverrides", nome(dll).replaceFirst("\\.dll$", ""), "native,builtin");
+            }
+        }
+        Perfil.escolhas(c).edit().putString("windows", p.janelas).apply();
     }
 
     private void porJogo(Container casa) throws Falha, FaltaJogo, IOException {

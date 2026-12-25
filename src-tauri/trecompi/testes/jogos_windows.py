@@ -5,7 +5,8 @@ uso: python3 jogos_windows.py montar PASTA             num PC com o mingw: o jog
 
 O joguinho (joguinho_windows/) escreve num registro tudo o que acontece com ele, e o teste lê esse registro.
 Variáveis: MOTOR_MODELOS (pasta com o windows-*.apk), RAIZ (comando que roda uma linha como root no aparelho),
-MODO=opengl (só o primeiro APK, e o joguinho desenha pelo OpenGL) ou MODO=vulkan (o driver das placas Adreno),
+VISUAL (o vc_redist.x64.exe da Microsoft, para ir com o joguinho como vai com um jogo de verdade),
+MODO=opengl (o joguinho desenha pelo OpenGL) ou MODO=vulkan (pelo DirectX, com o driver das placas Adreno),
 PLACA (pasta com o Vulkan da Mesa que desenha pelo processador: entra no lugar do driver das Adreno, que o aparelho do teste não tem),
 TESTES_FOTOS=1 (escreve as fotos no log, em base64).
 """
@@ -17,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -59,14 +61,17 @@ def montar():
         j.perfil.update(muda)
         jogos.montar(j, os.path.join(APKS, nome + ".apk"), chave, lambda n: None)
         with open(os.path.join(APKS, "pacote.json"), "w") as f:
-            json.dump({"pacote": j.pacote, "modos": j.perfil["modos"]}, f)
+            json.dump({"pacote": j.pacote, "modos": j.perfil["modos"], "visual": visual}, f)
+    visual = ""  # a versão do Visual C++ que o jogo tem de encontrar
+    if os.environ.get("VISUAL"):
+        with tempfile.TemporaryDirectory() as solto:
+            visual = windows.ficha(windows.do_visual(windows.achar(jogo), solto)["system32/msvcp140.dll"])["ProductVersion"]
     apk("principal")
-    if os.environ.get("MODO") != "opengl":
-        apk("quebra", argumentos="Joguinho -quebrar")
-        apk("fora", dentro=False)
-        with open(os.path.join(jogo, "Joguinho/Content/Paks/Joguinho-Windows.ucas"), "ab") as f:
-            f.write(b"uma versao nova do jogo")
-        apk("atualizado")
+    apk("quebra", argumentos="Joguinho -quebrar")
+    apk("fora", dentro=False)
+    with open(os.path.join(jogo, "Joguinho/Content/Paks/Joguinho-Windows.ucas"), "ab") as f:
+        f.write(b"uma versao nova do jogo")
+    apk("atualizado")
     for n in sorted(os.listdir(APKS)):
         print(f"{os.path.getsize(os.path.join(APKS, n)) / 1e6:8.1f} MB  {n}")
 
@@ -81,7 +86,9 @@ def testar(filtros):
     adb, shell, exigir = android.adb, android.shell, android.exigir
     os.makedirs(os.path.join(PASTA, "fotos"), exist_ok=True)
     with open(os.path.join(APKS, "pacote.json")) as f:
-        ap = Aparelho(android, json.load(f)["pacote"])
+        p = json.load(f)
+    ap = Aparelho(android, p["pacote"], p["visual"])
+    shell("settings put secure immersive_mode_confirmations confirmed")  # o balão "tela cheia" do Android, que cobre o jogo
     certos, errados = 0, 0
     for nome, caso in CASOS.items():
         if filtros and not any(x in nome for x in filtros):
@@ -105,8 +112,8 @@ def testar(filtros):
 
 
 class Aparelho:
-    def __init__(self, android, pacote):
-        self.a, self.pacote, self.do_app = android, pacote, f"/data/data/{pacote}/files/registro.txt"
+    def __init__(self, android, pacote, visual):
+        self.a, self.pacote, self.visual, self.do_app = android, pacote, visual, f"/data/data/{pacote}/files/registro.txt"
         self.como_raiz = shlex.split(os.environ.get("RAIZ", "docker exec redroid /system/bin/sh -c"))
 
     def raiz(self, cmd):
@@ -222,6 +229,10 @@ class Aparelho:
         print("--- logcat ---\n" + "\n".join(x for x in adb("logcat", "-d", "-v", "brief").decode(errors="replace").splitlines()
                                               if re.search(r"AndroidRuntime|FATAL|DEBUG|winlator|vortek|vulkan|" + re.escape(self.pacote), x, re.I))[-7000:])
         print("--- programas ---\n" + self.raiz("ps -A -o PID,RSS,PCPU,ARGS | grep -v '\\[' | sort -k3 -nr | head -14"))
+        for p in subprocess.run(["pgrep", "-f", "^Joguinho-Win64-Shipping"], capture_output=True, text=True).stdout.split() if shutil.which("gdb") else ():
+            r = subprocess.run(["sudo", "gdb", "-batch", "-p", p, "-ex", f"set sysroot /proc/{p}/root", "-ex", "thread apply all bt 14"],
+                               capture_output=True, text=True, errors="replace", timeout=120)
+            print(f"--- onde o jogo está parado ({p}) ---\n" + "\n".join(x[:200] for x in r.stdout.splitlines() if x.startswith(("#", "Thread")))[:9000])
 
 
 # ── os casos, na ordem ──
@@ -236,7 +247,9 @@ def primeira_vez(ap):
     levou, linha, q = ap.jogando(400)
     exigir("moedas=0" in linha and "1280x720" in linha and ("-dx11" in linha or "-opengl" in linha), f"abriu diferente: {linha}")
     ap.ver((640, 300, AMARELO), (1240, 40, VERMELHO))
-    return f"o jogo abriu em {levou:.0f} s, {q:.0f} quadros por segundo, {re.search('placa .*', ap.partida())[0]}"
+    v = re.search(r"visual c\+\+ ([\d.]+) mutex 0 0", ap.partida())
+    exigir(v and (not ap.visual or ap.visual.startswith(v[1])), f"o Visual C++ que veio com o jogo é {ap.visual}, e ele encontrou {v and v[1]}")
+    return f"o jogo abriu em {levou:.0f} s, {q:.0f} quadros por segundo, {re.search('placa .*', ap.partida())[0]}, {v[0]}"
 
 
 def toque(ap):

@@ -8,7 +8,9 @@ import hashlib
 import mmap
 import os
 import re
+import shutil
 import struct
+import subprocess
 import zipfile
 
 import porte
@@ -25,6 +27,11 @@ MENOS = re.compile(r"launch|config|setting|option|editor|tool|benchmark|debug|mo
 SEM_NOME = re.compile(r"^(bootstrappackagedgame|unreal ?(engine|game)?|ue\d?-?\w*|epic games.*|product ?name|untitled|default|app(lication)?|launcher|"
                       r"my ?(game|project|product)|todo.*|new unity project|games?|jogo|start|main|play)?$", re.I)
 VIDEO = re.compile(r"^(d3d(8|9|10(_1|core)?|11|12)|dxgi|ddraw|opengl32|vulkan-1|sdl[23]?|glfw3|unityplayer)$")
+
+
+# O instalador do Visual C++ que vem com o jogo, e o nome das DLLs dele por dentro (msvcp140.dll_amd64, F_CENTRAL_msvcp120_x64).
+INSTALADOR = re.compile(r"^(vc_?redist|ue\w*prereq)[^/]*\.exe$", re.I)
+VISUAL = re.compile(r"(?:f_central_)?((?:msvc[pr]|vcruntime|concrt|vccorlib|vcomp|vcamp)1\d\d(?:_(?!amd64|x64|x86|arm64)[a-z\d]+)*)(?:\.dll)?(?:_(?:amd64|x64|x86))?$", re.I)
 
 
 class NaoAbre(Exception):
@@ -264,6 +271,53 @@ def faltam(j, do_windows):
     return sorted(d + ".dll" for d in pede - ao_lado - tem if not re.match(r"(api|ext)-ms-", d) and not d.endswith(".drv"))
 
 
+def _caixas(caminho):
+    """Os .cab que um arquivo traz dentro: [(onde começa, tamanho)]."""
+    def f(b):
+        r, p = [], b.find(b"MSCF\0\0\0\0")
+        while p >= 0:
+            tam, _, _, _, menor, maior = struct.unpack_from("<4I2B", b, p + 8)
+            certo = (maior, menor) == (1, 3) and 36 < tam <= len(b) - p
+            if certo:
+                r.append((p, tam))
+            p = b.find(b"MSCF\0\0\0\0", p + (tam if certo else 4))
+        return r
+    return _ler(caminho, f, [])
+
+
+def do_visual(j, solto):
+    """{system32/nome.dll: arquivo} do Visual C++ cujo instalador veio com o jogo, aberto em SOLTO. O Windows de dentro do
+    APK tem as versões do Wine; as da Microsoft são as que o jogo encontraria num PC."""
+    sete = next(filter(None, map(shutil.which, ("7zz", "7z", "7za"))), None)
+    if j["raiz"] == j["exe"] or not sete:
+        return {}
+    maquina = _pede(j["exe"])[0]
+    onde = "system32" if maquina == 0x8664 else "syswow64"
+    fila = [os.path.join(p, a) for p, _, arqs in os.walk(j["raiz"]) for a in sorted(arqs) if INSTALADOR.match(a)]
+    achadas, n = {}, 0
+    while fila and n < 64:
+        c = fila.pop(0)
+        for comeco, tam in _caixas(c):
+            n += 1
+            d = os.path.join(solto, str(n))
+            os.makedirs(d)
+            with open(c, "rb") as de, open(d + ".cab", "wb") as para:
+                de.seek(comeco)
+                para.write(de.read(tam))
+            subprocess.run([sete, "e", "-y", "-bd", "-bso0", "-bsp0", "-bse0", "-o" + d, d + ".cab"], stdin=subprocess.DEVNULL, timeout=600)
+            for nome in sorted(os.listdir(d)):
+                f = os.path.join(d, nome)
+                m = VISUAL.fullmatch(nome)
+                if m and _pede(f)[0] == maquina:
+                    v = [int(x) for x in re.findall(r"\d+", ficha(f).get("ProductVersion", ""))]
+                    chave = f"{onde}/{m[1].lower()}.dll"
+                    if v >= achadas.get(chave, ([], ""))[0]:
+                        achadas[chave] = v, f
+                elif not m and _caixas(f):
+                    fila.append(f)
+    return {k: f for k, (_, f) in sorted(achadas.items())}
+
+
 def _sombras(raiz):
     """Para que placas o jogo em Unreal foi montado: os nomes que estão no índice dos pacotes."""
     achados = set()
@@ -319,17 +373,22 @@ def arquivos(j):
     return r
 
 
-def perfil(j, lista, arquivo=""):
-    """O assets/jogo.json. ARQUIVO é o nome do pacote de onde o jogo veio, para o app achar no celular."""
-    marca = hashlib.sha256()
-    total = 0
+def marca_de(lista):
+    """(uma marca do conteúdo de LISTA, quantos bytes são)."""
+    marca, total = hashlib.sha256(), 0
     for rel, c in sorted(lista.items()):
         tam = os.path.getsize(c)
         total += tam
         with open(c, "rb") as f:
             marca.update(f"{rel}\0{tam}\0".encode() + f.read(1 << 16))
+    return marca.hexdigest()[:12], total
+
+
+def perfil(j, lista, arquivo=""):
+    """O assets/jogo.json. ARQUIVO é o nome do pacote de onde o jogo veio, para o app achar no celular."""
+    versao, total = marca_de(lista)
     base = os.path.dirname(j["exe"]) if j["raiz"] == j["exe"] else j["raiz"]
-    return {"nome": j["nome"], "exe": os.path.relpath(j["exe"], base).replace(os.sep, "/"), "versao": marca.hexdigest()[:12], "argumentos": j["argumentos"],
+    return {"nome": j["nome"], "exe": os.path.relpath(j["exe"], base).replace(os.sep, "/"), "versao": versao, "argumentos": j["argumentos"],
             "arquivo": arquivo, "tela": "1280x720", "toque": "direto", "dentro": total <= DENTRO, "tamanho": total, "modos": modos(j)}
 
 

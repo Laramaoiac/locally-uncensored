@@ -207,6 +207,25 @@ static void quadro(int n) {
     IDXGISwapChain_Present(troca, 1, 0);
 }
 
+// ── o Visual C++ ───────────────────────────────────────────────────────────
+
+// Num programa do Visual Studio de hoje, um std::mutex já nasce pronto na memória, e quem o tranca é a msvcp140.dll.
+// Diz que versão dela o jogo encontrou (a do Wine pode não ter número) e se ela entende esse mutex (0 é certo).
+static void visual(void) {
+    static struct { int tipo; void *nada, *srw; char resto[48]; int dono, vezes; } m = {.tipo = 2, .dono = -1};
+    HMODULE c = LoadLibraryW(L"msvcp140.dll");
+    int (*trancar)(void *) = c ? (void *) GetProcAddress(c, "_Mtx_lock") : NULL, (*soltar)(void *) = c ? (void *) GetProcAddress(c, "_Mtx_unlock") : NULL;
+    if (!trancar || !soltar) { dizer("ERRO sem msvcp140"); return; }
+    wchar_t onde[MAX_PATH];
+    static char ficha[1 << 16];
+    static VS_FIXEDFILEINFO nenhuma;
+    VS_FIXEDFILEINFO *f = &nenhuma;
+    UINT tam;
+    GetModuleFileNameW(c, onde, MAX_PATH);
+    if (GetFileVersionInfoW(onde, 0, sizeof ficha, ficha)) VerQueryValueW(ficha, L"\\", (void **) &f, &tam);
+    dizer("visual c++ %d.%d.%d mutex %d %d", (int) (f->dwFileVersionMS >> 16), (int) (f->dwFileVersionMS & 0xffff), (int) (f->dwFileVersionLS >> 16), trancar(&m), soltar(&m));
+}
+
 // ── o jogo ─────────────────────────────────────────────────────────────────
 
 static void por_barra(int x) {
@@ -248,6 +267,7 @@ int WINAPI wWinMain(HINSTANCE eu, HINSTANCE antes, PWSTR linha, int como) {
     larg = GetSystemMetrics(SM_CXSCREEN);
     alt = GetSystemMetrics(SM_CYSCREEN);
     dizer("abriu %dx%d moedas=%d barra=%d linha=[%ls]", larg, alt, moedas, barra, linha);
+    visual();
     if (wcsstr(linha, L"-quebrar")) { dizer("quebrou de proposito"); return 3; }
     WNDCLASSW c = {.lpfnWndProc = janela, .hInstance = eu, .lpszClassName = L"Joguinho", .hCursor = LoadCursor(NULL, IDC_ARROW)};
     RegisterClassW(&c);

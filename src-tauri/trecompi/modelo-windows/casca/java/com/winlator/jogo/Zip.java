@@ -54,7 +54,9 @@ final class Zip implements AutoCloseable {
         return r;
     }
 
-    void abrir(String pasta, File destino, Andamento andamento) throws IOException {
+    /** Abre PASTA em DESTINO e devolve o que saiu, com o caminho a partir dela. */
+    List<String> abrir(String pasta, File destino, Andamento andamento) throws IOException {
+        List<String> sairam = new ArrayList<>();
         String raiz = destino.getCanonicalPath() + File.separator;
         byte[] b = new byte[256 * 1024];
         long feito = 0;
@@ -76,7 +78,9 @@ final class Zip implements AutoCloseable {
                     andamento.feito(feito += n);
                 }
             }
+            sairam.add(rel);
         }
+        return sairam;
     }
 
     @Override

@@ -240,6 +240,25 @@ def versao(**campos):
     return {1: r}
 
 
+def cab(arquivos):
+    """Um .cab sem compressão."""
+    fichas, dados = b"", b"".join(arquivos.values())
+    for nome, b in arquivos.items():
+        fichas += struct.pack("<IIHHHH", len(b), sum(map(len, list(arquivos.values())[:list(arquivos).index(nome)])), 0, 0x5A21, 0, 0x20) + nome.encode() + b"\0"
+    blocos = [dados[i:i + 32768] for i in range(0, len(dados), 32768)]
+    corpo = b"".join(struct.pack("<IHH", 0, len(b), len(b)) + b for b in blocos)
+    inicio = 44 + len(fichas)
+    return struct.pack("<4s5I2B5HIHH", b"MSCF", 0, inicio + len(corpo), 0, 44, 0, 3, 1, 1, len(arquivos), 0, 0, 0, inicio, len(blocos), 0) + fichas + corpo
+
+
+def _visual(v):
+    return {n: pe64({"KERNEL32.dll": ["ExitProcess"]}, recursos={16: versao(ProductVersion=v)}) for n in ("msvcp140.dll_amd64", "vcruntime140_1.dll_amd64")}
+
+
+# Como o vc_redist da Microsoft: um programa com dois .cab no fim, o da tela e o dos pacotes, que têm outros .cab dentro.
+VC_REDIST = pe64({"USER32.dll": ["MessageBoxW"]}, janela=True) + cab({"0": b"tela", "u1": b"licenca"}) + cab({
+    "a0": b"\xd0\xcf\x11\xe0 um .msi", "a1": cab(_visual("14.50.35719.0")), "a2": cab(_visual("14.38.33135.0")),
+    "a3": cab({"msvcp140.dll_x86": pe64({}, maquina=0x14C), "mfc140.dll_amd64": pe64({})})})
 UNITY_PC = {"MeuJogo.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "UnityPlayer.dll": ["UnityMain"]}, janela=True), "UnityPlayer.dll": b"MZ" + b"\0" * 62,
             "UnityCrashHandler64.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True), "MeuJogo_Data/app.info": "Empresa\nMeu Jogo", "MeuJogo_Data/level0": b"\0" * 99}
 UNREAL_ABRIDOR = pe64({"KERNEL32.dll": ["CreateProcessW"]}, janela=True, recursos={
@@ -556,7 +575,7 @@ def criar(pasta):
     grava("cifrado.exe", pe64({"KERNEL32.dll": ["ExitProcess"]}, os.urandom(1 << 16)))
     solta("jogo-com-dll", {"Jogo.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "motor.dll": ["Comecar"]}), "Motor.dll": b"MZ" + b"\0" * 62, "dados.txt": "fase"})
     # Jogos de Windows como eles vêm: o programa certo no meio de instaladores, abridores e ferramentas.
-    solta("unity-pc", {**{f"Meu Jogo/{n}": b for n, b in UNITY_PC.items()}, "Meu Jogo/_CommonRedist/vcredist_x64.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True)})
+    solta("unity-pc", {**{f"Meu Jogo/{n}": b for n, b in UNITY_PC.items()}, "Meu Jogo/_CommonRedist/vcredist_x64.exe": VC_REDIST})
     zipa("jogo-de-windows.zip", {f"Aventura/{n}": b for n, b in {
         "aventura.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "d3d9.dll": ["Direct3DCreate9"]}, janela=True, recursos={3: {1: formatos.png(48, 48, bytes((200, 40, 40, 255)) * 2304)}}),
         "unins000.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True), "dados/fase1.bin": os.urandom(5000)}.items()})

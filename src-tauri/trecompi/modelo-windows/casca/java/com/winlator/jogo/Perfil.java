@@ -17,6 +17,8 @@ public final class Perfil {
     public static final String ARQUIVO = "jogo.json";
     /** Onde o jogo vai dentro do APK, quando vai. */
     public static final String DADOS = "jogo";
+    /** O que vai para a pasta do Windows: as DLLs dos instaladores que vieram com o jogo. */
+    public static final String JANELAS = "windows";
     public static final String TOQUE_DIRETO = "direto", TOQUE_MOUSE = "mouse", TOQUE_CONTROLE = "controle";
     private static Perfil atual;
     private static boolean lido;
@@ -36,7 +38,7 @@ public final class Perfil {
         }
     }
 
-    public final String nome, exe, versao, argumentos, ambiente, arquivo, tela, toque, box64;
+    public final String nome, exe, versao, argumentos, ambiente, arquivo, tela, toque, box64, janelas;
     public final boolean dentro;
     /** Quanto o jogo ocupa aberto, em bytes. */
     public final long tamanho;
@@ -52,6 +54,7 @@ public final class Perfil {
         tela = o.optString("tela", "1280x720");
         toque = o.optString("toque", TOQUE_DIRETO);
         box64 = o.optString("box64", "INTERMEDIATE");
+        janelas = o.optString("windows");
         dentro = o.optBoolean("dentro");
         tamanho = o.optLong("tamanho");
         JSONArray lista = o.optJSONArray("modos");

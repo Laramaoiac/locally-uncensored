@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unicodedata
 import zipfile
 import zlib
@@ -878,11 +879,18 @@ def _montar_windows(jogo, dest, chave, dizer, soltar):
     falta = windows.faltam(jogo.achado, json.loads(m.z.read("assets/common_dlls.json")))
     if falta:
         jogo.avisos.append(f"O jogo pede {', '.join(falta[:5])} para abrir, e o Windows de dentro do APK não tem: pode não abrir. Ponha essa DLL ao lado do programa do jogo e rode de novo.")
-    m.por("assets/jogo.json", json.dumps(jogo.perfil, ensure_ascii=False).encode())
-    if jogo.perfil["dentro"]:
-        for rel, c in jogo.lista.items():
-            m.por("assets/jogo/" + rel, c)
-    m.terminar(chave)
+    with tempfile.TemporaryDirectory(prefix=".visual-", dir=os.path.dirname(os.path.abspath(dest))) as solto:
+        visual = windows.do_visual(jogo.achado, solto)
+        if visual:
+            dizer(f"O Visual C++ que veio com o jogo vai junto: {len(visual)} DLLs")
+            jogo.perfil["windows"] = windows.marca_de(visual)[0]
+        m.por("assets/jogo.json", json.dumps(jogo.perfil, ensure_ascii=False).encode())
+        for rel, c in visual.items():
+            m.por("assets/windows/" + rel, c)
+        if jogo.perfil["dentro"]:
+            for rel, c in jogo.lista.items():
+                m.por("assets/jogo/" + rel, c)
+        m.terminar(chave)
     return len(jogo.lista)
 
 

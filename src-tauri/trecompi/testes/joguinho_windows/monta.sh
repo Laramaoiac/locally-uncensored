@@ -1,5 +1,6 @@
 #!/bin/sh
 # monta.sh DESTINO: compila o joguinho dos testes, com as pastas de um jogo em Unreal.
+# VISUAL=vc_redist.x64.exe vai junto, como num jogo de verdade.
 set -eu
 AQUI=$(cd "$(dirname "$0")" && pwd); D=$1
 CC=${CC_WIN:-x86_64-w64-mingw32-gcc}; WR=${WINDRES_WIN:-x86_64-w64-mingw32-windres}
@@ -32,8 +33,9 @@ PY
 "$WR" "$T/abridor.rc" "$T/abridor.o"; "$WR" "$T/jogo.rc" "$T/jogo.o"
 "$CC" -O2 -Wall -municode -mwindows -static -s -o "$D/Joguinho.exe" "$AQUI/abridor.c" "$T/abridor.o"
 "$CC" -O2 -Wall -municode -mwindows -static -s -o "$D/Joguinho/Binaries/Win64/Joguinho-Win64-Shipping.exe" "$AQUI/jogo.c" "$T/jogo.o" \
-  -ld3d11 -ldxgi -ld3dcompiler_47 -lgdi32 -lshell32 -luuid
+  -ld3d11 -ldxgi -ld3dcompiler_47 -lgdi32 -lshell32 -luuid -lversion
 # Dados que não encolhem, para a cópia da primeira vez ter o que mostrar.
 python3 -I -c 'import random,sys; random.seed(7); open(sys.argv[1],"wb").write(random.randbytes(int(sys.argv[2])<<20))' \
   "$D/Joguinho/Content/Paks/Joguinho-Windows.ucas" "${MEGAS:-8}"
+[ -z "${VISUAL:-}" ] || { mkdir -p "$D/Engine/Extras/Redist/en-us"; cp "$VISUAL" "$D/Engine/Extras/Redist/en-us/vc_redist.x64.exe"; }
 echo "Joguinho em $D"
