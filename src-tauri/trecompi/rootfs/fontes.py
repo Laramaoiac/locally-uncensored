@@ -359,6 +359,9 @@ class Fontes:
 
     def r_wasm(self, alvo, ident, prof):
         b = ler_bytes(alvo, 1 << 30)
+        self.wasm_legivel(alvo)
+        if self.destino == "codigo":
+            return
         if b"_start" not in b or b"wasi_snapshot_preview1" not in b:
             self.manual("Este módulo WebAssembly não é um programa de console (WASI): ele depende da página de onde veio. Rode o motor na pasta com o index.html.")
         elif self.quer("web", "apk"):

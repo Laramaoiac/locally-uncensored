@@ -40,6 +40,12 @@ declare -A MODELOS_SHA256=(
   [renpy-7.8.7.apk]=78d7460a40eecbebbc16654ee61c77bb33f1ddcce105d8b2f4d7424b91afb589
   [renpy-8.6.2.apk]=f0dea6d663966a3360cc9d9675dbf151deed0c9358fb0013cf8f601f3bde1a7e
 )
+# O motor dos jogos .jar de celular (J2ME Loader) e o conversor das classes deles.
+MODELO_J2ME_TAG=modelo-j2me-1
+declare -A MODELO_J2ME_SHA256=(
+  [j2me-1.9.1.apk]=79916347670d2e7bc5d186c73ef84355234115b5c08380392d158689491ac77b
+  [j2me-dex.jar]=d20b6df0c1508130f51317e492e27516bf2b6fae558d7180c4265e907d938d19
+)
 # O modelo dos jogos de Windows (modelo-windows/), compilado lá também.
 MODELO_WINDOWS_TAG=modelo-windows-13
 MODELO_WINDOWS=windows-11.3.1.apk
@@ -1199,6 +1205,120 @@ addon_decompilar() {
   rm -rf "$src" "$t"
 }
 
+# Os motores mais antigos e menos comuns: LuaJIT (ljd) e Lua (unluac), HashLink
+# (hlbc), Director (projectorrays), visual novels (msg-tool), PS2 (PS2Recomp),
+# instaladores (innoextract, unshield), WebAssembly (wabt) e o UPX.
+addon_abridores() {
+  local r src b dest=$BENCH/abridores t=/tmp/abridores-teste
+  for r in luajit-decompiler-v2 unluac hlbc ProjectorRays msg-tool PS2Recomp; do need_repo "$r"; done
+  rm -rf "$dest" "$t"
+  mkdir -p "$dest"/{bin,licencas} "$t"
+  build_deps innoextract unshield wabt upx-ucl libboost-dev libmpg123-dev zlib1g-dev cmake ninja-build pkg-config nasm clang libclang-dev luajit lua5.1
+  export JAVA_HOME
+  JAVA_HOME=$(jdk21_home)
+
+  # O ljd só existia para Windows: a entrada é nossa, e as poucas funções do
+  # Windows que ele chama estão em portes/luajit/win.
+  src=$(scratch_copy luajit-decompiler-v2)
+  rm "$src/main.cpp"
+  install -m 644 "$HERE/portes/luajit/principal.cpp" "$src/"
+  mkdir "$src/win"
+  install -m 644 "$HERE/portes/luajit/win/windows.h" "$HERE/portes/luajit/win/conio.h" "$HERE/portes/luajit/win/fileapi.h" "$HERE/portes/luajit/win/shlwapi.h" "$src/win/"
+  find "$src" -name '*.h' -o -name '*.cpp' | xargs sed -i '/^#include "/s/\\/\//g'
+  sed -i 's/^\tstruct Local;/public:\n\tstruct Local;/; s/^\tstruct SlotScope;/\tstruct SlotScope;\nprivate:/' "$src/ast/ast.h"
+  (cd "$src" && g++ -std=c++20 -O2 -w -fpermissive -funsigned-char -D_CHAR_UNSIGNED -Iwin -I. -o "$dest/bin/ljd" principal.cpp bytecode/*.cpp ast/ast.cpp lua/lua.cpp -lpthread)
+  cp "$src/LICENSE" "$dest/licencas/ljd"
+  rm -rf "$src"
+
+  src=$(scratch_copy unluac)
+  mkdir "$t/unluac"
+  find "$src/src" -name '*.java' -print0 | xargs -0 "$JAVA_HOME/bin/javac" --release 11 -nowarn -encoding UTF-8 -d "$t/unluac"
+  "$JAVA_HOME/bin/jar" --create --file "$dest/unluac.jar" --main-class unluac.Main -C "$t/unluac" .
+  cp "$src"/[Ll][Ii][Cc][Ee][Nn][Ss][Ee]* "$dest/licencas/unluac"
+  wrapper unluac "exec java -jar $dest/unluac.jar \"\$@\""
+  rm -rf "$src"
+
+  # Só o programa de terminal: a janela dele pede uma biblioteca que não está no repositório.
+  src=$(scratch_copy hlbc)
+  sed -i '/"crates\/gui",/d; /^egui_ui_refresh/d' "$src/Cargo.toml"
+  echo 'fn main() {}' >"$src/crates/cli/build.rs"
+  (cd "$src" && RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} cargo build --release -p hlbc-cli --no-default-features)
+  install -m 755 "$CARGO_TARGET_DIR/release/hlbc" "$dest/bin/"
+  cp "$src"/LICENSE* "$dest/licencas/hlbc"
+  rm -rf "$src"
+
+  src=$(scratch_copy msg-tool)
+  (cd "$src" && RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} cargo build --release)
+  install -m 755 "$CARGO_TARGET_DIR/release/msg_tool" "$dest/bin/msg-tool"
+  cp "$src"/LICENSE* "$dest/licencas/msg-tool"
+  rm -rf "$src"
+
+  src=$(scratch_copy ProjectorRays)
+  cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release
+  ninja -C "$src/_b" -j "$(nproc)" projectorrays
+  install -m 755 "$(find "$src/_b" -name projectorrays -type f | head -n 1)" "$dest/bin/"
+  cp "$src/LICENSE" "$dest/licencas/projectorrays"
+  rm -rf "$src"
+
+  # Os dois programas que traduzem; o runtime (ps2xRuntime) entra em cada port.
+  src=$(scratch_copy PS2Recomp)
+  cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_RUNTIME=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF
+  ninja -C "$src/_b" -j "$(nproc)" ps2_recomp ps2_analyzer
+  for b in ps2_recomp ps2_analyzer; do install -m 755 "$(find "$src/_b" -name "$b" -type f | head -n 1)" "$dest/bin/"; done
+  cp "$src"/LICENSE* "$dest/licencas/ps2recomp"
+  rm -rf "$src"
+
+  for b in innoextract unshield wasm-decompile wasm2wat wat2wasm wasm-objdump wasm2c wasm-strip upx; do
+    install -m 755 "$(readlink -f "/usr/bin/$b")" "$dest/bin/$b"
+  done
+  for b in innoextract unshield wabt upx-ucl; do cp "/usr/share/doc/$b/copyright" "$dest/licencas/$b"; done
+  cp /usr/bin/true "$t/verdade"
+  # Os bytecodes da prova, antes de o luajit e o luac saírem com o build_deps.
+  printf '%s\n' 'local vidas = 3' 'print("vidas", vidas * 2)' >"$t/a.lua"
+  luajit -b "$t/a.lua" "$t/jit.luac"
+  luac5.1 -o "$t/lua51.luac" "$t/a.lua"
+  bundle_libs "$dest" "$dest"/bin/*
+  build_deps_done
+  for b in "$dest"/bin/*; do lib_wrapper "${b##*/}" "$dest"; done
+  check_libs "$dest" "$dest"/bin/*
+
+  ljd "$t/jit.luac" "$t/ljd"
+  grep -r '"vidas"' "$t/ljd"
+  unluac "$t/lua51.luac" | grep '"vidas"'
+  printf '%s\n' '(module (func (export "soma") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))' >"$t/a.wat"
+  wat2wasm "$t/a.wat" -o "$t/a.wasm"
+  wasm-decompile "$t/a.wasm" | grep soma
+  upx -q -o "$t/menor" "$t/verdade" || echo "o upx não comprime este programa"
+  says 'usage' hlbc --help
+  says 'decompile' projectorrays --help
+  says 'unpack' msg-tool --help
+  says 'config.toml' ps2_recomp
+  says 'input_elf' ps2_analyzer
+  says 'innoextract' innoextract --version
+  says 'unshield' unshield -V
+  rm -rf "$t"
+  du -sm "$dest" | cut -f1
+}
+
+# O que já se sabe de cada motor e de cada jogo: as notas do universal-modder
+# (MIT), que o comando notas procura e o motor põe junto do resultado.
+addon_notas() {
+  local src dest=$BENCH/notas
+  need_repo universal-modder
+  src=$(scratch_copy universal-modder)
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  cp -r "$src/knowledge/games" "$src/knowledge/techniques" "$src/knowledge/index.json" "$src/LICENSE" "$dest/"
+  cp -r "$src/skills/mod-any-game/references/engines" "$dest/motores"
+  find "$dest" -type f ! -name '*.md' ! -name index.json ! -name LICENSE -delete
+  install -m 644 "$HERE/portes/notas/notas.py" "$dest/"
+  wrapper notas "exec /usr/bin/python3 -I $dest/notas.py \"\$@\""
+  notas unity | grep '^motores/unity.md'
+  notas --ler motores/unity.md | head -n 1
+  rm -rf "$src"
+  du -sm "$dest" | cut -f1
+}
+
 # O aapt2 da bancada fica no build-tools, fora do PATH das etapas.
 com_aapt2() {
   PATH=$(printf '%s\n' "${ANDROID_HOME:-/opt/android-sdk}"/build-tools/*/ | sort -V | tail -n 1):$PATH
@@ -1290,6 +1410,11 @@ addon_modelos() {
   for f in "${!MODELOS_SHA256[@]}"; do
     [[ -f $HERE/modelos/$f ]] || { echo "falta modelos/$f (release $MODELOS_TAG do bancada-workbench-apk)"; return 1; }
     sha_check "${MODELOS_SHA256[$f]}" "$HERE/modelos/$f"
+    install -m 644 "$HERE/modelos/$f" "$dest/"
+  done
+  for f in "${!MODELO_J2ME_SHA256[@]}"; do
+    [[ -f $HERE/modelos/$f ]] || { echo "falta modelos/$f (release $MODELO_J2ME_TAG do bancada-workbench-apk)"; return 1; }
+    sha_check "${MODELO_J2ME_SHA256[$f]}" "$HERE/modelos/$f"
     install -m 644 "$HERE/modelos/$f" "$dest/"
   done
   for f in "$dest"/*.apk; do aapt2 dump badging "$f" | sed -n 's/^package: //p'; done

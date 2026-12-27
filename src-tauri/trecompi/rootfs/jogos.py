@@ -19,6 +19,7 @@ import unicodedata
 import zipfile
 import zlib
 
+import antigos
 import apk
 import formatos
 import windows
@@ -35,7 +36,7 @@ LOVE_URL = "https://github.com/love2d/love-android/releases/download/{0}/love-{0
 GODOT_URL = "https://github.com/godotengine/godot-builds/releases/download/{0}-stable/Godot_v{0}-stable_export_templates.tpz"
 PAISAGEM, RETRATO, LIVRE, DE_QUEM_USA = 6, 7, 10, 13  # a última respeita a trava de rotação do aparelho
 MOTORES_APK = {"renpy": "Ren'Py", "love": "LÖVE", "godot": "Godot", "web": "HTML5", "rpgmaker": "RPG Maker MV/MZ",
-               "easyrpg": "RPG Maker 2000/2003", "swf": "Flash", "windows": "Windows"}
+               "easyrpg": "RPG Maker 2000/2003", "gdevelop": "GDevelop", "j2me": "J2ME", "swf": "Flash", "windows": "Windows"}
 
 
 class SemModelo(Exception):
@@ -180,6 +181,9 @@ def _web(p):
         versao = ("MV",) if _filho(js, "rpg_core.js") else ("MZ",)
         return Jogo("rpgmaker", p, nome, versao, PAISAGEM, _icone(_filho(p, "icon", "icon.png"), exe),
                     os.path.basename(ini))
+    j = _gdevelop(p, ini, exe)
+    if j:
+        return j
     pagina = _ler(ini)
     if re.search(r"""src\s*=\s*["'][^"']+\.(ts|tsx|jsx)["']""", pagina):
         return None  # código que ainda precisa ser montado: a página pronta está em dist/ ou não existe
@@ -201,6 +205,47 @@ def _web(p):
     ori = LIVRE if not (isinstance(larg, int) and isinstance(alt, int)) else RETRATO if larg < alt else PAISAGEM
     return Jogo("web", p, nome, (), ori, _icone(_filho(p, "icon.png"), _filho(p, "icon", "icon.png"), exe),
                 os.path.basename(ini), "Z X SPACE ENTER" if tecla and not toque else "")
+
+
+_TECLAS_GD = {"Space": "SPACE", "Return": "ENTER", "LShift": "SHIFT", "RShift": "SHIFT", "Escape": "ESCAPE"}
+
+
+def _gdevelop(p, ini, exe):
+    dados = _filho(p, "data.js")
+    d = antigos.gdevelop_dados(_ler(dados, 256 << 20)) if dados else None
+    if not d:
+        return None
+    pr = d[0].get("properties") or {}
+    ori = {"portrait": RETRATO, "landscape": PAISAGEM}.get(pr.get("orientation"), LIVRE)
+    if ori == LIVRE and all(isinstance(pr.get(k), int) for k in ("windowWidth", "windowHeight")):
+        ori = RETRATO if pr["windowWidth"] < pr["windowHeight"] else PAISAGEM
+    codigo = "".join(_ler(e.path, 32 << 20) for e in sorted(os.scandir(p), key=lambda e: e.name) if re.fullmatch(r"code\d*\.js", e.name))
+    tudo = json.dumps(d[0].get("layouts", []))
+    toque = re.search(r"isMouseButton|TouchStarted|cursorOnObject|Multitouch|Joystick|PanelSpriteButton", codigo + tudo)
+    pedidas = [_TECLAS_GD.get(t, t.upper()) for t in re.findall(r"""(?:isKeyPressed|wasKeyReleased|wasKeyJustPressed)\([^,()]+(?:\(\))?,\s*"(\w+)""", codigo)]
+    if re.search(r"PlatformerObjectBehavior|TopDownMovementBehavior", tudo):
+        pedidas.append("SPACE")
+    teclas = " ".join(dict.fromkeys(t for t in pedidas if len(t) == 1 or t in _TECLAS_GD.values()))
+    j = Jogo("gdevelop", p, pr.get("name") or _limpo(exe or p), (), ori, _icone(_filho(p, "icon.png"), exe), os.path.basename(ini),
+             "" if toque else " ".join(teclas.split()[:6]) or ("Z X SPACE ENTER" if pedidas else ""))
+    j.projeto = d[0]
+    return j
+
+
+def _j2me(caminho):
+    """O jogo de celular antigo de um .jar, ou None."""
+    try:
+        mf, tela, icone = antigos.j2me_ler(caminho)
+    except (KeyError, zipfile.BadZipFile, OSError, RuntimeError):
+        return None
+    if "MIDlet-1" not in mf:
+        return None
+    j = Jogo("j2me", caminho, mf.get("MIDlet-Name") or mf["MIDlet-1"].split(",")[0].strip() or _limpo(caminho), (), LIVRE if tela[0] <= tela[1] else PAISAGEM,
+             icone and formatos.quadrado(icone))
+    j.tela = tela
+    v = mf.get("MIDlet-Version", "")
+    j.numero = v if re.fullmatch(r"[\d.]{1,20}", v) else "1.0"
+    return j
 
 
 def _love(fonte, nome):
@@ -325,7 +370,7 @@ def _pasta(p, soltar):
         dest = soltar("asar")
         formatos.abrir_asar(asar, lambda n, b: _gravar(dest, n, b))
         j = achar_jogo(dest, soltar)
-        if j and j.motor in ("web", "rpgmaker"):
+        if j and j.motor in ("web", "rpgmaker", "gdevelop"):
             j.icone = j.icone or _icone(_exe_do_jogo(p))
             j.avisos.append("App Electron: funciona se o jogo não usar o Node.js (arquivos e janelas do PC).")
             return j
@@ -404,7 +449,7 @@ def achar_jogo(caminho, soltar):
         formatos.abrir_asar(caminho, lambda n, b: _gravar(dest, n, b))
         return achar_jogo(dest, soltar)
     if zipfile.is_zipfile(caminho):
-        return _love_zip(caminho)
+        return _j2me(caminho) or _love_zip(caminho)
     return None
 
 
@@ -852,6 +897,42 @@ def _montar_easyrpg(jogo, dest, chave, dizer, soltar):
     return n
 
 
+def _montar_j2me(jogo, dest, chave, dizer, soltar):
+    """O jogo entra no J2ME Loader já convertido: as classes num .dex e o resto do .jar em MIDLET-RES/."""
+    ok = na_bancada("j2me")
+    conversor = os.path.join(os.path.dirname(ok[0][1]), "j2me-dex.jar") if ok else ""
+    if not ok or not os.path.isfile(conversor):
+        raise SemModelo("falta o motor J2ME de Android")
+    java = shutil.which("java")
+    if not java:
+        raise SemModelo("falta o Java para converter as classes do jogo")
+    dizer("convertendo as classes do jogo")
+    dex = os.path.join(soltar("j2me"), "jogo.dex")
+    r = subprocess.run([java, "-jar", conversor, "--no-optimize", "--core-library", "--output=" + dex, os.path.abspath(jogo.raiz)], capture_output=True, stdin=subprocess.DEVNULL, timeout=1800)
+    if r.returncode or not os.path.isfile(dex):
+        raise NaoDa("o conversor recusou as classes do jogo: " + (r.stderr or r.stdout).decode("utf-8", "replace").strip()[-300:])
+    m = Montador(ok[0][1], dest, tirar=("MIDLET-META-INF/", "MIDLET-RES/"))
+    m.identidade(jogo, jogo.numero)
+    n = 2
+    while f"classes{n}.dex" in m.z.namelist():
+        n += 1
+    m.por(f"classes{n}.dex", dex)
+    m.por("MIDLET-META-INF/tela", "{}x{}".format(*jogo.tela).encode())
+    total = 0
+    with zipfile.ZipFile(jogo.raiz) as z:
+        for i in z.infolist():
+            nome = i.filename.replace("\\", "/").lstrip("/")
+            if i.is_dir() or ".." in nome.split("/") or nome.lower().endswith(".class") or "MIDLET-RES/" + nome in m.w.nomes:
+                continue
+            dados = z.read(i)
+            if nome.upper() == "META-INF/MANIFEST.MF":
+                m.por("MIDLET-META-INF/MANIFEST.MF", dados)
+            m.por("MIDLET-RES/" + nome, dados)
+            total += 1
+    m.terminar(chave)
+    return total
+
+
 def de_windows(achado, arquivo=""):
     """O Jogo de um programa que o `windows` achou. ARQUIVO é o nome do pacote de onde ele veio."""
     arquivo = arquivo if arquivo.lower().endswith(".zip") else ""  # é o que o app sabe abrir
@@ -896,7 +977,7 @@ def _montar_windows(jogo, dest, chave, dizer, soltar):
 
 def montar(jogo, dest, chave, soltar, dizer=lambda t: None):
     """Monta e assina o APK de JOGO em DEST. Devolve (arquivos do jogo, pacote)."""
-    func = {"renpy": _montar_renpy, "love": _montar_love, "godot": _montar_godot, "easyrpg": _montar_easyrpg, "windows": _montar_windows}
+    func = {"renpy": _montar_renpy, "love": _montar_love, "godot": _montar_godot, "easyrpg": _montar_easyrpg, "j2me": _montar_j2me, "windows": _montar_windows}
     n = func.get(jogo.motor, _montar_web)(jogo, dest, chave, dizer, soltar)
     m = apk.conferir(dest)
     if not apk.assinado(dest):

@@ -14,6 +14,7 @@ import struct
 import unicodedata
 import zipfile
 
+import antigos
 import apk
 import idioma
 
@@ -394,6 +395,46 @@ class RpgMaker(Json):
 
     def novos(self, trocas):
         return {c: t for c, t in trocas.items() if c in self.itens and (t or "\0" in c) and t != self.itens[c]}
+
+
+# ── GDevelop ──
+
+GDEVELOP = re.compile(r"(?:^|/)(?:data|code\d*)\.js$")
+_GD_CAMPOS = {"text", "string", "labeltext", "placeholder", "initialvalue", "bbtext"}
+
+
+class GDevelop(Json):
+    """O projeto de um jogo GDevelop, que fica num .js: os textos dos objetos e as frases das variáveis."""
+    nome = "GDevelop"
+
+    def __init__(self, dados, nome=""):
+        Trechos.__init__(self, dados)
+        d = antigos.gdevelop_dados(self.s)
+        if not d:
+            raise ValueError("não é um projeto do GDevelop")
+        _, ini, fim = d
+        self.cru = True
+        for c, i, f in valores_json(self.s[ini:fim]):
+            t = json.loads(self.s[ini + i:ini + f], strict=False)
+            campo = str(c[-1]).lower() if c else ""
+            if vale(t) and ("objects" in c and campo in _GD_CAMPOS or "variables" in c and campo == "value" and frase(t) and " " in t):
+                self.achou(caminho_legivel(c), ini + i, ini + f, t, self.escrever)
+
+
+class GDevelopCodigo(Trechos):
+    """Os eventos de um jogo GDevelop, já em JavaScript: o que eles escrevem num texto da tela."""
+    nome = "GDevelop"
+
+    def __init__(self, dados, nome=""):
+        super().__init__(dados)
+        for m in re.finditer(r"\.set(?:Text|String|BBText)\((.*)\);", self.s):
+            for x in re.finditer(r'(?:^|\+ *)("(?:[^"\\]|\\.)*")', m[1]):
+                try:
+                    t = json.loads(x[1], strict=False)
+                except ValueError:
+                    continue
+                if vale(t):
+                    self.achou(f"{self.s.count(chr(10), 0, m.start()) + 1}", m.start(1) + x.start(1), m.start(1) + x.end(1), t, lambda n: json.dumps(n, ensure_ascii=False))
 
 
 # ── CSV ──
@@ -1559,7 +1600,7 @@ SOLTOS = {".json": Json, ".arb": Json, ".csv": Csv, ".tsv": Csv, ".po": Po, ".po
 def pelo_nome(nome):
     """Só pelo nome, vale a pena abrir este arquivo?"""
     baixo = nome.lower()
-    return os.path.splitext(baixo)[1] in SOLTOS or baixo.endswith(("resources.arsc", *GAMEMAKER))
+    return os.path.splitext(baixo)[1] in SOLTOS or GDEVELOP.search(baixo) or baixo.endswith(("resources.arsc", *GAMEMAKER))
 
 
 def ler(nome, dados, sozinho=False):
@@ -1568,7 +1609,9 @@ def ler(nome, dados, sozinho=False):
     if len(dados) > GRANDE and not baixo.endswith(GAMEMAKER):
         return None
     ext = os.path.splitext(baixo)[1]
-    if RPG.search(nome) and ext == ".json":
+    if GDEVELOP.search(baixo) and b"gdjs." in dados[:4096]:
+        leitor = GDevelop if baixo.endswith("data.js") else GDevelopCodigo
+    elif RPG.search(nome) and ext == ".json":
         leitor = RpgMaker
     elif os.path.basename(baixo) == "resources.arsc":
         leitor = Recursos

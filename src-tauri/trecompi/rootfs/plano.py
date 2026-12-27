@@ -46,6 +46,10 @@ CAMINHOS = {
         "Escrever o .toml do N64Recomp com os endereços das funções e o ponto de entrada.",
         "Rodar `N64Recomp jogo.toml` na bancada: sai C.",
         "Ligar o C ao N64ModernRuntime e ao RT64 e compilar para ARM64."]),
+    "ps2": ("Programa de PlayStation 2", [
+        "`motor ARQUIVO --para codigo`: o PS2Recomp acha as funções (config.toml) e traduz o programa para C++.",
+        "Ligar o C++ ao ps2xRuntime do PS2Recomp (`repo-git PS2Recomp`) e completar as chamadas do console que o jogo usa.",
+        "Compilar para ARM64 e testar no Linux local antes de fazer o APK."]),
     "ps3": ("Executável de PS3", [
         "Obter o EBOOT.ELF decifrado do próprio jogo.",
         "Rodar o ps3recomp/Vajra com a configuração do jogo.",

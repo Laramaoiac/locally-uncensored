@@ -13,6 +13,7 @@ import struct
 import tokenize
 import zlib
 
+import antigos
 import formatos
 import idioma
 import textos
@@ -491,7 +492,119 @@ class Love(Jogo):
         return r
 
 
-MOTORES = (Renpy, Love)
+# ─── RPG Maker XP, VX e VX Ace ──────────────────────────────────────────────
+
+_RGSS_NOMES = {"display_name": "displayName", "currency_unit": "currencyUnit", "words": "terms", "weapon_types": "weaponTypes", "armor_types": "armorTypes",
+               "skill_types": "skillTypes", "description": "description"}
+
+
+class Rgss(Jogo):
+    """Os dados do RPG Maker antigo são os do MV gravados pelo Ruby: viram o JSON que o leitor do MV entende, e o que ele troca volta para o lugar."""
+    nome = "RPG Maker XP/VX/VX Ace"
+
+    @classmethod
+    def achar(cls, lugar, para):
+        pacotes = [n for n in lugar.nomes if n.lower().endswith(antigos.RGSS_EXT)]
+        soltos = {}
+        for n in lugar.nomes:
+            if antigos.RGSS_DADOS.search("/" + n):
+                soltos.setdefault(n.rsplit("/", 2)[0] if n.count("/") > 1 else "", []).append(n)
+        return [x for a in pacotes if (x := cls._abrir(lugar, a, None))] or [x for ns in soltos.values() if (x := cls._abrir(lugar, ns[0], ns))]
+
+    @classmethod
+    def _abrir(cls, lugar, arquivo, soltos):
+        try:
+            return cls(lugar, arquivo, soltos)
+        except (formatos.Erro, ValueError, IndexError, struct.error):
+            return None
+
+    def __init__(self, lugar, arquivo, soltos):
+        super().__init__()
+        self.arquivo, self.pacote, self.partes, self.de = arquivo, None if soltos else lugar.ler(arquivo), {}, {}
+        self.meus |= set(soltos or [arquivo])
+        if soltos:
+            fontes = {n: lugar.ler(n) for n in soltos}
+        else:
+            fontes = {n: antigos.rgss_ler(self.pacote, o) for n, o in antigos.rgss_indice(self.pacote).items() if antigos.RGSS_DADOS.search("/" + n)}
+        for n, b in fontes.items():
+            base = os.path.splitext(os.path.basename(n))[0]
+            if not textos.RPG.search(f"data/{base}.json"):
+                continue
+            try:
+                d = antigos.Marshal(b).ler()
+                leitor = textos.RpgMaker(json.dumps(self._mv(d), ensure_ascii=False).encode(), f"data/{base}.json")
+            except (formatos.Erro, ValueError, IndexError, struct.error, RecursionError):
+                self.ruins.append(n)
+                continue
+            self.partes[n] = b, d, leitor
+            for c, t in leitor.itens.items():
+                k = self.chave(f"{base}: {c}")
+                self.itens[k], self.de[k] = t, (n, c)
+
+    def _mv(self, x):
+        if isinstance(x, antigos.Texto):
+            return x.decode("utf-8", "replace")
+        if isinstance(x, bytes):
+            return None
+        if isinstance(x, antigos.Objeto):
+            return {self._nome(k): self._mv(v) for k, v in x.items()}
+        if isinstance(x, list) and x and all(isinstance(v, antigos.Objeto) and "@code" in v for v in x):
+            return self._comandos(x)
+        if isinstance(x, list):
+            # Uma tabela do Ruby vem em pares: a chave também conta, para a volta achar o mesmo lugar.
+            return [[self._mv(v[0]), self._mv(v[1])] if isinstance(v, tuple) else self._mv(v) for v in x]
+        return x
+
+    @staticmethod
+    def _nome(k):
+        k = k.lstrip("@")
+        return _RGSS_NOMES.get(k, k)
+
+    def _comandos(self, x):
+        """No XP a fala começa no próprio comando 101: cada caixa vira uma sequência de um código só, e a vizinha usa o outro."""
+        r, cod = [], 401
+        for v in x:
+            j = {self._nome(k): self._mv(y) for k, y in v.items()}
+            ps = j.get("parameters") or []
+            if j["code"] == 101 and len(ps) == 1 and isinstance(ps[0], str):
+                cod = 405 if cod == 401 else 401
+                j["code"] = cod
+            elif j["code"] == 401 and r and r[-1]["code"] in (401, 405):
+                j["code"] = r[-1]["code"]
+            r.append(j)
+        return r
+
+    def gravar(self, trocas):
+        por, feitos = {}, {}
+        for k, t in self.novos(trocas).items():
+            n, c = self.de[k]
+            por.setdefault(n, {})[c] = t
+        for n, tr in por.items():
+            b, d, leitor = self.partes[n]
+            lugares = {}
+            self._juntar(d, json.loads(leitor.gravar(tr)), lugares)
+            partes, p = [], 0
+            for ini, (fim, novo) in sorted(lugares.items()):
+                partes += [b[p:ini], antigos.numero_ruby(len(novo)), novo]
+                p = fim
+            feitos[n] = b"".join(partes) + b[p:]
+        if self.pacote is None or not feitos:
+            return feitos
+        return {self.arquivo: antigos.rgss_trocar(self.pacote, feitos)}
+
+    def _juntar(self, x, novo, lugares):
+        if isinstance(x, antigos.Texto):
+            if isinstance(novo, str) and novo != x.decode("utf-8", "replace"):
+                lugares[x.ini] = x.fim, novo.encode("utf-8")
+        elif isinstance(x, antigos.Objeto):
+            for k, v in x.items():
+                self._juntar(v, novo[self._nome(k)], lugares)
+        elif isinstance(x, (list, tuple)):
+            for a, b in zip(x, novo):
+                self._juntar(a, b, lugares)
+
+
+MOTORES = (Renpy, Love, Rgss)
 
 
 def achar(lugar, para):

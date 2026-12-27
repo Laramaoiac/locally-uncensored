@@ -55,6 +55,7 @@ SONS_JOGO = ((b"FSB4", "FMOD"), (b"FSB5", "FMOD"), (b"BKHD", "Wwise"), (b"HCA\0"
              (b"KOVS", "Koei Tecmo"))
 SONS_JOGO_EXT = (".wem", ".bnk", ".fsb", ".bank", ".adx", ".hca", ".awb", ".acb", ".brstm", ".bcstm", ".bfstm", ".bfwav", ".bwav", ".xwb", ".xma", ".at3", ".at9",
                  ".vag", ".lopus", ".xvag", ".sab", ".wsp", ".strm", ".idsp", ".hps", ".genh", ".txth")
+INNO = re.compile(rb"rDlPtS|Inno Setup Setup Data")  # a tabela do instalador, num recurso do programa
 C_EXT = (".c", ".cpp", ".cc", ".cxx", ".c++")
 H_EXT = (".h", ".hpp", ".hh", ".hxx", ".h++", ".inl", ".inc", ".ipp", ".tpp")
 # Num projeto, o que não é o programa: configuração do editor, testes, documentação e o que já foi montado.
@@ -72,6 +73,9 @@ PALPITES = tuple((re.compile(e, re.I), k, n) for e, k, n in (
     (r"(^|/)RPG_RT\.ldb$", "easyrpg", "jogo RPG Maker 2000/2003"),
     (r"(^|/)js/(rpg_core|rmmz_core)\.js$", "rpgmaker", "jogo RPG Maker MV/MZ"),
     (r"(^|/)(app\.asar|package\.nw)$", "web", "jogo ou app HTML5 (Electron ou NW.js)"),
+    (r"\.rgss(ad|2a|3a)$|(^|/)Data/Scripts\.(rxdata|rvdata2?)$", "rgss", "jogo RPG Maker XP/VX/VX Ace"), (r"(^|/)runtimegame\.js$", "gdevelop", "jogo GDevelop"),
+    (r"(^|/)hlboot\.dat$|\.hl$", "hashlink", "jogo em Haxe (HashLink)"), (r"\.(dcr|dxr|cxt|cct)$", "director", "jogo do Director/Shockwave"),
+    (r"\.xp3$", "novela", "visual novel (Kirikiri)"),
     (r"\.pck$", "godot", "jogo Godot"), (r"\.love$|(^|/)main\.lua$", "love", "jogo LÖVE"),
     (r"\.rpa$", "rpa", "arquivos do Ren'Py"), (r"\.(apk|xapk|apks|apkm)$", "apk", "APK"), (r"\.(ccn|ccj)$", "clickteam", "jogo Clickteam"),
     (r"(^|/)Content/Paks/.+\.pak$", "unreal_pak", "jogo Unreal"), (r"\.swf$", "swf", "Flash"), (r"\.aab$", "aab", "AAB"), (r"\.ipa$", "ipa", "IPA"), (r"\.wwd$", "wwd", "níveis WAP32"),
@@ -313,6 +317,9 @@ def _pelo_cabecalho(caminho):
         bits = {1: "32 bits", 2: "64 bits"}.get(cab[4], "?")
         maq = {0x28: "ARM", 0xB7: "ARM64", 0x3E: "x86-64", 0x03: "x86"}.get(u16(cab, 18), hex(u16(cab, 18)))
         r["evidencias"].append(f"ELF {bits}, {maq}")
+        if u16(cab, 18) == 8 and cab[4:6] == b"\1\1" and (u32(cab, 36) & 0xFF0000 == 0x920000 or not u32(cab, 36) and 0x100000 <= u32(cab, 24) < 0x2000000):
+            r.update(tipo="ps2", nome="Programa de PlayStation 2", evidencias=["ELF do processador R5900"])
+            return r
         base = os.path.basename(caminho)
         if base in PECAS_JUNTAS:
             r["evidencias"].append(f"{base}: parte de um jogo/app, o motor precisa do APK inteiro")
@@ -402,6 +409,30 @@ def _pelo_cabecalho(caminho):
     if n64:
         r.update(tipo="n64", nome="ROM de Nintendo 64")
         r["evidencias"].append(f"formato .{n64}, {rom_n64(cab)}")
+        return r
+    if cab[:7] == b"RGSSAD\0":
+        r.update(tipo="rgss", nome="Jogo RPG Maker " + {1: "XP ou VX", 3: "VX Ace"}.get(cab[7], "XP/VX/VX Ace") + " (pacote)")
+        r["evidencias"].append(f"RGSSAD versão {cab[7]}")
+        return r
+    if cab[:3] in (b"\x1bLJ", b"\x1bLu"):
+        r.update(tipo="lua", nome="Lua compilada" + (" (LuaJIT)" if cab[2:3] == b"J" else f" ({cab[4] >> 4}.{cab[4] & 15})"))
+        r["evidencias"].append("cabeçalho de bytecode Lua")
+        return r
+    if cab[:3] == b"HLB":
+        r.update(tipo="hashlink", nome="Jogo em Haxe (HashLink)")
+        r["evidencias"].append(f"bytecode HLB versão {cab[3]}")
+        return r
+    if cab[:4] in (b"RIFX", b"XFIR") and cab[8:12] in (b"MV93", b"39VM", b"MC95", b"59CM", b"FGDM", b"MDGF", b"FGDC", b"CDGF"):
+        r.update(tipo="director", nome="Filme do Director/Shockwave")
+        r["evidencias"].append(cab[:4].decode())
+        return r
+    if cab[:11] == b"XP3\r\n \n\x1a\x8b\x67\x01":
+        r.update(tipo="novela", nome="Pacote de visual novel (Kirikiri, .xp3)")
+        r["evidencias"].append("cabeçalho XP3")
+        return r
+    if cab[:4] == b"ISc(":
+        r.update(tipo="instalador", nome="Instalador InstallShield (.cab)")
+        r["evidencias"].append("ISc(")
         return r
     if cab[:4] == b"SCE\0":
         r.update(tipo="ps3", nome="Executável de PS3 (SELF/EBOOT)")
@@ -562,7 +593,7 @@ def identificar_zip(caminho, ext):
         elif "META-INF/MANIFEST.MF" in conjunto and any(n.endswith(".class") for n in nomes):
             mf = ler_entrada(z, "META-INF/MANIFEST.MF", 65536)
             if b"MIDlet-1" in mf:
-                r.update(tipo="jar", nome="Jogo/app J2ME (JAR)")
+                r.update(tipo="j2me", nome="Jogo ou app de celular antigo (J2ME)")
                 ev = ["MIDlet-1 no MANIFEST.MF"]
             else:
                 r.update(tipo="jar", nome="Java (JAR)")
@@ -661,6 +692,7 @@ def identificar_pe(caminho, cab, tam):
         r["evidencias"].append("cabeçalho CLR (.NET)")
         return r
     with open(caminho, "rb") as f:
+        inno = INNO.search(f.read(min(pe["overlay"], 4 << 20)))
         ov = b""
         if 0 < pe["overlay"] < tam:
             f.seek(pe["overlay"])
@@ -673,7 +705,7 @@ def identificar_pe(caminho, cab, tam):
     elif b"NullsoftInst" in ov[:1 << 20]:
         r.update(tipo="instalador", nome="Instalador NSIS")
         r["evidencias"].append("NullsoftInst")
-    elif b"Inno Setup" in cab or b"Inno Setup" in ov[:1 << 20]:
+    elif inno or b"Inno Setup" in ov[:1 << 20]:
         r.update(tipo="instalador", nome="Instalador Inno Setup")
         r["evidencias"].append("Inno Setup")
     elif ov[:2] == b"PK" or ov[:6] == b"7z\xbc\xaf\x27\x1c" or ov[:4] == b"Rar!":
@@ -771,6 +803,18 @@ def analisar_pasta(pasta, limite=50000):
                 tipo = "wwd"
             elif low.endswith(".gpak"):
                 tipo = "gpak"
+            elif low.endswith((".rgssad", ".rgss2a", ".rgss3a")):
+                tipo = "rgss"
+            elif low in ("scripts.rxdata", "scripts.rvdata", "scripts.rvdata2"):
+                tipo = "rgss_solto"
+            elif low.endswith(".hl") or low == "hlboot.dat":
+                tipo = "hashlink"
+            elif low.endswith((".dir", ".dxr", ".dcr", ".cst", ".cxt", ".cct")):
+                tipo = "director"
+            elif low.endswith(".xp3"):
+                tipo = "novela"
+            elif low == "data1.cab":
+                tipo = "installshield"
             elif low.endswith((".aab", ".ipa", ".jar", ".asar")):
                 tipo = "pacote"
             elif low.endswith(".pak"):

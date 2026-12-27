@@ -68,6 +68,8 @@ declare -A REPO_SOURCE=(
   # Só para as etapas dos complementos, sem cópia em /opt/workbench
   [unrpyc]=CensoredUsername/unrpyc [pycdc]=zrax/pycdc [bundletool]=google/bundletool
   [jpexs-decompiler]=jindrapetrik/jpexs-decompiler
+  [luajit-decompiler-v2]=marsinator358/luajit-decompiler-v2 [unluac]=viruscamp/unluac [hlbc]=Gui-Yom/hlbc
+  [ProjectorRays]=ProjectorRays/ProjectorRays [msg-tool]=lifegpc/msg-tool [PS2Recomp]=ran-j/PS2Recomp
 )
 # Projetos de outros donos com versões numeradas: a etapa usa a versão mais nova
 # que casa com o padrão, não a ponta do branch, que muda todo dia. Lido pelo
@@ -77,6 +79,7 @@ declare -A REPO_TAG=(
   [drgn]='v[0-9]*' [ProcDump-Linux]='[0-9]*' [bpftrace]='v[0-9]*' [bcc]='v[0-9]*' [strace]='v[0-9]*' [heaptrack]='v[0-9]*'
   [tracy]='v[0-9]*' [PINCE]='v[0-9]*' [renderdoc]='v[0-9]*' [nsz]='[0-9]*'
   [unrpyc]='v[0-9]*' [bundletool]='[0-9]*' [jpexs-decompiler]='version[0-9]*'
+  [ProjectorRays]='v[0-9]*' [msg-tool]='v[0-9]*' [PS2Recomp]='v[0-9]*'
 )
 # Apagados logo depois do clone. A chave privada de teste do minizip-ng faria a
 # conferência de segredos da bancada recusar o rootfs.

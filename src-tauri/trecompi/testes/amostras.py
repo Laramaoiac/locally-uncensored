@@ -3,10 +3,12 @@
 uso: python3 -I amostras.py PASTA      (só usa o que está aqui; aapt2, javac, ffmpeg, repak, mkfs.ext4 ou mksquashfs, se houver)
 """
 
+import base64
 import glob
 import hashlib
 import io
 import json
+import lzma
 import marshal
 import os
 import plistlib
@@ -26,6 +28,7 @@ sys.path.insert(0, ROOTFS)
 import formatos  # noqa: E402
 
 import escritorio  # noqa: E402
+import velharias  # noqa: E402
 
 MODELO = os.path.join(ROOTFS, "modelo-web.apk")
 # Uma fala de verdade, em domínio público: 11 s do discurso de posse do Kennedy, de 1961.
@@ -461,6 +464,19 @@ def criar(pasta):
           "www/img/titles1/Vila.png": bola(), "www/save/.keep": "", "Game.exe": b"MZ" + b"\0" * 62, "package.json": '{"name": "Vila", "main": "www/index.html"}'}
     zipa("rpgmaker-mv.zip", mv)
     grava("filme.swf", swf())
+    velharias.jar(j("bola.jar"), (0, 128, 64))
+    janela = pe64({"user32.dll": ["CreateWindowExW"], "d3d9.dll": ["Direct3DCreate9"]}, janela=True)
+    zipa("porta-vxace.zip", velharias.rgss(True, janela))
+    solta("porta-xp", velharias.rgss(False))
+    grava("so-o-pacote.rgss3a", velharias.rgss(True)["Porta/Game.rgss3a"])
+    zipa("porta-gdevelop.zip", velharias.gdevelop())
+    grava("vida51.luac", base64.b64decode(velharias.LUA51))
+    grava("vidajit.lua", base64.b64decode(velharias.LUAJIT))
+    zipa("compilado.love", {"main.lua": base64.b64decode(velharias.LUAJIT), "conf.lua": 'function love.conf(t) t.window.title = "Compilado" end'})
+    with open(os.path.join(AQUI, "vida.hl.xz"), "rb") as f:
+        grava("vida.hl", lzma.decompress(f.read()))
+    grava("cena.xp3", velharias.xp3({"inicio.ks": "[cm]\nOla da novela.[p]\n".encode("utf-16"), "bg/fundo.png": bola()}))
+    grava("soma.wasm", velharias.wasm_puro())
 
     # APKs: um de verdade (o modelo de página), com as peças de cada motor de jogo.
     def apk(n, extra):

@@ -6,6 +6,7 @@ que falhou e escolhe a próxima; o que deu certo fica na memória do aparelho.
 
 import gzip
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -30,6 +31,7 @@ import porte
 import provas
 import windows
 from documentos import MIDIA, Documentos
+from abridores import Abridores, e_instalador
 from fontes import Fontes
 from formatos import HERMES_MAGIC, seguro
 from identidade import FORA_FONTE, MOTORES, PECAS_JUNTAS, analisar_pasta, identificar, macho_cifrado, nomes_da_pasta, prioridade_abi
@@ -69,7 +71,7 @@ def achar_todos(pasta, *sufixos):
     return sorted(os.path.join(r, a) for r, _, fs in os.walk(pasta) for a in fs if a.lower().endswith(sufixos))
 
 
-class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
+class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
     MOTORES = MOTORES
     aberta, tentou_windows = None, False  # a pasta que a receita abriu; o APK de Windows é tentado uma vez só
 
@@ -93,6 +95,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
         elif not (self.destino == "apk" and self.ident["tipo"] in ("pe", "clickteam") and self.windows_em_apk(self.alvo)):
             self.receita(self.alvo, self.ident)
             self.windows_em_apk(self.aberta or self.alvo)
+            self.notas()
         return self.relatorio()
 
     def retomar(self, r, etapas):
@@ -492,6 +495,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
         if self.interna("love", "Tirar o jogo LÖVE (Lua)", tirar, saida="love", principal=True):
             for d in ("codigo", "recursos", "projeto"):
                 self.rendeu(d, "love")
+            self.lua_da_pasta(self.dir("love"))
 
     def apk_unreal(self, pac, alvo, base):
         if self.quer("recursos"):
@@ -585,7 +589,9 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
                 gravar(pasta, rel[:-1] if rel.endswith((".luac", ".jsc")) and d[:1] != b"\x1b" and b"\0" not in d[:200] else rel, d)
                 n += 1
             return f"{n} scripts em cocos/" + (f", abertos com a chave {certa.decode('latin-1')!r} achada na biblioteca" if certa else "")
-        if not self.interna("cocos", "Abrir os scripts do Cocos2d-x (XXTEA)", abrir, saida="cocos", principal=True):
+        if self.interna("cocos", "Abrir os scripts do Cocos2d-x (XXTEA)", abrir, saida="cocos", principal=True):
+            self.lua_da_pasta(pasta)
+        else:
             self.manual("Os scripts do Cocos2d-x estão cifrados de um jeito que o motor não abre. A chave é montada pelo código nativo: "
                         "procure por xxtea na biblioteca com o Ghidra.")
 
@@ -815,8 +821,6 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
     def r_jar(self, alvo, ident, prof):
         self.java(alvo, "Código Java (jadx)", recursos=True)
         self.rendeu("recursos", "java/resources")
-        if "J2ME" in ident["nome"]:
-            self.proximo("Para jogar no Android, abra o JAR no J2ME Loader (app à parte).")
 
     def r_dex(self, alvo, ident, prof):
         self.java(alvo)
@@ -833,6 +837,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
                 saida="love", principal=True):
             for d in ("codigo", "recursos", "projeto"):
                 self.rendeu(d, "love")
+            self.lua_da_pasta(self.dir("love"))
 
     def r_godot(self, alvo, ident, prof):
         if self.quer("codigo", "recursos", "projeto"):
@@ -1217,6 +1222,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
     # ── código nativo ──
 
     def r_elf(self, alvo, ident, prof):
+        alvo = self.sem_upx(alvo)
         self.binario(alvo)
         if ident["tipo"] == "macho" and macho_cifrado(alvo):
             return self.manual("O binário está cifrado (FairPlay): decifre num iPhone com jailbreak antes de analisar.")
@@ -1327,6 +1333,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
         def python(_):
             extrair_zip_seguro(alvo, pasta) if zipfile.is_zipfile(alvo) else extrair_tar_seguro(alvo, pasta)
         return self.resolver("extrair", [
+            Rota("instalador", "o abridor de instaladores", lambda: self.instalador_aberto(alvo, pasta), 3, serve=e_instalador(alvo)),
             Rota("extrair", "o extrair da bancada", com("extrair", extrair, ["extrair"]), 2),
             Rota("motor", "o próprio motor", com("descompactar", python), 0, {"ferramenta": 1, "interno": 0.6, "zip_ruim": 0.4},
                  serve=zipfile.is_zipfile(alvo) or tarfile.is_tarfile(alvo)),
@@ -1389,10 +1396,15 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
                 exe = max(por["exe"], key=os.path.getsize)
                 self.r_elf(exe, identificar(exe), prof)
             return None
-        for t in ("apk", "clickteam", "swf", "love", "godot", "pacote", "exe"):
+        if "rgss" in por or "rgss_solto" in por:
+            self.conhecer({"tipo": self.ident["tipo"], "nome": "Jogo RPG Maker XP/VX/VX Ace", "motor_jogo": None, "evidencias": [os.path.relpath((por.get("rgss") or por["rgss_solto"])[0], pasta)]}, dentro)
+            return self.pasta_rgss(pasta, por)
+        if "installshield" in por and prof < 3 and self.instalador_aberto(por["installshield"][0], self.soltar("instalador")):
+            return self.r_pasta(self.ultimo_instalador, ident, prof + 1)
+        for t in ("apk", "clickteam", "swf", "love", "godot", "hashlink", "director", "novela", "pacote", "exe"):
             for c in sorted(por.get(t, []), key=os.path.getsize, reverse=True)[:3]:
                 i = identificar(c)
-                if i["tipo"] == "pe" and t == "exe":
+                if i["tipo"] == "pe" and t == "exe" or t in ("hashlink", "director", "novela") and i["tipo"] != t:
                     continue
                 self.conhecer(i, dentro)
                 return self.receita(c, i, prof)
@@ -1489,7 +1501,15 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
             if self.quer("recursos"):
                 self.interna("swf", "Imagens, sons e ActionScript do SWF", lambda: "{} recursos em swf/ ({} quadros)".format(
                     *formatos.recursos_swf(jogo.raiz, self.dir("swf"))), saida="swf", principal=True)
-        if jogo.motor in ("web", "rpgmaker", "love") and os.path.isdir(jogo.raiz):
+        elif jogo.motor == "love":
+            self.lua_da_pasta(jogo.raiz)
+        elif jogo.motor == "gdevelop" and self.quer("codigo", "projeto"):
+            def projeto():
+                gravar(self.dir("gdevelop"), "game.json", json.dumps(jogo.projeto, ensure_ascii=False, indent=1).encode())
+                return f"{len(jogo.projeto.get('layouts', []))} cenas em gdevelop/game.json, sem os eventos (o GDevelop os compila em code*.js)"
+            if self.interna("gdevelop", "Cenas e objetos do projeto GDevelop", projeto, saida="gdevelop", principal=True):
+                self.rendeu("projeto", "gdevelop")
+        if jogo.motor in ("web", "rpgmaker", "gdevelop", "love") and os.path.isdir(jogo.raiz):
             self.rendeu("codigo", jogo.raiz)
 
     def rpgmaker(self, raiz):
@@ -1537,7 +1557,7 @@ class Motor(Fontes, Documentos, Pacotes, Limpa, Traducao, Nucleo):
             if self.interna("aovivo", f"Montar o APK de {nome} (site ao vivo)", lambda: montar(vivo), saida=vivo, principal=self.destino == "aovivo"):
                 self.saiu("aovivo", vivo)
             jogo.vivo, jogo.nome, jogo.pacote = False, nome, pacote
-        if jogo.motor in ("web", "rpgmaker", "swf") and self.quer("web", "linux", "ios"):
+        if jogo.motor in ("web", "rpgmaker", "gdevelop", "swf") and self.quer("web", "linux", "ios"):
             self.site(jogo)
 
     # ── quando ninguém conhece ──

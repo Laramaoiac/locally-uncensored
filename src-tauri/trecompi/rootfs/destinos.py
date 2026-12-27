@@ -37,6 +37,14 @@ OPCOES = {
     "ipa/hermes": "codigo:hermes-dec recursos limpa",
     "ipa/clickteam": "recursos:pbdump codigo:ghidra|r2 limpa",
     "jar": "codigo:jadx recursos:jadx traduz:traduzir limpa",
+    "j2me": "apk:@j2me codigo:jadx recursos:jadx traduz:traduzir limpa",
+    "rgss": "apk:@windows recursos codigo traduz:traduzir limpa",
+    "gdevelop": "apk web linux ios projeto codigo traduz:traduzir limpa",
+    "lua": "codigo:ljd+unluac",
+    "hashlink": "apk:@windows codigo:hlbc limpa",
+    "director": "projeto:projectorrays codigo:projectorrays",
+    "novela": "apk:@windows recursos:msg-tool",
+    "ps2": "codigo:ps2_recomp",
     "dex": "codigo:jadx",
     "love": "apk:@love codigo recursos traduz:traduzir limpa",
     "godot": "apk:@godot projeto codigo recursos traduz:traduzir limpa",
@@ -73,7 +81,7 @@ OPCOES = {
     "fonte_py": "linux",
     "fonte_node": "web:npm apk:npm linux:npm ios:npm",
     "fonte_android": "apk:aapt2",
-    "wasm": "apk web",
+    "wasm": "apk web codigo:wasm-decompile",
     "documento": "pdf:soffice docx:soffice|pandoc epub:pandoc txt:pandoc html:pandoc md:pandoc traduz:traduzir recursos:soffice",
     "planilha": "xlsx:soffice csv:soffice pdf:soffice html:soffice traduz:traduzir",
     "slides": "pdf:soffice pptx:soffice png:soffice+mutool traduz:traduzir recursos:soffice",
@@ -103,13 +111,13 @@ OPCOES = {
 # Quem vira APK de outro app pode ser clonado: o mesmo app, com outro nome de pacote.
 OPCOES.update({k: re.sub(r"(?<!\S)apk(:\S+)?", r"\g<0> clone", v, count=1) for k, v in OPCOES.items() if k.split("/")[0] in ("apk", "apks", "aab")})
 # De onde saem os sons de um jogo, saem as legendas das falas. Destes só saem imagens, modelos ou texto.
-MUDOS = {"jar", "car", "repkg", "unreal_pkg", "pyinstaller", "baixado", "documento", "slides", "livro", "quadrinhos", "pdf"}
+MUDOS = {"jar", "j2me", "novela", "car", "repkg", "unreal_pkg", "pyinstaller", "baixado", "documento", "slides", "livro", "quadrinhos", "pdf"}
 OPCOES.update({k: re.sub(r"( limpa)?$", r" legenda:legendar+ffmpeg\1", v, count=1) for k, v in OPCOES.items()
                if k not in MUDOS and (k == "web" or re.search(r"\brecursos\b", v))})
 IGUAIS = {"xapk": "apks", "html": "web", "asar": "web", "macho": "elf", "arquivo": "zip", "instalador": "zip", "pasta": "zip",
           "apk/capacitor": "apk/cordova", "apk/unity_pc": "apk/unity"}
 MODELOS = {"love": (11, "baixa o motor LÖVE (7 MB) na primeira vez"), "godot": (None, "baixa o motor Godot da versão do jogo na primeira vez"),
-           "renpy": (None, None), "easyrpg": (None, None), "windows": (None, None)}
+           "renpy": (None, None), "easyrpg": (None, None), "j2me": (None, None), "windows": (None, None)}
 
 
 def _falta(precisa):

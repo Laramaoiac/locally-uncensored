@@ -21,6 +21,7 @@ import zipfile
 import zlib
 
 import amostras
+import velharias
 import clonagem
 import site_falso
 
@@ -149,6 +150,15 @@ def rpg_maker_2000():
     if not d:
         raise Pulado("sem um jogo de RPG Maker 2000")
     return shutil.make_archive(os.path.join(PASTA, "amostras", "RpgMaker2000"), "zip", os.path.dirname(os.path.abspath(d)), os.path.basename(d))
+
+
+def j2me():
+    precisa_do_modelo("j2me")
+    return velharias.jar(os.path.join(PASTA, "amostras", "Bola.jar"), COR)
+
+
+def gdevelop():
+    return zipar("Porta.zip", velharias.gdevelop(HEXA.lstrip("#"), PALAVRA))
 
 
 # ── o aparelho ──
@@ -363,6 +373,8 @@ CASOS = [
     ("renpy", lambda: converter("renpy", renpy()), cor(0.3)),
     ("godot", lambda: converter("godot", godot()), cor(0.5)),
     ("rpgmaker2000", lambda: converter("rpgmaker2000", rpg_maker_2000()), desenho),
+    ("j2me", lambda: converter("j2me", j2me()), cor(0.5)),
+    ("gdevelop", lambda: converter("gdevelop", gdevelop()), cor(0.5)),
     ("editado", editado, palavra("mudei")),
     ("site", lambda: site("apk"), roteiro((CASA, lambda: toca("Sobre")), (SOBRE, lambda: shell("input keyevent 4")), (CASA, lambda: toca("Aplicativo")), (DE_APP, None))),
     ("site-aovivo", lambda: site("aovivo"), roteiro((CASA, cai_a_rede), (SOBRE, None))),

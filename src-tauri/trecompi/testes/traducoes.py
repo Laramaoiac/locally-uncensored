@@ -25,9 +25,13 @@ AQUI = os.path.dirname(os.path.realpath(__file__))
 ROOTFS = os.path.join(os.path.dirname(AQUI), "rootfs")
 sys.path[:0] = [AQUI, ROOTFS, os.path.join(ROOTFS, "portes", "legendas")]
 import amostras  # noqa: E402
+import antigos  # noqa: E402
 import idioma  # noqa: E402
 import jogos_traduzidos  # noqa: E402
 import textos  # noqa: E402
+import textos_jogos  # noqa: E402
+import traducao  # noqa: E402
+import velharias  # noqa: E402
 from jogos_traduzidos import de_dentro  # noqa: E402
 
 # Um app de prova, montado com o aapt2: textos com marcas, plurais, listas, francês, português e tela deitada.
@@ -629,7 +633,43 @@ def escolher_lingua(t):
     assert len(json.loads(t.comando("linguas", "--json"))) == len(idioma.LINGUAS)
 
 
-LEITORES = (ler_e_gravar, do_jeito_do_arquivo, num_zip, um_por_lingua, letras, codigos, linguas)
+def motores_antigos():
+    """RPG Maker XP e VX Ace e GDevelop: só os textos mudam, dentro do pacote ou soltos, e o jogo continua inteiro."""
+    for ace in (True, False):
+        dados = velharias.dados_rgss(ace)
+        pacote = velharias.pacote_rgss(dados, 3 if ace else 1)
+        for solto in (False, True):
+            d = tempfile.mkdtemp(prefix="traduz-")
+            try:
+                for n, b in (dados if solto else {"Game." + ("rgss3a" if ace else "rgssad"): pacote}).items():
+                    os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
+                    with open(os.path.join(d, n), "wb") as f:
+                        f.write(b)
+                x, = textos_jogos.achar(traducao.Pasta(d), "pt-BR")
+                de = list(x.itens.values())
+                assert "Healing Potion" in de and "Go away" in de and velharias.AVISO in de and " ".join(velharias.FALA) in de, de
+                assert not any("Picture" in t or "potion_red" in t or "EV001" in t for t in de), de
+                r = x.gravar({c: ja(t, "Já traduzido:") for c, t in x.itens.items()})
+            finally:
+                shutil.rmtree(d)
+            novo = r if solto else {n: antigos.rgss_ler(b, o) for b in r.values() for n, o in antigos.rgss_indice(b).items()}
+            assert solto or set(novo) == set(dados), set(novo)
+            for n, b in novo.items():
+                if n.endswith("png") or "Scripts" in n:
+                    assert b == dados[n], n
+                    continue
+                tudo_ = json.dumps(antigos.para_json(antigos.Marshal(b).ler()), ensure_ascii=False)
+                assert "Já traduzido:" in tudo_ and tudo_.count("RPG::") == json.dumps(antigos.para_json(antigos.Marshal(dados[n]).ler())).count("RPG::"), tudo_
+    g = velharias.gdevelop()
+    x = ler("data.js", g["data.js"].encode())
+    assert list(x.itens.values()) == ["The old door will not open.", velharias.AVISO], x.itens
+    b = x.gravar({c: ja(t) for c, t in x.itens.items()}).decode()
+    assert antigos.gdevelop_dados(b)[0]["objects"][0]["content"]["text"] == ja("The old door will not open.") and b.endswith(g["data.js"][-60:]), b
+    x = ler("code0.js", g["code0.js"].encode())
+    assert list(x.itens.values()) == ["Keys found: ", " so far"], x.itens
+
+
+LEITORES = (motores_antigos, ler_e_gravar, do_jeito_do_arquivo, num_zip, um_por_lingua, letras, codigos, linguas)
 DO_MOTOR = (num_apk, apk_com_lingua, pasta_de_jogo, num_pacote, soltos, fonte_sem_acento, nada_a_fazer, documentos, num_site, escolher_lingua, *jogos_traduzidos.CASOS)
 
 
