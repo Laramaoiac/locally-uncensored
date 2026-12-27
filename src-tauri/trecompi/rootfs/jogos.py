@@ -8,6 +8,7 @@ de Windows/Linux pelo de Android.
 
 import configparser
 import hashlib
+import html
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import unicodedata
+import urllib.parse
 import zipfile
 import zlib
 
@@ -28,6 +30,7 @@ AQUI = os.path.dirname(os.path.realpath(__file__))
 MODELOS = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
 MODELO_WINDOWS = os.environ.get("MOTOR_MODELO_WINDOWS", "/opt/bench/windows")  # grande: vem numa peça só dele
 CACHE = os.environ.get("MOTOR_CACHE", os.path.expanduser("~/.cache/trecompi-motor"))
+DIRPLAYER = os.environ.get("MOTOR_DIRPLAYER", "/opt/bench/dirplayer")
 RUFFLE_WEB = os.environ.get("MOTOR_RUFFLE_WEB", "/opt/bench/ruffle/web/selfhosted")
 RENPY = os.environ.get("MOTOR_RENPY", "/opt/bench/renpy")
 # ABIs que ficam no APK (vazio = todas as do modelo).
@@ -36,7 +39,7 @@ LOVE_URL = "https://github.com/love2d/love-android/releases/download/{0}/love-{0
 GODOT_URL = "https://github.com/godotengine/godot-builds/releases/download/{0}-stable/Godot_v{0}-stable_export_templates.tpz"
 PAISAGEM, RETRATO, LIVRE, DE_QUEM_USA = 6, 7, 10, 13  # a última respeita a trava de rotação do aparelho
 MOTORES_APK = {"renpy": "Ren'Py", "love": "LÖVE", "godot": "Godot", "web": "HTML5", "rpgmaker": "RPG Maker MV/MZ",
-               "easyrpg": "RPG Maker 2000/2003", "gdevelop": "GDevelop", "j2me": "J2ME", "swf": "Flash", "windows": "Windows"}
+               "easyrpg": "RPG Maker 2000/2003", "gdevelop": "GDevelop", "j2me": "J2ME", "swf": "Flash", "director": "Director/Shockwave", "windows": "Windows"}
 
 
 class SemModelo(Exception):
@@ -137,7 +140,7 @@ def _icone(*caminhos):
 
 def _limpo(caminho):
     n = os.path.basename(caminho.rstrip("/"))
-    n = re.sub(r"\.(exe|love|swf|pck|zip|html?|asar|nw|jar|x86_64|x86|sh|7z|rar)$", "", n, flags=re.I)
+    n = re.sub(r"\.(exe|love|swf|dcr|dxr|dir|pck|zip|html?|asar|nw|jar|x86_64|x86|sh|7z|rar)$", "", n, flags=re.I)
     n = re.sub(r"[-_ ]?(v?\d+(\.\d+)+\w*)?[-_ ]?(pc|win(dows)?(32|64)?|linux|mac|market|x64|x86)?$", "", n, flags=re.I) or n
     return n.replace("_", " ").strip() or "Jogo"
 
@@ -360,6 +363,20 @@ def _swf(caminho):
                 teclas="Z X SPACE ENTER")
 
 
+def filme_director(caminho):
+    """Um filme do Director (.dir, .dxr, .dcr), e não um elenco (.cst, .cxt, .cct)."""
+    with open(caminho, "rb") as f:
+        cab = f.read(12)
+    return cab[:4] in (b"RIFX", b"XFIR") and cab[8:] in (b"MV93", b"39VM", b"FGDM", b"MDGF")
+
+
+def _director(caminho, pasta=None):
+    j = Jogo("director", caminho, _limpo(caminho), (), PAISAGEM, teclas="SPACE ENTER",
+                avisos=["O filme roda no DirPlayer, que ainda não faz tudo do Shockwave: abra e confira cada parte do jogo."])
+    j.pasta = pasta
+    return j
+
+
 def _pasta(p, soltar):
     """O jogo que está em P (sem olhar subpastas), ou None."""
     j = _renpy(p) or _easyrpg(p)
@@ -403,6 +420,10 @@ def _pasta(p, soltar):
             j = _de_programa(e.path)
         if j:
             return j
+    filmes = [e.path for e in arqs if e.name.lower().endswith((".dir", ".dxr", ".dcr")) and filme_director(e.path)]
+    if filmes:
+        # O que abre o jogo costuma ter um destes nomes; senão, o maior.
+        return _director(next((c for c in filmes if re.match(r"(start|main|index|launch|load|intro|menu|inicio)", os.path.basename(c), re.I)), filmes[0]), p)
     swfs = [e.path for e in arqs if e.name.lower().endswith(".swf")]
     if swfs:
         return _swf(swfs[0])
@@ -436,6 +457,8 @@ def achar_jogo(caminho, soltar):
         return _godot(caminho)
     if cab[:3] in (b"FWS", b"CWS", b"ZWS"):
         return _swf(caminho)
+    if filme_director(caminho):
+        return _director(caminho)
     if cab[:2] == b"MZ" or cab[:4] == b"\x7fELF":
         return _de_programa(caminho)
     if low.endswith((".html", ".htm")):
@@ -656,6 +679,8 @@ def arquivos_web(jogo):
     """({caminho: arquivo ou bytes} da página, avisos)."""
     if jogo.site:  # tudo ali foi o próprio site que entregou
         return dict(arquivos(jogo.raiz)), []
+    if jogo.motor == "director":
+        return arquivos_director(jogo), []
     if jogo.motor != "swf":
         achados = dict(arquivos(jogo.raiz, FORA_WEB))
         fora = [r for r, _ in arquivos(jogo.raiz) if r not in achados and re.search(r"(^|/)(\.env|id_|credentials|secrets?\.)|\.(pem|p12|pfx|jks|keystore)$", r, re.I)]
@@ -673,6 +698,20 @@ def arquivos_web(jogo):
     return r, []
 
 
+def arquivos_director(jogo):
+    if not os.path.isfile(os.path.join(DIRPLAYER, "dirplayer-polyfill.js")):
+        raise SemModelo("falta o DirPlayer")
+    filme = os.path.basename(jogo.raiz)
+    r = {"index.html": PAGINA_DIRECTOR.replace("{nome}", html.escape(jogo.nome)).replace("{filme}", html.escape(urllib.parse.quote(filme))).encode(), filme: jogo.raiz}
+    for rel, c in arquivos(DIRPLAYER, re.compile(r"\.map$|package\.json$|(^|/)index\.html$|\.py$")):
+        r[rel] = c
+    # Os elencos, os outros filmes e o que o Lingo abre pelo nome ficam na mesma pasta.
+    for rel, c in arquivos(jogo.pasta) if jogo.pasta else ():
+        if rel not in r and re.search(r"\.(dir|dxr|dcr|cst|cxt|cct|w3d|swf|txt|xml|ini|mp3|wav|aif+|swa|png|jpe?g|gif|bmp)$", rel, re.I):
+            r[rel] = c
+    return r
+
+
 def _montar_web(jogo, dest, chave, dizer, soltar):
     lista, avisos = arquivos_web(jogo)
     jogo.avisos += avisos
@@ -681,11 +720,41 @@ def _montar_web(jogo, dest, chave, dizer, soltar):
     for rel, origem in lista.items():
         m.por("assets/www/" + rel, origem)
     m.por("assets/trecompi-arquivos.txt", "\n".join(lista).encode() + b"\n")
-    m.por("assets/trecompi.properties", (f"inicio={'index.html' if jogo.motor == 'swf' else jogo.inicio}\nteclas={jogo.teclas}\n" + ("site=1\n" if jogo.site else "") +
+    m.por("assets/trecompi.properties", (f"inicio={'index.html' if jogo.motor in ('swf', 'director') else jogo.inicio}\nteclas={jogo.teclas}\n" + ("site=1\n" if jogo.site else "") +
                                          (f"aovivo={jogo.site}\n" if jogo.vivo else "")).encode())
     m.terminar(chave)
     return len(lista)
 
+
+PAGINA_DIRECTOR = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>{nome}</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}embed,[data-dirplayer-mount]{display:block;width:100vw;height:100vh}</style>
+</head>
+<body>
+<embed src="{filme}" type="application/x-director" width="100vw" height="100vh">
+<script src="dirplayer-polyfill.js"></script>
+<script>
+// O DirPlayer desenha o palco no tamanho original. A página fica com a largura em que ele cabe
+// inteiro, e o navegador a aumenta ou encolhe até a tela: assim o toque cai no lugar certo.
+var usada = 0;
+setInterval(function () {
+  var c = document.querySelector("canvas[data-dp-stage]");
+  if (!c || !c.width || !c.height) return;
+  var deitada = matchMedia("(orientation: landscape)").matches, w = screen.width, h = screen.height;
+  if (deitada !== w > h) { var t = w; w = h; h = t; }
+  var larg = Math.ceil(Math.max(c.width, c.height * w / h));
+  if (larg === usada) return;
+  usada = larg;
+  document.querySelector("meta[name=viewport]").content = "width=" + larg + ",user-scalable=no";
+}, 300);
+</script>
+</body>
+</html>
+"""
 
 PAGINA_SWF = """<!DOCTYPE html>
 <html lang="pt-BR">

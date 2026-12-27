@@ -62,7 +62,7 @@ ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nucl
   dumper7
   apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas clonar documentos letras unity mpv
   gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
-  zig decompilar abridores notas apks ffdec modelos windows
+  zig decompilar abridores dirplayer notas apks ffdec modelos windows
   motor"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
@@ -137,7 +137,7 @@ declare -A ADDON_DEPS=(
   [abridores]="apt apt2"
   [motor]="apt zig"
   # Só baixam ou copiam: nada do sistema entra na peça.
-  [repos2]="" [notas]="" [zig]="" [apks]="" [ffdec]="" [modelos]="" [windows]=""
+  [repos2]="" [notas]="" [dirplayer]="" [zig]="" [apks]="" [ffdec]="" [modelos]="" [windows]=""
 )
 
 # Os que continuam só como código depois dos complementos, e por quê.

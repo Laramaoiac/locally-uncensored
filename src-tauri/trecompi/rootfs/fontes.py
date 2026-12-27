@@ -924,7 +924,7 @@ def projeto_ios(jogo, nome):
                f'INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = "{ori}"; '
                f'INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "{ori}"; MARKETING_VERSION = 1.0; PRODUCT_BUNDLE_IDENTIFIER = "{pacote}"; '
                'PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";')
-    codigo = SWIFT.replace("INICIO", "index.html" if jogo.motor == "swf" else jogo.inicio or "index.html")
+    codigo = SWIFT.replace("INICIO", "index.html" if jogo.motor in ("swf", "director") else jogo.inicio or "index.html")
     if jogo.site:  # um site rola, volta com o dedo e deixa a barra do aparelho à vista
         codigo = codigo.replace(".ignoresSafeArea().statusBarHidden()", ".ignoresSafeArea(edges: .bottom)").replace(
             "v.scrollView.bounces = false", "v.allowsBackForwardNavigationGestures = true").replace("v.isOpaque = false", "v.isOpaque = true").replace(".black", ".systemBackground")

@@ -9,6 +9,7 @@ import struct
 import subprocess
 
 import formatos
+import jogos
 from antigos import RGSS_DADOS, Marshal, para_json, rgss_indice, rgss_ler, rgss_scripts
 from formatos import seguro
 from identidade import INNO, nomes_da_pasta
@@ -216,6 +217,11 @@ class Abridores:
             self.rendeu("codigo", "haxe")
 
     def r_director(self, alvo, ident, prof):
+        self.abrir_director(alvo)
+        if jogos.filme_director(alvo):
+            self.jogo_em_apk(alvo)
+
+    def abrir_director(self, alvo):
         out = self.dir("director")
         if self.quer("codigo", "projeto", "recursos") and self.externa(
                 "projectorrays", "Filme do Director aberto, com os scripts Lingo", ["projectorrays", "decompile", alvo, "-o", os.path.join(out, self.nome_base() + ".dir"), "--dump-scripts"],

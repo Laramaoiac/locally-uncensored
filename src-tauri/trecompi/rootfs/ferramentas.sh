@@ -1300,6 +1300,28 @@ addon_abridores() {
   du -sm "$dest" | cut -f1
 }
 
+# O DirPlayer roda filmes do Director/Shockwave numa página: o motor o põe no
+# APK, e dirplayer ARQUIVO|PASTA abre no navegador. Vem compilado do projeto dele.
+DIRPLAYER_VERSAO=0.8.1
+DIRPLAYER_SHA256=6f5000412c50833345a630ade25fb70359dc4e1aae66352c80de7da77542162c
+addon_dirplayer() {
+  local dest=$BENCH/dirplayer u=https://github.com/igorlira/dirplayer-rs z=/tmp/dirplayer.zip
+  fetch "$u/releases/download/v$DIRPLAYER_VERSAO/dirplayer-polyfill-$DIRPLAYER_VERSAO.zip" "$z"
+  sha_check "$DIRPLAYER_SHA256" "$z"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  python3 -I -m zipfile -e "$z" "$dest"
+  fetch "https://raw.githubusercontent.com/igorlira/dirplayer-rs/v$DIRPLAYER_VERSAO/LICENSE" "$dest/LICENSE.txt"
+  echo "DirPlayer $DIRPLAYER_VERSAO, GPL-3.0. Código: $u" >"$dest/LEIA-ME.txt"
+  find "$dest" -name '*.map' -delete
+  install -m 644 "$HERE/portes/dirplayer.py" "$dest/dirplayer.py"
+  wrapper dirplayer "exec /usr/bin/python3 -I $dest/dirplayer.py \"\$@\""
+  test -s "$dest/dirplayer-polyfill.js"
+  says 'uso: dirplayer' dirplayer --help
+  rm -f "$z"
+  du -sm "$dest" | cut -f1
+}
+
 # O que já se sabe de cada motor e de cada jogo: as notas do universal-modder
 # (MIT), que o comando notas procura e o motor põe junto do resultado.
 addon_notas() {

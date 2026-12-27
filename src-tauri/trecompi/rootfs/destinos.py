@@ -42,7 +42,7 @@ OPCOES = {
     "gdevelop": "apk web linux ios projeto codigo traduz:traduzir limpa",
     "lua": "codigo:ljd+unluac",
     "hashlink": "apk:@windows codigo:hlbc limpa",
-    "director": "projeto:projectorrays codigo:projectorrays",
+    "director": "apk:dirplayer web:dirplayer projeto:projectorrays codigo:projectorrays recursos:projectorrays linux:dirplayer ios:dirplayer",
     "novela": "apk:@windows recursos:msg-tool",
     "ps2": "codigo:ps2_recomp",
     "dex": "codigo:jadx",

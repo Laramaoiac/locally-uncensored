@@ -9,6 +9,7 @@ TESTES_FOTOS=1 (escreve as fotos no log, em base64).
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -161,6 +162,29 @@ def gdevelop():
     return zipar("Porta.zip", velharias.gdevelop(HEXA.lstrip("#"), PALAVRA))
 
 
+def director():
+    """Um filme do Director de verdade (ANIMATEM 1.0, de 1998), baixado na hora."""
+    d = os.path.join(PASTA, "dirplayer")
+    if not os.path.isdir(d):
+        with open(os.path.join(amostras.ROOTFS, "ferramentas.sh"), encoding="utf-8") as f:
+            v = dict(re.findall(r"^DIRPLAYER_(\w+)=(\S+)$", f.read(), re.M))
+        z = baixar(f"https://github.com/igorlira/dirplayer-rs/releases/download/v{v['VERSAO']}/dirplayer-polyfill-{v['VERSAO']}.zip", v["SHA256"])
+        with zipfile.ZipFile(z) as arq:
+            arq.extractall(d)
+    AMBIENTE["MOTOR_DIRPLAYER"] = d
+    c = baixar("https://media.githubusercontent.com/media/lowkemedia/Libraries/HEAD/Director/Animatem/ANIMATEM_1_02.DIR",
+               "af2e06311ac765301170d038eed3cc6101e17d9a9df5cf29e353fd7ac947b9d0")
+    return shutil.copy(c, os.path.join(PASTA, "amostras", "Animatem.dir"))
+
+
+def baixar(url, sha):
+    c = os.path.join(PASTA, sha)
+    subprocess.run(["curl", "-fsSL", "--retry", "4", "-o", c, url], check=True)
+    with open(c, "rb") as f:
+        exigir(hashlib.sha256(f.read()).hexdigest() == sha, f"{url} mudou")
+    return c
+
+
 # ── o aparelho ──
 
 
@@ -204,6 +228,15 @@ def cor(parte):
         ps = [p for linha in pontos(foto, 24) for p in linha]
         n = sum(all(abs(a - b) <= 12 for a, b in zip(p, COR)) for p in ps) / len(ps)
         return n >= parte, f"{n * 100:.0f}% da tela na cor do jogo"
+    return f
+
+
+def fora_do_preto(parte, tons):
+    """Passa quando PARTE da tela não está preta e há pelo menos TONS cores nela."""
+    def f(foto, _texto):
+        ps = [p for linha in pontos(foto, 12) for p in linha]
+        n, c = sum(max(p) > 40 for p in ps) / len(ps), len(set(ps))
+        return n >= parte and c >= tons, f"{n * 100:.0f}% da tela desenhada, {c} cores"
     return f
 
 
@@ -374,6 +407,7 @@ CASOS = [
     ("godot", lambda: converter("godot", godot()), cor(0.5)),
     ("rpgmaker2000", lambda: converter("rpgmaker2000", rpg_maker_2000()), desenho),
     ("j2me", lambda: converter("j2me", j2me()), cor(0.5)),
+    ("director", lambda: converter("director", director()), fora_do_preto(0.25, 40)),
     ("gdevelop", lambda: converter("gdevelop", gdevelop()), cor(0.5)),
     ("editado", editado, palavra("mudei")),
     ("site", lambda: site("apk"), roteiro((CASA, lambda: toca("Sobre")), (SOBRE, lambda: shell("input keyevent 4")), (CASA, lambda: toca("Aplicativo")), (DE_APP, None))),

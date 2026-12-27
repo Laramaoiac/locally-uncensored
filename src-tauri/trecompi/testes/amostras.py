@@ -464,6 +464,7 @@ def criar(pasta):
           "www/img/titles1/Vila.png": bola(), "www/save/.keep": "", "Game.exe": b"MZ" + b"\0" * 62, "package.json": '{"name": "Vila", "main": "www/index.html"}'}
     zipa("rpgmaker-mv.zip", mv)
     grava("filme.swf", swf())
+    grava("filme.dcr", b"XFIR\x14\0\0\0MDGF" + bytes(16))
     velharias.jar(j("bola.jar"), (0, 128, 64))
     janela = pe64({"user32.dll": ["CreateWindowExW"], "d3d9.dll": ["Direct3DCreate9"]}, janela=True)
     zipa("porta-vxace.zip", velharias.rgss(True, janela))

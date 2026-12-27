@@ -1501,6 +1501,8 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             if self.quer("recursos"):
                 self.interna("swf", "Imagens, sons e ActionScript do SWF", lambda: "{} recursos em swf/ ({} quadros)".format(
                     *formatos.recursos_swf(jogo.raiz, self.dir("swf"))), saida="swf", principal=True)
+        elif jogo.motor == "director":
+            self.abrir_director(jogo.raiz)
         elif jogo.motor == "love":
             self.lua_da_pasta(jogo.raiz)
         elif jogo.motor == "gdevelop" and self.quer("codigo", "projeto"):
@@ -1557,7 +1559,7 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             if self.interna("aovivo", f"Montar o APK de {nome} (site ao vivo)", lambda: montar(vivo), saida=vivo, principal=self.destino == "aovivo"):
                 self.saiu("aovivo", vivo)
             jogo.vivo, jogo.nome, jogo.pacote = False, nome, pacote
-        if jogo.motor in ("web", "rpgmaker", "gdevelop", "swf") and self.quer("web", "linux", "ios"):
+        if jogo.motor in ("web", "rpgmaker", "gdevelop", "swf", "director") and self.quer("web", "linux", "ios"):
             self.site(jogo)
 
     # ── quando ninguém conhece ──

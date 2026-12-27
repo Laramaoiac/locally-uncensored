@@ -280,6 +280,7 @@ CASOS = [  # amostra, destino pedido, resultado, conferência, ferramentas de qu
     ("renpy-pc.zip", "apk", "automatico", tem("apk", "assets/x-game/x-script.rpyc"), "@renpy @sdk"),
     ("filme.swf", "apk", "automatico", tem("apk", "assets/www/"), "@ruffle"),
     ("filme.swf", "web", "automatico", None, "@ruffle"),
+    ("filme.dcr", "apk", "automatico", tem("apk", *APK, "assets/www/filme.dcr", "assets/www/dirplayer-polyfill.js"), "dirplayer"),
     ("bola.jar", "apk", "automatico", tem("apk", *APK, "MIDLET-META-INF/MANIFEST.MF", "MIDLET-META-INF/tela", "MIDLET-RES/res/cor.bin", "classes5.dex", sem=(".class",)), "@j2me java"),
     ("bola.jar", None, "automatico", pasta("java/sources"), "@j2me java jadx"),
     ("porta-vxace.zip", "apk", "automatico", tem("apk", "assets/jogo/Game.rgss3a", "assets/jogo/Game.exe"), "@windows"),

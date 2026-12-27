@@ -71,6 +71,7 @@ FERRAMENTAS = {
     "ljd": ("ljd", COMPLEMENTOS, "código de LuaJIT compilado"),
     "unluac": ("unluac", COMPLEMENTOS, "código de Lua compilada"),
     "hlbc": ("hlbc", COMPLEMENTOS, "classes de jogos em Haxe (HashLink)"),
+    "dirplayer": ("dirplayer", COMPLEMENTOS, "roda filmes do Director/Shockwave numa página"),
     "projectorrays": ("projectorrays", COMPLEMENTOS, "filmes do Director/Shockwave"),
     "msg-tool": ("msg-tool", COMPLEMENTOS, "pacotes e textos de visual novels"),
     "ps2_analyzer": ("ps2_analyzer", COMPLEMENTOS, "funções de um programa de PS2"),
