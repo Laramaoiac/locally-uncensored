@@ -173,6 +173,44 @@ def xp3(arquivos):
     return b"XP3\r\n \n\x1a\x8b\x67\x01" + struct.pack("<Q", 19 + len(corpo)) + corpo + b"\0" + struct.pack("<Q", len(indice)) + indice
 
 
+def nscripter(cor="#008040", texto="funcionou"):
+    """Uma visual novel NScripter de uma tela só: o fundo na cor dada e uma frase."""
+    return {"0.txt": f"""*define
+caption "Uma cena"
+game
+*start
+bg {cor},1
+setwindow 40,360,24,3,24,24,0,2,20,1,1,#444444,20,340,619,459
+`{texto}@
+*fim
+click
+goto *fim
+""".replace("\n", "\r\n").encode("cp932")}
+
+
+def gameboy():
+    """Um cartucho de 32 KB que pinta a tela e para."""
+    r = bytearray(32768)
+    r[0x100:0x104] = b"\x00\xc3\x50\x01"
+    r[0x104:0x134] = bytes.fromhex("CEED6666CC0D000B03730083000C000D0008111F8889000EDCCC6EE6DDDDD999BBBB67636E0EECCCDDDC999FBBB9333E")
+    r[0x134:0x138] = b"BOLA"
+    r[0x14D] = -sum(r[0x134:0x14D]) - 25 & 255
+    r[0x150:0x158] = b"\x3e\xe4\xe0\x47\x18\xfe\x00\x00"
+    return bytes(r)
+
+
+def vpk(arquivos):
+    """Um .vpk versão 1 da Valve, com os dados depois do índice."""
+    arvore, corpo = b"", b""
+    for n, d in arquivos.items():
+        pasta, nome = n.rsplit("/", 1)
+        base, ext = nome.rsplit(".", 1)
+        arvore += f"{ext}\0{pasta}\0{base}\0".encode() + struct.pack("<IHHIIH", zlib.crc32(d), 0, 0x7FFF, len(corpo), len(d), 0xFFFF) + b"\0\0"
+        corpo += d
+    arvore += b"\0"
+    return struct.pack("<III", 0x55AA1234, 1, len(arvore)) + arvore + corpo
+
+
 def wasm_puro():
     """(module (func (export "soma") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))"""
     return bytes.fromhex("0061736d0100000001070160027f7f017f030201000708010473 6f6d6100000a09010700200020016a0b".replace(" ", ""))

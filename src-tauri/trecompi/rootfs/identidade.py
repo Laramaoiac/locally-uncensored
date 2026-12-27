@@ -74,7 +74,7 @@ PALPITES = tuple((re.compile(e, re.I), k, n) for e, k, n in (
     (r"(^|/)js/(rpg_core|rmmz_core)\.js$", "rpgmaker", "jogo RPG Maker MV/MZ"),
     (r"(^|/)(app\.asar|package\.nw)$", "web", "jogo ou app HTML5 (Electron ou NW.js)"),
     (r"\.rgss(ad|2a|3a)$|(^|/)Data/Scripts\.(rxdata|rvdata2?)$", "rgss", "jogo RPG Maker XP/VX/VX Ace"), (r"(^|/)runtimegame\.js$", "gdevelop", "jogo GDevelop"),
-    (r"(^|/)hlboot\.dat$|\.hl$", "hashlink", "jogo em Haxe (HashLink)"), (r"\.(dcr|dxr|cxt|cct)$", "director", "jogo do Director/Shockwave"),
+    (r"(^|/)hlboot\.dat$|\.hl$", "hashlink", "jogo em Haxe (HashLink)"), (r"(^|/)(nscript\.dat|arc\.nsa)$", "onscripter", "visual novel NScripter"), (r"\.(dcr|dxr|cxt|cct)$", "director", "jogo do Director/Shockwave"),
     (r"\.xp3$", "novela", "visual novel (Kirikiri)"),
     (r"\.pck$", "godot", "jogo Godot"), (r"\.love$|(^|/)main\.lua$", "love", "jogo LÖVE"),
     (r"\.rpa$", "rpa", "arquivos do Ren'Py"), (r"\.(apk|xapk|apks|apkm)$", "apk", "APK"), (r"\.(ccn|ccj)$", "clickteam", "jogo Clickteam"),
@@ -465,8 +465,16 @@ def _pelo_cabecalho(caminho):
         r["evidencias"].append(f"marca {cab[:4].decode('latin-1').strip(chr(0))}" if dono else f"extensão {ext}")
         return r
     game = next((n for p, m, n in CARTUCHOS if cab[p:p + len(m)] == m), None)
+    if game == "Cartucho de Game Boy":
+        r.update(tipo="gameboy", nome=game + (" Color" if cab[0x143] & 0x80 else ""))
+        r["evidencias"].append("marca do console")
+        return r
+    if cab[:4] == b"\x34\x12\xaa\x55":
+        r.update(tipo="vpk", nome="Pacote da Valve (Source)")
+        r["evidencias"].append("marca VPK")
+        return r
     if game or ext in CARTUCHOS_EXT and b"\0" in cab[:0x8000]:
-        r.update(tipo="cartucho", nome=(game or f"Cartucho de {CARTUCHOS_EXT[ext]}") + (" Color" if game == "Cartucho de Game Boy" and cab[0x143] & 0x80 else ""))
+        r.update(tipo="cartucho", nome=game or f"Cartucho de {CARTUCHOS_EXT[ext]}")
         r["evidencias"].append("marca do console" if game else f"extensão {ext}")
         return r
     if cab[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
@@ -813,6 +821,8 @@ def analisar_pasta(pasta, limite=50000):
                 tipo = "director"
             elif low.endswith(".xp3"):
                 tipo = "novela"
+            elif low.endswith(".vpk"):
+                tipo = "vpk"
             elif low == "data1.cab":
                 tipo = "installshield"
             elif low.endswith((".aab", ".ipa", ".jar", ".asar")):

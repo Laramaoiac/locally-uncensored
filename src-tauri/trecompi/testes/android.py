@@ -29,6 +29,7 @@ import site_falso
 MOTOR = os.path.join(amostras.ROOTFS, "motor.py")
 PASTA = os.path.abspath(sys.argv[1])
 AMBIENTE = {**os.environ, "MOTOR_CEREBRO": os.path.join(PASTA, "memoria"), "MOTOR_CHAVE": os.path.join(PASTA, "chave.json"), "MOTOR_SEM_ENV": "1"}
+FONTES = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
 COR, HEXA, PALAVRA = (0, 128, 64), "#008040", "funcionou"
 PAGINA = {"index.html": f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pagina</title>'
                         f'<body style="margin:0;background:{HEXA};color:#fff"><h1 id="t">abrindo</h1><script src="js/jogo.js"></script>',
@@ -175,6 +176,19 @@ def director():
     c = baixar("https://media.githubusercontent.com/media/lowkemedia/Libraries/HEAD/Director/Animatem/ANIMATEM_1_02.DIR",
                "af2e06311ac765301170d038eed3cc6101e17d9a9df5cf29e353fd7ac947b9d0")
     return shutil.copy(c, os.path.join(PASTA, "amostras", "Animatem.dir"))
+
+
+def onscripter():
+    d = os.path.join(PASTA, "onscripter")
+    if not os.path.isdir(d):
+        with open(os.path.join(amostras.ROOTFS, "ferramentas.sh"), encoding="utf-8") as f:
+            v = dict(re.findall(r"^ONSCRIPTER_(\w+)=(\S+)$", f.read(), re.M))
+        z = baixar(f"https://github.com/YuriSizuku/OnscripterYuri/releases/download/{v['VERSAO']}/onsyuri_{v['VERSAO']}_web.7z", v["SHA256"])
+        subprocess.run(["7z", "x", "-y", "-o" + d + ".t", z], check=True, stdout=subprocess.DEVNULL)
+        os.rename(os.path.join(d + ".t", "onsyuri_web"), d)
+        shutil.copy(next(c for c in FONTES if os.path.isfile(c)), os.path.join(d, "default.ttf"))
+    AMBIENTE["MOTOR_ONSCRIPTER"] = d
+    return zipar("Uma Cena.zip", {"Uma Cena/" + n: x for n, x in velharias.nscripter(HEXA, PALAVRA).items()})
 
 
 def baixar(url, sha):
@@ -408,6 +422,7 @@ CASOS = [
     ("rpgmaker2000", lambda: converter("rpgmaker2000", rpg_maker_2000()), desenho),
     ("j2me", lambda: converter("j2me", j2me()), cor(0.5)),
     ("director", lambda: converter("director", director()), fora_do_preto(0.25, 40)),
+    ("nscripter", lambda: converter("nscripter", onscripter()), cor(0.3)),
     ("gdevelop", lambda: converter("gdevelop", gdevelop()), cor(0.5)),
     ("editado", editado, palavra("mudei")),
     ("site", lambda: site("apk"), roteiro((CASA, lambda: toca("Sobre")), (SOBRE, lambda: shell("input keyevent 4")), (CASA, lambda: toca("Aplicativo")), (DE_APP, None))),

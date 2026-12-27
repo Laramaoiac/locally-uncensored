@@ -295,6 +295,33 @@ class Abridores:
         if self.interna("wabt", "WebAssembly legível (wabt)", f, saida=out, principal=self.destino == "codigo", precisa=["wasm-decompile", "wasm2wat"], com_log=True):
             self.rendeu("codigo", "wasm")
 
+    def roteiro_nscripter(self, jogo):
+        def f():
+            d = jogos.roteiro_ns(jogo.raiz).decode({"sjis": "cp932", "gbk": "gbk"}.get(jogo.codificacao, "utf-8"), "replace")
+            _gravar(self.dir("roteiro"), "0.txt", d.encode())
+            return f"{d.count(chr(10)) + 1} linhas em roteiro/0.txt"
+        if self.quer("codigo") and self.interna("roteiro", "Roteiro do jogo NScripter em texto", f, saida="roteiro", principal=True):
+            self.rendeu("codigo", "roteiro")
+
+    def r_vpk(self, alvo, ident, prof):
+        """Um .vpk da Valve: os arquivos dele, com os do Source 2 já convertidos."""
+        out = self.dir("vpk")
+        # O índice (_dir.vpk) é que sabe o que há nas partes numeradas.
+        indice = re.sub(r"_\d{3}\.vpk$", "_dir.vpk", alvo)
+        if self.quer("recursos") and self.externa(
+                "source2viewer", "Abrir o pacote da Valve (Source 2 Viewer)", ["source2viewer", "-i", indice if os.path.isfile(indice) else alvo, "-o", out + os.sep, "-d", "--threads", self.fios, "-q"],
+                precisa=["source2viewer"], saida=out, aceita_rc=True, sucesso=lambda: tem_arquivos(out), resumo_ok=lambda: f"{contar_arquivos(out)} arquivos em vpk/"):
+            self.rendeu("recursos", "vpk")
+
+    def r_gameboy(self, alvo, ident, prof):
+        """Um jogo de Game Boy traduzido para C, com o motor de tela, som e controle junto."""
+        out = self.dir("gameboy")
+        if self.quer("codigo") and self.externa(
+                "gbrecomp", "Traduzir o jogo de Game Boy para C (GB Recompiled)", ["gbrecomp", alvo, "-o", out], precisa=["gbrecomp"], saida=out,
+                sucesso=lambda: os.path.isfile(os.path.join(out, "CMakeLists.txt")), resumo_ok=lambda: f"{contar_arquivos(out, '.c')} arquivos .c em gameboy/"):
+            self.rendeu("codigo", "gameboy")
+            self.proximo("Para rodar: cmake -G Ninja -S gameboy -B gameboy/b && ninja -C gameboy/b (pede o SDL2 de desenvolvimento).")
+
     def r_ps2(self, alvo, ident, prof):
         """Um programa de PS2 traduzido para C++ pelo PS2Recomp."""
         if not self.quer("codigo"):

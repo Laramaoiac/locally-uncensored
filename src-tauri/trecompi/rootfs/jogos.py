@@ -31,6 +31,7 @@ MODELOS = os.environ.get("MOTOR_MODELOS", "/opt/bench/modelos")
 MODELO_WINDOWS = os.environ.get("MOTOR_MODELO_WINDOWS", "/opt/bench/windows")  # grande: vem numa peça só dele
 CACHE = os.environ.get("MOTOR_CACHE", os.path.expanduser("~/.cache/trecompi-motor"))
 DIRPLAYER = os.environ.get("MOTOR_DIRPLAYER", "/opt/bench/dirplayer")
+ONSCRIPTER = os.environ.get("MOTOR_ONSCRIPTER", "/opt/bench/onscripter")
 RUFFLE_WEB = os.environ.get("MOTOR_RUFFLE_WEB", "/opt/bench/ruffle/web/selfhosted")
 RENPY = os.environ.get("MOTOR_RENPY", "/opt/bench/renpy")
 # ABIs que ficam no APK (vazio = todas as do modelo).
@@ -39,7 +40,7 @@ LOVE_URL = "https://github.com/love2d/love-android/releases/download/{0}/love-{0
 GODOT_URL = "https://github.com/godotengine/godot-builds/releases/download/{0}-stable/Godot_v{0}-stable_export_templates.tpz"
 PAISAGEM, RETRATO, LIVRE, DE_QUEM_USA = 6, 7, 10, 13  # a última respeita a trava de rotação do aparelho
 MOTORES_APK = {"renpy": "Ren'Py", "love": "LÖVE", "godot": "Godot", "web": "HTML5", "rpgmaker": "RPG Maker MV/MZ",
-               "easyrpg": "RPG Maker 2000/2003", "gdevelop": "GDevelop", "j2me": "J2ME", "swf": "Flash", "director": "Director/Shockwave", "windows": "Windows"}
+               "easyrpg": "RPG Maker 2000/2003", "gdevelop": "GDevelop", "j2me": "J2ME", "swf": "Flash", "director": "Director/Shockwave", "onscripter": "NScripter", "windows": "Windows"}
 
 
 class SemModelo(Exception):
@@ -363,6 +364,41 @@ def _swf(caminho):
                 teclas="Z X SPACE ENTER")
 
 
+def roteiro_ns(p):
+    """O roteiro de um jogo NScripter que está na pasta P, em texto (bytes), ou None."""
+    for n in ("0.txt", "00.txt", "nscript.dat"):
+        c = _filho(p, n)
+        if c and os.path.isfile(c):
+            with open(c, "rb") as f:
+                d = f.read(64 << 20)
+            if n.endswith(".dat"):
+                d = bytes(b ^ 0x84 for b in d)
+            if re.search(rb"(?m)^[ \t]*\*define\b", d) and re.search(rb"(?m)^[ \t]*\*start\b|^[ \t:]*game\b", d):
+                return d
+    return None
+
+
+def _onscripter(p):
+    d = roteiro_ns(p)
+    if d is None:
+        return None
+    try:
+        d.decode("utf-8")
+        cod = "utf8"
+    except UnicodeDecodeError:
+        cod = "sjis"
+        for c in ("cp932", "gbk"):
+            try:
+                d.decode(c)
+                cod = {"cp932": "sjis", "gbk": "gbk"}[c]
+                break
+            except UnicodeDecodeError:
+                continue
+    j = Jogo("onscripter", p, _limpo(p), (), PAISAGEM, _icone(_exe_do_jogo(p)), "onsyuri.html", teclas="ENTER CTRL ESC")
+    j.codificacao = cod
+    return j
+
+
 def filme_director(caminho):
     """Um filme do Director (.dir, .dxr, .dcr), e não um elenco (.cst, .cxt, .cct)."""
     with open(caminho, "rb") as f:
@@ -398,7 +434,7 @@ def _pasta(p, soltar):
         j = achar_jogo(dest, soltar)
         if j:
             return j
-    j = _web(p)
+    j = _web(p) or _onscripter(p)
     if j:
         return j
     if os.path.isfile(os.path.join(p, "main.lua")):
@@ -681,6 +717,8 @@ def arquivos_web(jogo):
         return dict(arquivos(jogo.raiz)), []
     if jogo.motor == "director":
         return arquivos_director(jogo), []
+    if jogo.motor == "onscripter":
+        return arquivos_onscripter(jogo)
     if jogo.motor != "swf":
         achados = dict(arquivos(jogo.raiz, FORA_WEB))
         fora = [r for r, _ in arquivos(jogo.raiz) if r not in achados and re.search(r"(^|/)(\.env|id_|credentials|secrets?\.)|\.(pem|p12|pfx|jks|keystore)$", r, re.I)]
@@ -710,6 +748,28 @@ def arquivos_director(jogo):
         if rel not in r and re.search(r"\.(dir|dxr|dcr|cst|cxt|cct|w3d|swf|txt|xml|ini|mp3|wav|aif+|swa|png|jpe?g|gif|bmp)$", rel, re.I):
             r[rel] = c
     return r
+
+
+def arquivos_onscripter(jogo):
+    if not os.path.isfile(os.path.join(ONSCRIPTER, "onsyuri.wasm")):
+        raise SemModelo("falta o OnscripterYuri")
+    r, avisos = {}, []
+    for rel, c in arquivos(jogo.raiz, re.compile(r"(^|/)(envdata|gloval\.sav|global\.sav|save\d+\.dat)$|\.(exe|dll|bat|lnk)$", re.I)):
+        r[rel] = c
+    if not any(n.lower() == "default.ttf" for n in r):
+        fonte = next((c for n, c in r.items() if "/" not in n and n.lower().endswith((".ttf", ".ttc", ".otf"))), os.path.join(ONSCRIPTER, "default.ttf"))
+        r["default.ttf"] = fonte
+        avisos.append("O jogo não traz a letra dele (default.ttf): usei uma livre, então o texto pode ficar com outro desenho.")
+    indice = {"title": jogo.nome, "gamedir": "/onsyuri/jogo", "savedir": "/onsyuri_save/jogo", "args": [f"--enc:{jogo.codificacao}"], "lazyload": True,
+              "files": [{"path": n, "url": "jogo/" + urllib.parse.quote(n)} for n in sorted(r)]}
+    pagina = _ler(os.path.join(ONSCRIPTER, "onsyuri.html"))
+    # Tudo roda sem internet; o JSZip de fora só servia para copiar os saves para o computador.
+    pagina = re.sub(r"<script[^>]*src=\"https?://[^>]*></script>", "", pagina)
+    pagina = re.sub(r"<title>.*?</title>", lambda _: f'<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>{html.escape(jogo.nome)}</title>', pagina)
+    fora = {"jogo/" + n: c for n, c in r.items()}
+    fora.update({n: os.path.join(ONSCRIPTER, n) for n in ("onsyuri.js", "onsyuri.wasm")})
+    fora.update({"onsyuri.html": pagina.encode(), "onsyuri_index.json": json.dumps(indice, ensure_ascii=False).encode()})
+    return fora, avisos
 
 
 def _montar_web(jogo, dest, chave, dizer, soltar):

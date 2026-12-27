@@ -62,7 +62,7 @@ ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nucl
   dumper7
   apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas clonar documentos letras unity mpv
   gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
-  zig decompilar abridores dirplayer notas apks ffdec modelos windows
+  zig decompilar abridores novela ps2 dirplayer prontas gameboy notas apks ffdec modelos windows
   motor"
 
 # Os repositórios que cada etapa compila: com a etapa ok, viram "compilado"
@@ -113,8 +113,11 @@ declare -A ADDON_REPOS=(
   [scummvm]=scummvm
   [retroarch]=RetroArch
   [decompilar]="pycdc unrpyc"
-  [abridores]="luajit-decompiler-v2 unluac hlbc ProjectorRays msg-tool PS2Recomp"
+  [abridores]="luajit-decompiler-v2 unluac hlbc ProjectorRays"
+  [novela]=msg-tool
+  [ps2]=PS2Recomp
   [notas]=universal-modder
+  [gameboy]=gb-recompiled
   [apks]=bundletool
   [ffdec]=jpexs-decompiler
 )
@@ -135,6 +138,10 @@ declare -A ADDON_DEPS=(
   [depurar]="apt gdb rastreio"
   [tela]=apt2
   [abridores]="apt apt2"
+  [novela]="apt apt2"
+  [ps2]="apt apt2"
+  [prontas]="apt"
+  [gameboy]="apt"
   [motor]="apt zig"
   # Só baixam ou copiam: nada do sistema entra na peça.
   [repos2]="" [notas]="" [dirplayer]="" [zig]="" [apks]="" [ffdec]="" [modelos]="" [windows]=""

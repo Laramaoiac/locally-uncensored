@@ -1,6 +1,7 @@
-"""Abre um filme do Director/Shockwave no navegador, com o DirPlayer.
+"""Abre no navegador um filme do Director/Shockwave (DirPlayer) ou um jogo NScripter (OnscripterYuri).
 
 uso: dirplayer FILME.dcr|PASTA [PORTA]
+     onscripter PASTA [PORTA]
 """
 
 import http.server
@@ -16,16 +17,16 @@ def main(a):
         print(__doc__.strip())
         return 0 if a[:1] in ([], ["-h"], ["--help"]) else 2
     import jogos
-    jogos.DIRPLAYER = AQUI
+    jogos.DIRPLAYER = jogos.ONSCRIPTER = AQUI
     j = jogos.achar_jogo(os.path.abspath(a[0]), None)
-    if not j or j.motor != "director":
-        print("dirplayer: não achei um filme do Director aí", file=sys.stderr)
+    if not j or j.motor not in ("director", "onscripter"):
+        print("dirplayer: não achei um filme do Director nem um jogo NScripter aí", file=sys.stderr)
         return 1
-    lista = jogos.arquivos_director(j)
+    lista = jogos.arquivos_web(j)[0]
 
     class Pedido(http.server.SimpleHTTPRequestHandler):
         def do_GET(self):
-            nome = self.translate_path(self.path)[len(os.getcwd()):].strip("/") or "index.html"
+            nome = self.translate_path(self.path)[len(os.getcwd()):].strip("/") or ("index.html" if j.motor == "director" else j.inicio)
             dado = lista.get(nome) or lista.get(next((n for n in lista if n.lower() == nome.lower()), None))
             if dado is None:
                 return self.send_error(404)

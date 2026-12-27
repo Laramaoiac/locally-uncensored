@@ -34,6 +34,7 @@ MESA_REPOS=(
   # Motores de jogo
   love Player scummvm RetroArch
   J2ME-Loader GDevelop luajit-decompiler-v2 unluac hlbc ProjectorRays dirplayer-rs msg-tool universal-modder
+  OnscripterYuri vineflower ValveResourceFormat gb-recompiled
   # Projetos de recompilação, para estudar e continuar
   PS2Recomp d2recomp saboteur-android repentogxm REPENTOGON Mewgatitos tboi-recomp tboi-recomp-cleanroom
   the-browsing-of-isaac isaac-repentance-plus-native-aarch64
@@ -46,6 +47,7 @@ MESA_REPOS=(
 MESA_SO_PRONTOS=(
   scummvm RetroArch renderdoc FFmpeg NSC_BUILDER ImHex ImHex-Patterns love tracy pwndbg gdb-frontend bcc Player MediaInfo
   J2ME-Loader GDevelop luajit-decompiler-v2 unluac hlbc ProjectorRays dirplayer-rs msg-tool universal-modder PS2Recomp
+  OnscripterYuri vineflower ValveResourceFormat gb-recompiled
 )
 # Privados: só com um token; sem ele ficam de fora sem falhar.
 FULL_PRIVATE=(zorbie-engine-kt android-compose-template antigravity-workbench-backup)
@@ -71,7 +73,9 @@ declare -A REPO_SOURCE=(
   [unrpyc]=CensoredUsername/unrpyc [pycdc]=zrax/pycdc [bundletool]=google/bundletool
   [jpexs-decompiler]=jindrapetrik/jpexs-decompiler
   [luajit-decompiler-v2]=marsinator358/luajit-decompiler-v2 [unluac]=viruscamp/unluac [hlbc]=Gui-Yom/hlbc
-  [ProjectorRays]=ProjectorRays/ProjectorRays [dirplayer-rs]=igorlira/dirplayer-rs [msg-tool]=lifegpc/msg-tool [PS2Recomp]=ran-j/PS2Recomp
+  [ProjectorRays]=ProjectorRays/ProjectorRays [dirplayer-rs]=igorlira/dirplayer-rs [OnscripterYuri]=YuriSizuku/OnscripterYuri
+  [vineflower]=Vineflower/vineflower [ValveResourceFormat]=ValveResourceFormat/ValveResourceFormat [gb-recompiled]=arcanite24/gb-recompiled
+  [msg-tool]=lifegpc/msg-tool [PS2Recomp]=ran-j/PS2Recomp
 )
 # Projetos de outros donos com versões numeradas: a etapa usa a versão mais nova
 # que casa com o padrão, não a ponta do branch, que muda todo dia. Lido pelo

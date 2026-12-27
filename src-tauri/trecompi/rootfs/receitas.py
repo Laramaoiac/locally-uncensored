@@ -284,6 +284,10 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             Rota("limpo", "regravar o zip antes", lambda: jadx("-j", self.fios, de=self.apk_limpo(alvo), nome="jadx-limpo"), -1,
                  {"zip_ruim": 1, "senha": 1}, serve=zipfile.is_zipfile(alvo)),
         ])
+        if not r and alvo.lower().endswith((".jar", ".class")) and self.externa(
+                "vineflower", "Código Java (Vineflower)", ["vineflower", "--silent", alvo, out], precisa=["vineflower"], saida=out, principal=principal, aceita_rc=True,
+                sucesso=lambda: tem_arquivos(out, ".java"), resumo_ok=lambda: f"{contar_arquivos(out, '.java')} arquivos .java"):
+            r = True
         if r:
             self.rendeu("codigo", "java")
         return r
@@ -1401,10 +1405,10 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             return self.pasta_rgss(pasta, por)
         if "installshield" in por and prof < 3 and self.instalador_aberto(por["installshield"][0], self.soltar("instalador")):
             return self.r_pasta(self.ultimo_instalador, ident, prof + 1)
-        for t in ("apk", "clickteam", "swf", "love", "godot", "hashlink", "director", "novela", "pacote", "exe"):
+        for t in ("apk", "clickteam", "swf", "love", "godot", "hashlink", "director", "novela", "vpk", "pacote", "exe"):
             for c in sorted(por.get(t, []), key=os.path.getsize, reverse=True)[:3]:
                 i = identificar(c)
-                if i["tipo"] == "pe" and t == "exe" or t in ("hashlink", "director", "novela") and i["tipo"] != t:
+                if i["tipo"] == "pe" and t == "exe" or t in ("hashlink", "director", "novela", "vpk") and i["tipo"] != t:
                     continue
                 self.conhecer(i, dentro)
                 return self.receita(c, i, prof)
@@ -1501,6 +1505,8 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             if self.quer("recursos"):
                 self.interna("swf", "Imagens, sons e ActionScript do SWF", lambda: "{} recursos em swf/ ({} quadros)".format(
                     *formatos.recursos_swf(jogo.raiz, self.dir("swf"))), saida="swf", principal=True)
+        elif jogo.motor == "onscripter":
+            self.roteiro_nscripter(jogo)
         elif jogo.motor == "director":
             self.abrir_director(jogo.raiz)
         elif jogo.motor == "love":
@@ -1559,7 +1565,7 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             if self.interna("aovivo", f"Montar o APK de {nome} (site ao vivo)", lambda: montar(vivo), saida=vivo, principal=self.destino == "aovivo"):
                 self.saiu("aovivo", vivo)
             jogo.vivo, jogo.nome, jogo.pacote = False, nome, pacote
-        if jogo.motor in ("web", "rpgmaker", "gdevelop", "swf", "director") and self.quer("web", "linux", "ios"):
+        if jogo.motor in ("web", "rpgmaker", "gdevelop", "swf", "director", "onscripter") and self.quer("web", "linux", "ios"):
             self.site(jogo)
 
     # ── quando ninguém conhece ──

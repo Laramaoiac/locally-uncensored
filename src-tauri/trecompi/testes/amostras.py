@@ -464,6 +464,9 @@ def criar(pasta):
           "www/img/titles1/Vila.png": bola(), "www/save/.keep": "", "Game.exe": b"MZ" + b"\0" * 62, "package.json": '{"name": "Vila", "main": "www/index.html"}'}
     zipa("rpgmaker-mv.zip", mv)
     grava("filme.swf", swf())
+    grava("bola.gb", velharias.gameboy())
+    grava("pak01_dir.vpk", velharias.vpk({"cfg/jogo.txt": b"vida 30\n", "scripts/fala.txt": b"ola\n"}))
+    grava("Uma Cena/0.txt", velharias.nscripter()["0.txt"])
     grava("filme.dcr", b"XFIR\x14\0\0\0MDGF" + bytes(16))
     velharias.jar(j("bola.jar"), (0, 128, 64))
     janela = pe64({"user32.dll": ["CreateWindowExW"], "d3d9.dll": ["Direct3DCreate9"]}, janela=True)

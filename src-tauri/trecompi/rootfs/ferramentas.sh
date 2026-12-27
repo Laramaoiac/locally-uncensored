@@ -1206,14 +1206,13 @@ addon_decompilar() {
 }
 
 # Os motores mais antigos e menos comuns: LuaJIT (ljd) e Lua (unluac), HashLink
-# (hlbc), Director (projectorrays), visual novels (msg-tool), PS2 (PS2Recomp),
-# instaladores (innoextract, unshield), WebAssembly (wabt) e o UPX.
+# (hlbc), Director (projectorrays), instaladores (innoextract, unshield), WebAssembly (wabt) e o UPX.
 addon_abridores() {
   local r src b dest=$BENCH/abridores t=/tmp/abridores-teste
-  for r in luajit-decompiler-v2 unluac hlbc ProjectorRays msg-tool PS2Recomp; do need_repo "$r"; done
+  for r in luajit-decompiler-v2 unluac hlbc ProjectorRays; do need_repo "$r"; done
   rm -rf "$dest" "$t"
   mkdir -p "$dest"/{bin,licencas} "$t"
-  build_deps innoextract unshield wabt upx-ucl libboost-dev libmpg123-dev zlib1g-dev cmake ninja-build pkg-config nasm clang libclang-dev luajit lua5.1
+  build_deps innoextract unshield wabt upx-ucl libboost-dev libmpg123-dev zlib1g-dev cmake ninja-build pkg-config luajit lua5.1
   export JAVA_HOME
   JAVA_HOME=$(jdk21_home)
 
@@ -1247,25 +1246,11 @@ addon_abridores() {
   cp "$src"/LICENSE* "$dest/licencas/hlbc"
   rm -rf "$src"
 
-  src=$(scratch_copy msg-tool)
-  (cd "$src" && RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} cargo build --release)
-  install -m 755 "$CARGO_TARGET_DIR/release/msg_tool" "$dest/bin/msg-tool"
-  cp "$src"/LICENSE* "$dest/licencas/msg-tool"
-  rm -rf "$src"
-
   src=$(scratch_copy ProjectorRays)
   cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release
   ninja -C "$src/_b" -j "$(nproc)" projectorrays
   install -m 755 "$(find "$src/_b" -name projectorrays -type f | head -n 1)" "$dest/bin/"
   cp "$src/LICENSE" "$dest/licencas/projectorrays"
-  rm -rf "$src"
-
-  # Os dois programas que traduzem; o runtime (ps2xRuntime) entra em cada port.
-  src=$(scratch_copy PS2Recomp)
-  cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_RUNTIME=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF
-  ninja -C "$src/_b" -j "$(nproc)" ps2_recomp ps2_analyzer
-  for b in ps2_recomp ps2_analyzer; do install -m 755 "$(find "$src/_b" -name "$b" -type f | head -n 1)" "$dest/bin/"; done
-  cp "$src"/LICENSE* "$dest/licencas/ps2recomp"
   rm -rf "$src"
 
   for b in innoextract unshield wasm-decompile wasm2wat wat2wasm wasm-objdump wasm2c wasm-strip upx; do
@@ -1291,12 +1276,56 @@ addon_abridores() {
   upx -q -o "$t/menor" "$t/verdade" || echo "o upx não comprime este programa"
   says 'usage' hlbc --help
   says 'decompile' projectorrays --help
-  says 'unpack' msg-tool --help
-  says 'config.toml' ps2_recomp
-  says 'input_elf' ps2_analyzer
   says 'innoextract' innoextract --version
   says 'unshield' unshield -V
   rm -rf "$t"
+  du -sm "$dest" | cut -f1
+}
+
+# Pacotes e roteiros de visual novels.
+addon_novela() {
+  local src b dest=$BENCH/novela
+  need_repo msg-tool
+  rm -rf "$dest"
+  mkdir -p "$dest"/{bin,licencas}
+  build_deps cmake ninja-build pkg-config nasm clang libclang-dev
+  src=$(scratch_copy msg-tool)
+  (cd "$src" && RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} cargo build --release)
+  install -m 755 "$CARGO_TARGET_DIR/release/msg_tool" "$dest/bin/msg-tool"
+  cp "$src"/LICENSE* "$dest/licencas/msg-tool"
+  rm -rf "$src"
+
+  bundle_libs "$dest" "$dest"/bin/*
+  build_deps_done
+  for b in "$dest"/bin/*; do lib_wrapper "${b##*/}" "$dest"; done
+  check_libs "$dest" "$dest"/bin/*
+  says 'unpack' msg-tool --help
+  du -sm "$dest" | cut -f1
+}
+
+# Programas de PlayStation 2 em C++.
+addon_ps2() {
+  local src b dest=$BENCH/ps2
+  need_repo PS2Recomp
+  rm -rf "$dest"
+  mkdir -p "$dest"/{bin,licencas}
+  build_deps cmake ninja-build pkg-config
+  # Os dois programas que traduzem; o runtime (ps2xRuntime) entra em cada port.
+  src=$(scratch_copy PS2Recomp)
+  # As bibliotecas são presas por commit: um clone raso não chega nele depois que o branch anda.
+  grep -rl GIT_SHALLOW "$src" --include=CMakeLists.txt | xargs -r sed -i '/GIT_SHALLOW/d'
+  cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_BUILD_RUNTIME=OFF -DPS2X_BUILD_TEST=OFF -DPS2X_BUILD_STUDIO=OFF
+  ninja -C "$src/_b" -j "$(nproc)" ps2_recomp ps2_analyzer
+  for b in ps2_recomp ps2_analyzer; do install -m 755 "$(find "$src/_b" -name "$b" -type f | head -n 1)" "$dest/bin/"; done
+  cp "$src"/LICENSE* "$dest/licencas/ps2recomp"
+  rm -rf "$src"
+
+  bundle_libs "$dest" "$dest"/bin/*
+  build_deps_done
+  for b in "$dest"/bin/*; do lib_wrapper "${b##*/}" "$dest"; done
+  check_libs "$dest" "$dest"/bin/*
+  says 'config.toml' ps2_recomp
+  says 'input_elf' ps2_analyzer
   du -sm "$dest" | cut -f1
 }
 
@@ -1320,6 +1349,74 @@ addon_dirplayer() {
   says 'uso: dirplayer' dirplayer --help
   rm -f "$z"
   du -sm "$dest" | cut -f1
+}
+
+# O que vem compilado dos próprios projetos: OnscripterYuri (visual novels
+# NScripter numa página), Vineflower (Java) e Source 2 Viewer (.vpk da Valve).
+ONSCRIPTER_VERSAO=v0.7.7beta
+ONSCRIPTER_SHA256=7463f26534a42017f4a015eea342e88c3743b0dac44b4b512d94ba5e06da6e77
+VINEFLOWER_VERSAO=1.12.0
+VINEFLOWER_SHA256=1dfcfe974395734fa467ce620661c7623d05ba83670de0529b1fbd63ff548b9d
+SOURCE2_VERSAO=21.2
+SOURCE2_SHA256=d87e721c74e72f8f16bd0fa43e8020412602f24ff063ea5cadcc5f8f66af0df7
+addon_prontas() {
+  local t=/tmp/prontas g=https://github.com o=$BENCH/onscripter v=$BENCH/vineflower s=$BENCH/source2viewer
+  rm -rf "$t" "$o" "$v" "$s"
+  mkdir -p "$t" "$o" "$v" "$s"
+
+  fetch "$g/YuriSizuku/OnscripterYuri/releases/download/$ONSCRIPTER_VERSAO/onsyuri_${ONSCRIPTER_VERSAO}_web.7z" "$t/o.7z"
+  sha_check "$ONSCRIPTER_SHA256" "$t/o.7z"
+  7z x -y -o"$t" "$t/o.7z" >/dev/null
+  install -m 644 "$t"/onsyuri_web/onsyuri.{html,js,wasm} "$o/"
+  fetch "https://raw.githubusercontent.com/YuriSizuku/OnscripterYuri/$ONSCRIPTER_VERSAO/LICENSE" "$o/LICENSE.txt"
+  echo "OnscripterYuri $ONSCRIPTER_VERSAO, GPL-2.0. Código: $g/YuriSizuku/OnscripterYuri" >"$o/LEIA-ME.txt"
+  # A letra japonesa dos jogos que não trazem a deles.
+  apt-get update -qq
+  (cd "$t" && apt-get download -qq fonts-vlgothic && dpkg-deb -x fonts-vlgothic_*.deb f)
+  install -m 644 "$(find "$t/f" -name 'VL-Gothic-Regular.ttf' | head -n 1)" "$o/default.ttf"
+  cp "$t/f/usr/share/doc/fonts-vlgothic/copyright" "$o/LICENCA-default.ttf.txt"
+  install -m 644 "$HERE/portes/dirplayer.py" "$o/dirplayer.py"
+  wrapper onscripter "exec /usr/bin/python3 -I $o/dirplayer.py \"\$@\""
+
+  fetch "$g/Vineflower/vineflower/releases/download/$VINEFLOWER_VERSAO/vineflower-$VINEFLOWER_VERSAO.jar" "$v/vineflower.jar"
+  sha_check "$VINEFLOWER_SHA256" "$v/vineflower.jar"
+  wrapper vineflower "exec java -jar $v/vineflower.jar \"\$@\""
+
+  fetch "$g/ValveResourceFormat/ValveResourceFormat/releases/download/$SOURCE2_VERSAO/cli-linux-arm64.zip" "$t/s.zip"
+  sha_check "$SOURCE2_SHA256" "$t/s.zip"
+  python3 -I -m zipfile -e "$t/s.zip" "$s"
+  chmod 755 "$s/Source2Viewer-CLI"
+  wrapper source2viewer "exec env DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 $s/Source2Viewer-CLI \"\$@\""
+
+  says 'uso: dirplayer' onscripter --help
+  says 'Vineflower' vineflower --help
+  if [[ $(uname -m) == aarch64 ]]; then
+    mkdir "$t/p"
+    echo ola >"$t/p/ola.txt"
+    source2viewer -i "$t/p" --vpk_create "$t/p.vpk"
+    source2viewer -i "$t/p.vpk" -l | grep ola.txt
+  fi
+  rm -rf "$t"
+  du -sm "$o" "$v" "$s" | cut -f1
+}
+
+# O GB Recompiled traduz jogos de Game Boy para C.
+addon_gameboy() {
+  local src dest=$BENCH/gameboy
+  need_repo gb-recompiled
+  src=$(scratch_copy gb-recompiled)
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  build_deps cmake ninja-build
+  cmake -S "$src" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release
+  ninja -C "$src/_b" -j "$(nproc)" gbrecomp
+  build_deps_done
+  install -m 755 "$src/_b/bin/gbrecomp" "$dest/"
+  # Cada projeto que ele cria leva uma cópia do runtime.
+  cp -r "$src/runtime" "$src/LICENSE" "$dest/"
+  wrapper gbrecomp "exec $dest/gbrecomp \"\$@\""
+  says 'usage' gbrecomp --help
+  rm -rf "$src"
 }
 
 # O que já se sabe de cada motor e de cada jogo: as notas do universal-modder
