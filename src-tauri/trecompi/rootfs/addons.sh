@@ -60,7 +60,7 @@ DUMPER7_NDK_SHA256=dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa5
 ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nuclearrt sourceexplorer gdsdecomp ruffle fex
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
   dumper7
-  apt2 repos2 binwalk kaitai unreal switch apple pbdump repkg ffmpeg midia legendas clonar documentos letras unity mpv
+  apt2 repos2 binwalk kaitai unreal unreal5 switch apple pbdump repkg ffmpeg midia legendas clonar documentos letras unity mpv
   gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
   zig decompilar abridores novela ps2 dirplayer prontas gameboy notas apks ffdec modelos windows
   motor"
@@ -93,6 +93,7 @@ declare -A ADDON_REPOS=(
   [binwalk]=binwalk
   [kaitai]=kaitai_struct
   [unreal]="UEViewer repak"
+  [unreal5]="repak retoc CUE4Parse kismet-analyzer uesave jmap marauder"
   [switch]="hactool nstool 4NXCI-2026 nsz NSC_BUILDER NxExtractor"
   [apple]="carutil ipa-metadata"
   [pbdump]=pbdump.cpp
@@ -130,7 +131,7 @@ declare -A ADDON_DEPS=(
   [repos]=""
   [anaconda]="apt python2"
   # As que levam consigo só as bibliotecas que o apt e o apt2 não têm.
-  [binwalk]="apt apt2" [unreal]="apt apt2" [ffmpeg]="apt apt2" [gdb]="apt apt2" [gdbgui]="apt apt2" [rastreio]="apt apt2"
+  [binwalk]="apt apt2" [unreal]="apt apt2" [unreal5]="apt apt2 unreal" [ffmpeg]="apt apt2" [gdb]="apt apt2" [gdbgui]="apt apt2" [rastreio]="apt apt2"
   [pince]="apt apt2" [graficos]="apt apt2" [rr]="apt apt2" [bpf]="apt apt2" [imhex]="apt apt2" [love]="apt apt2"
   [easyrpg]="apt apt2" [scummvm]="apt apt2" [retroarch]="apt apt2"
   [midia]="apt apt2 ffmpeg" [legendas]="apt apt2 ffmpeg" [mpv]="apt apt2 ffmpeg" [clonar]="apt apt2"

@@ -326,6 +326,84 @@ PY
   rm -rf "$src" /tmp/porte-ueviewer "$neon" "$t"
 }
 
+# ─── Unreal 5 e o motor ─────────────────────────────────────────────────────
+
+# Os pacotes .utoc/.ucas (retoc), o que há neles em formatos comuns (uexportar,
+# sobre o CUE4Parse), a lógica dos blueprints, os jogos salvos, o mapa das
+# classes, e o unreal-motor, que instala o motor da Epic e compila com ele.
+addon_unreal5() {
+  local r src b lib oodle trava dest=$BENCH/unreal5 t=/tmp/unreal5-teste rid=linux-arm64
+  [[ $(uname -m) == x86_64 ]] && rid=linux-x64
+  for r in repak retoc CUE4Parse kismet-analyzer uesave jmap marauder; do need_repo "$r"; done
+  rm -rf "$dest" "$t"
+  mkdir -p "$dest"/{bin,licencas} "$t"
+  build_deps cmake
+  for r in retoc:retoc_cli:retoc uesave:uesave_cli:uesave jmap:jmap_dumper:jmap_dumper; do
+    src=$(scratch_copy "${r%%:*}")
+    b=${r##*:} r=${r%:*} trava=--locked
+    if [[ $b == retoc ]]; then
+      # A Oodle que o retoc conhece é só a de PC; o oodle_loader do nosso repak tem também a de ARM64.
+      oodle=$(scratch_copy repak)/oodle_loader trava=
+      printf '\n[patch."https://github.com/trumank/repak.git"]\noodle_loader = { path = "%s" }\n' "$oodle" >>"$src/Cargo.toml"
+      (cd "$src" && RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} cargo update -p oodle_loader)
+    fi
+    (cd "$src" && CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable} cargo build --release $trava -p "${r#*:}")
+    install -m 755 "$CARGO_TARGET_DIR/release/$b" "$dest/bin/$b"
+    strip "$dest/bin/$b"
+    cp "$(find "$src" -maxdepth 2 -name 'LICENSE*' | head -n 1)" "$dest/licencas/${r%%:*}"
+    rm -rf "$src" /tmp/src-repak "$CARGO_TARGET_DIR"
+    wrapper "$b" "exec $dest/bin/$b \"\$@\""
+  done
+  # O retoc procura a Oodle ao lado dele: é a mesma do repak e do umodel.
+  lib=$(sed -n 2p "$BENCH/unreal/oodle.txt")
+  grep -qaF "$lib" "$dest/bin/retoc"
+  ln -s "$BENCH/unreal/bin/$lib" "$dest/bin/$lib"
+
+  # Do código nativo do CUE4Parse só as animações (ACL); o cabelo e o gerador de .usmap do Windows ficam de fora.
+  src=$(scratch_copy CUE4Parse)
+  rm -rf "$src"/CUE4Parse-Natives/{Alembic,UsmapGen}/external
+  mkdir -p /tmp/porte-uexportar
+  cp "$HERE/portes/uexportar/uexportar.csproj" "$HERE/portes/uexportar/Program.cs" /tmp/porte-uexportar/
+  dotnet publish /tmp/porte-uexportar/uexportar.csproj -c Release -r "$rid" --self-contained false -o "$dest/uexportar" -p:Fonte="$src" -p:UseAppHost=false
+  [[ -f $dest/uexportar/CUE4Parse-Natives.so ]]
+  cp "$src/LICENSE" "$dest/licencas/CUE4Parse"
+  cp "$src/NOTICE" "$dest/licencas/CUE4Parse-avisos"
+  rm -rf "$src" /tmp/porte-uexportar
+
+  src=$(scratch_copy kismet-analyzer)
+  dotnet publish "$(find "$src" -maxdepth 2 -name kismet-analyzer.csproj | head -n 1)" -c Release -o "$dest/kismet-analyzer" -p:UseAppHost=false
+  cp "$(find "$src" -maxdepth 1 -name 'LICENSE*' | head -n 1)" "$dest/licencas/kismet-analyzer"
+  rm -rf "$src"
+  find "$dest" -name '*.pdb' -delete
+  for b in uexportar kismet-analyzer; do wrapper "$b" "DOTNET_ROLL_FORWARD=Major exec dotnet $dest/$b/$b.dll \"\$@\""; done
+
+  src=$(scratch_copy marauder)
+  /opt/venv/bin/python3 -m venv "$dest/marauder"
+  "$dest/marauder/bin/python3" -m pip install -q "$src"
+  cp "$src/LICENSE" "$dest/licencas/marauder"
+  rm -rf "$src"
+  wrapper marauder "exec $dest/marauder/bin/marauder \"\$@\""
+  build_deps_done
+
+  install -m 755 "$HERE/portes/unreal_motor.py" "$dest/unreal_motor.py"
+  wrapper unreal-motor "exec /opt/venv/bin/python3 -I $dest/unreal_motor.py \"\$@\""
+  check_libs "$dest" "$dest"/bin/{retoc,uesave,jmap_dumper}
+
+  mkdir -p "$t/jogo/Jogo/Config" "$t/paks"
+  echo '[/Script/Jogo]' >"$t/jogo/Jogo/Config/DefaultGame.ini"
+  repak pack -q --version V11 "$t/jogo" "$t/paks/jogo.pak"
+  uexportar "$t/paks" "$t/fora" --versao 5.6
+  cmp "$t/jogo/Jogo/Config/DefaultGame.ini" "$t/fora/Jogo/Config/DefaultGame.ini"
+  says 'to-legacy' retoc --help
+  says 'to-json' uesave --help
+  says 'usage' jmap_dumper --help
+  says 'gen-cfg' kismet-analyzer --help
+  says 'usage' marauder --help
+  says 'uso' unreal-motor --help
+  rm -rf "$t"
+  du -sm "$dest" | cut -f1
+}
+
 # ─── Nintendo Switch ────────────────────────────────────────────────────────
 
 # Para os jogos que você copiou do seu console: extrair, converter, comprimir.

@@ -35,6 +35,8 @@ MESA_REPOS=(
   love Player scummvm RetroArch
   J2ME-Loader GDevelop luajit-decompiler-v2 unluac hlbc ProjectorRays dirplayer-rs msg-tool universal-modder
   OnscripterYuri vineflower ValveResourceFormat gb-recompiled
+  # Unreal 4 e 5
+  retoc CUE4Parse kismet-analyzer uesave jmap marauder
   # Projetos de recompilação, para estudar e continuar
   PS2Recomp d2recomp saboteur-android repentogxm REPENTOGON Mewgatitos tboi-recomp tboi-recomp-cleanroom
   the-browsing-of-isaac isaac-repentance-plus-native-aarch64
@@ -47,7 +49,7 @@ MESA_REPOS=(
 MESA_SO_PRONTOS=(
   scummvm RetroArch renderdoc FFmpeg NSC_BUILDER ImHex ImHex-Patterns love tracy pwndbg gdb-frontend bcc Player MediaInfo
   J2ME-Loader GDevelop luajit-decompiler-v2 unluac hlbc ProjectorRays dirplayer-rs msg-tool universal-modder PS2Recomp
-  OnscripterYuri vineflower ValveResourceFormat gb-recompiled
+  OnscripterYuri vineflower ValveResourceFormat gb-recompiled retoc CUE4Parse kismet-analyzer uesave jmap marauder
 )
 # Privados: só com um token; sem ele ficam de fora sem falhar.
 FULL_PRIVATE=(zorbie-engine-kt android-compose-template antigravity-workbench-backup)
@@ -56,7 +58,7 @@ FULL_PRIVATE=(zorbie-engine-kt android-compose-template antigravity-workbench-ba
 EXTRA_PRIVATE=(bancada-workbench-apk)
 # Clonados com submódulos (o build do N64Recomp e o do UndertaleModCli, que
 # usa o Underanalyzer, precisam; o love-android é modelo).
-SUBMODULE_REPOS=(N64Recomp UndertaleModTool love-android nstool)
+SUBMODULE_REPOS=(N64Recomp UndertaleModTool love-android nstool CUE4Parse kismet-analyzer)
 # Branch que a bancada usa quando não é a padrão.
 declare -A REPO_BRANCH=([locally-uncensored]=trecompi-studio)
 # Os que não têm fork em $GITHUB_OWNER: clonados do projeto original.
@@ -76,6 +78,8 @@ declare -A REPO_SOURCE=(
   [ProjectorRays]=ProjectorRays/ProjectorRays [dirplayer-rs]=igorlira/dirplayer-rs [OnscripterYuri]=YuriSizuku/OnscripterYuri
   [vineflower]=Vineflower/vineflower [ValveResourceFormat]=ValveResourceFormat/ValveResourceFormat [gb-recompiled]=arcanite24/gb-recompiled
   [msg-tool]=lifegpc/msg-tool [PS2Recomp]=ran-j/PS2Recomp
+  [retoc]=trumank/retoc [uesave]=trumank/uesave [jmap]=trumank/jmap [kismet-analyzer]=trumank/kismet-analyzer
+  [CUE4Parse]=FabianFG/CUE4Parse [marauder]=anantoni/marauder
 )
 # Projetos de outros donos com versões numeradas: a etapa usa a versão mais nova
 # que casa com o padrão, não a ponta do branch, que muda todo dia. Lido pelo
@@ -86,6 +90,7 @@ declare -A REPO_TAG=(
   [tracy]='v[0-9]*' [PINCE]='v[0-9]*' [renderdoc]='v[0-9]*' [nsz]='[0-9]*'
   [unrpyc]='v[0-9]*' [bundletool]='[0-9]*' [jpexs-decompiler]='version[0-9]*'
   [ProjectorRays]='v[0-9]*' [msg-tool]='v[0-9]*' [PS2Recomp]='v[0-9]*'
+  [retoc]='v[0-9]*' [uesave]='v[0-9]*' [marauder]='v[0-9]*'
 )
 # Apagados logo depois do clone. A chave privada de teste do minizip-ng faria a
 # conferência de segredos da bancada recusar o rootfs.
