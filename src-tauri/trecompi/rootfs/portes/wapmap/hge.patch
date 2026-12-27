@@ -1,0 +1,52 @@
+--- a/src/helpers/hgefont.cpp
++++ b/src/helpers/hgefont.cpp
+@@ -44,8 +44,8 @@
+ 
+     ZeroMemory( &letters_, sizeof(letters_) );
+     ZeroMemory( &realw_, sizeof(realw_) );
+-    ZeroMemory( &pre_, sizeof(letters_) );
+-    ZeroMemory( &post_, sizeof(letters_) );
++    ZeroMemory( &pre_, sizeof(pre_) );
++    ZeroMemory( &post_, sizeof(post_) );
+ 
+     // Load font description
+ 
+@@ -274,9 +274,11 @@
+ 
+ void hgeFont::printf(const float x, const float y, const int align, 
+                      const char* format, BOOL pbDisableColors, ...) {
+-    const auto p_arg = reinterpret_cast<char *>(&pbDisableColors) + sizeof(pbDisableColors);
++    va_list p_arg;
++    va_start(p_arg, pbDisableColors);
+ 
+     _vsnprintf(buffer_, sizeof(buffer_) - 1, format, p_arg);
++    va_end(p_arg);
+     buffer_[sizeof(buffer_) - 1] = 0;
+     //vsprintf(buffer, format, pArg);
+ 
+@@ -286,9 +288,11 @@
+ void hgeFont::printfb(const float x, const float y, const float w, const float h,
+                       const int align, BOOL pbDisableColors, const char* format, ...) {
+     auto lines = 0;
+-    const auto p_arg = reinterpret_cast<char *>(&format) + sizeof(format);
++    va_list p_arg;
++    va_start(p_arg, format);
+ 
+     _vsnprintf(buffer_, sizeof(buffer_) - 1, format, p_arg);
++    va_end(p_arg);
+     buffer_[sizeof(buffer_) - 1] = 0;
+     //vsprintf(buffer, format, pArg);
+ 
+@@ -478,9 +482,9 @@
+     col_ = 0xFFFFFFFF;
+ 
+     ZeroMemory( &letters_, sizeof(letters_) );
+-    ZeroMemory( &pre_, sizeof(letters_) );
+-    ZeroMemory( &post_, sizeof(letters_) );
+-    ZeroMemory( &realw_, sizeof(letters_) );
++    ZeroMemory( &pre_, sizeof(pre_) );
++    ZeroMemory( &post_, sizeof(post_) );
++    ZeroMemory( &realw_, sizeof(realw_) );
+ 
+     char* pdesc = _get_line(data, buffer_);
+     if (!strncmp(buffer_, "<?xml", 5)) {

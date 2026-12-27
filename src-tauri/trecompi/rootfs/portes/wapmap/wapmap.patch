@@ -1,0 +1,2396 @@
+--- na/WapMap/cAutoUpdater.cpp
++++ nb/WapMap/cAutoUpdater.cpp
+@@ -1,353 +1,16 @@
+ #include "cAutoUpdater.h"
+-#include <curl/curl.h>
+-#include <curl/easy.h>
+-#include <sstream>
+-#include "globals.h"
+-#include "langID.h"
+-#include "../shared/commonFunc.h"
+-#include "states/editing_ww.h"
+-#include "resources.h"
+-#include "version.h"
+-#include "../shared/ZipLib/ZipArchive.h"
+-#include "../shared/ZipLib/utils/stream_utils.h"
+ 
++// O atualizador baixava o WapMap do Windows; aqui quem atualiza e a bancada.
++cAUAL::cAUAL(cAutoUpdater *owner) { m_hOwn = owner; }
+ 
+-#define RELEASES_API "https://api.github.com/repos/Zax37/WapMap/releases/latest"
++void cAUAL::action(const gcn::ActionEvent &) {}
+ 
+-extern HGE *hge;
++cAutoUpdater::cAutoUpdater() { iState = AU_NONE; iThreadsRunning = 0; }
+ 
+-cAutoUpdater *_AU_GLOBAL_PTR;
+-int DOWNLOAD_PROGRESS = 0;
++cAutoUpdater::~cAutoUpdater() {}
+ 
+-bool isDisplayingFirstRunMessage() {
+-    return GV->bFirstRun && GV->editState->FirstRun_data;
+-}
++bool cAutoUpdater::Think() { return true; }
+ 
+-void from_json(const nlohmann::json &j, GitAPIReleaseAsset &releaseAsset) {
+-    j.at("browser_download_url").get_to(releaseAsset.browser_download_url);
+-    j.at("size").get_to(releaseAsset.size);
+-}
++cAutoUpdater *_AU_GLOBAL_PTR = nullptr;
+ 
+-size_t writeToString(void *ptr, size_t size, size_t nmemb, std::string *data) {
+-    data->append((char *) ptr, size * nmemb);
+-    return size * nmemb;
+-}
+-
+-size_t writeToMemory(void *ptr, size_t size, size_t nmemb, const char *data) {
+-    void *target = (void *) (data + _AU_GLOBAL_PTR->downloadedBytes);
+-    size_t realsize = size * nmemb;
+-    memcpy(target, ptr, realsize);
+-    _AU_GLOBAL_PTR->downloadedBytes += realsize;
+-    DOWNLOAD_PROGRESS = ((100.0 * _AU_GLOBAL_PTR->downloadedBytes) / _AU_GLOBAL_PTR->releaseAsset.size);
+-    return realsize;
+-}
+-
+-void cAUAL::action(const gcn::ActionEvent &actionEvent) {
+-    if (actionEvent.getSource() == m_hOwn->butYes) {
+-        if (m_hOwn->hUpdatePackage) {
+-            std::stringbuf sb(std::string(m_hOwn->hUpdatePackage, m_hOwn->downloadedBytes), std::ios_base::in);
+-            std::istream is(&sb);
+-            auto archive = ZipArchive::Create(is);
+-            size_t entries_count = archive->GetEntriesCount();
+-
+-            std::string prefix = ".wm_update";
+-
+-            CreateDirectory(prefix.c_str(), NULL);
+-            SetFileAttributes(prefix.c_str(), FILE_ATTRIBUTE_HIDDEN);
+-
+-            prefix += '/';
+-
+-            std::ofstream fs;
+-            for (size_t i = 0; i < entries_count; i++) {
+-                auto entry = archive->GetEntry(i);
+-                std::string filepath = prefix + entry->GetFullName();
+-
+-                if (filepath.back() == '/') {
+-                    filepath.pop_back();
+-                    CreateDirectory(filepath.c_str(), NULL);
+-                    continue;
+-                }
+-
+-                auto dataStream = entry->GetDecompressionStream();
+-                fs.open(filepath, std::fstream::binary | std::fstream::out);
+-                utils::stream::copy(*dataStream, fs);
+-                fs.flush();
+-                fs.close();
+-
+-                entry->CloseDecompressionStream();
+-            }
+-
+-            prefix.pop_back();
+-            prefix += ".exe";
+-
+-            HRSRC hResource = FindResource(nullptr, MAKEINTRESOURCEA(WM_UPDATER), "TEXT");
+-            HGLOBAL hMemory = LoadResource(nullptr, hResource);
+-            size_t dwSize = SizeofResource(nullptr, hResource);
+-            void *lpLock = LockResource(hMemory);
+-            HANDLE hFile = CreateFile(prefix.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+-                                      NULL);
+-            DWORD dwByteWritten;
+-            WriteFile(hFile, lpLock, dwSize, &dwByteWritten, NULL);
+-            CloseHandle(hFile);
+-            FreeResource(hMemory);
+-
+-            if (dwByteWritten == dwSize) {
+-                ShellExecuteA(
+-                        NULL,
+-                        "open",
+-                        prefix.c_str(),
+-                        "",
+-                        "",
+-                        SW_SHOWNORMAL
+-                );
+-                exit(666);
+-            } else {
+-                GV->Console->Print("~r~Couldn't create updater executable! (no write access?)");
+-            }
+-        } else m_hOwn->TransformToDownload();
+-    } else if (actionEvent.getSource() == m_hOwn->butNo) {
+-        m_hOwn->bKill = 1;
+-    }
+-}
+-
+-cAUAL::cAUAL(cAutoUpdater *owner) {
+-    m_hOwn = owner;
+-}
+-
+-cAutoUpdater::cAutoUpdater() {
+-    iState = AU_NONE;
+-    _AU_GLOBAL_PTR = this;
+-    winActualize = NULL;
+-    hAL = NULL;
+-    //hVP = NULL;
+-    vpActualize = NULL;
+-    labActualize = NULL;
+-    butYes = butNo = NULL;
+-
+-    curl_handle_single = curl_easy_init();
+-    curl_handle_multi = curl_multi_init();
+-    if (curl_handle_single && curl_handle_multi) {
+-        GV->Console->Printf("Checking for updates on ~y~%s~w~...", RELEASES_API);
+-        curl_easy_setopt(curl_handle_single, CURLOPT_URL, RELEASES_API);
+-        curl_easy_setopt(curl_handle_single, CURLOPT_WRITEDATA, &response);
+-        curl_easy_setopt(curl_handle_single, CURLOPT_WRITEFUNCTION, writeToString);
+-        curl_easy_setopt(curl_handle_single, CURLOPT_USERAGENT, "curl/7.42.0");
+-        curl_multi_add_handle(curl_handle_multi, curl_handle_single);
+-        curl_multi_perform(curl_handle_multi, &iThreadsRunning);
+-
+-        iState = AU_SEARCHING_FOR_UPDATES;
+-    } else {
+-        GV->Console->Print("~r~Failed to check for updates!");
+-    }
+-}
+-
+-bool cAutoUpdater::Think() {
+-    if (dDelay > 0) {
+-        dDelay -= hge->Timer_GetDelta();
+-        return false;
+-    }
+-
+-    if (hUpdatePackage) {
+-        pbProgress->setProgress(DOWNLOAD_PROGRESS / 10);
+-    }
+-
+-    if (iThreadsRunning > 0) {
+-        long tm;
+-        int dontTakeTooLong = 0;
+-        while (iThreadsRunning > 0) {
+-            curl_multi_perform(curl_handle_multi, &iThreadsRunning);
+-            curl_multi_timeout(curl_handle_multi, &tm);
+-
+-            if (tm > 0) {
+-                dDelay = tm * 0.00000001;
+-                return false;
+-            }
+-
+-            dDelay = 0;
+-            if (++dontTakeTooLong > 3) {
+-                dDelay = 0.001;
+-                return false;
+-            }
+-        }
+-    }
+-
+-    switch (iState) {
+-        case AU_SEARCHING_FOR_UPDATES:
+-            curl_easy_cleanup(curl_handle_single);
+-            curl_multi_cleanup(curl_handle_multi);
+-
+-            if (response.empty()) {
+-                GV->Console->Print("~r~Failed to check for updates!");
+-                return true;
+-            } else try {
+-                auto parsed = nlohmann::json::parse(response);
+-                auto tag_name = parsed["tag_name"].get<std::string>();
+-                int majorVersion, minorVersion, patchVersion;
+-
+-                if (sscanf(tag_name.c_str(), "v%d.%d.%d", &majorVersion, &minorVersion, &patchVersion) != 3) {
+-                    GV->Console->Print("~r~Received unexpected response from Git API when checking for updates!");
+-                    GV->Console->Print(response.c_str());
+-                    return true;
+-                }
+-
+-                if (majorVersion > MAJOR_VERSION ||
+-                    (majorVersion == MAJOR_VERSION && (minorVersion > MINOR_VERSION ||
+-                                                       (minorVersion == MINOR_VERSION && patchVersion > PATCH_VERSION)
+-                    ))
+-                        ) {
+-                    GV->Console->Printf("New version available to download: %s", tag_name.c_str());
+-
+-                    auto assets = parsed["assets"].get<std::vector<GitAPIReleaseAsset>>();
+-                    for (auto asset : assets) {
+-                        if (!asset.browser_download_url.empty()) {
+-                            releaseAsset = asset;
+-                            PopupQuestion();
+-                            return false;
+-                        }
+-                    }
+-
+-                    GV->Console->Printf("~r~Just kidding. Nothing to download there.");
+-                    return true;
+-                }
+-                GV->Console->Printf("All up to date!");
+-                return true;
+-            } catch (...) {
+-                GV->Console->Print("~r~Failed to check for updates!");
+-                return true;
+-            }
+-            break;
+-        case AU_ASKING_TO_UPDATE:
+-            return bKill;
+-            break;
+-        case AU_DOWNLOADING_UPDATE:
+-            curl_easy_cleanup(curl_handle_single);
+-            curl_multi_cleanup(curl_handle_multi);
+-            TransformToExit();
+-            break;
+-        default:
+-            return true;
+-    }
+-    return false;
+-}
+-
+-cAutoUpdater::~cAutoUpdater() {
+-    if (winActualize != NULL) {
+-        delete butYes, butNo;
+-        delete labActualize;
+-        delete winActualize;
+-        delete hAL;
+-        delete vpActualize;
+-        //delete hVP;
+-    }
+-}
+-
+-void cAutoUpdater::PopupQuestion() {
+-    iState = AU_ASKING_TO_UPDATE;
+-    if (isDisplayingFirstRunMessage()) return;
+-
+-    hAL = new cAUAL(this);
+-    if (winActualize == NULL)
+-        winActualize = new SHR::Win(&GV->gcnParts, GETL(Lang_ActualizeCaption));
+-    else
+-        winActualize->setCaption(GETL(Lang_ActualizeCaption));
+-    winActualize->setDimension(
+-            gcn::Rectangle(0, 0, 400, 120 + GV->fntMyriad16->GetStringBlockHeight(390, GETL(Lang_ActualizeQuestion))));
+-    if (labActualize == NULL)
+-        labActualize = new SHR::Lab(GETL(Lang_ActualizeQuestion));
+-    else
+-        labActualize->setCaption(GETL(Lang_ActualizeQuestion));
+-    labActualize->setAlignment(Graphics::CENTER);
+-    labActualize->adjustSize();
+-    labActualize->setHeight(winActualize->getHeight() - 60);
+-    winActualize->add(labActualize, (winActualize->getWidth() - labActualize->getWidth()) / 2, 15);
+-    GV->editState->conMain->add(winActualize, hge->System_GetState(HGE_SCREENWIDTH) / 2 - 200,
+-              hge->System_GetState(HGE_SCREENHEIGHT) / 2 - winActualize->getHeight() / 2);
+-
+-    butYes = new SHR::But(GV->hGfxInterface, GETL(Lang_Yes));
+-    butYes->setDimension(gcn::Rectangle(0, 0, 100, 32));
+-    butYes->addActionListener(hAL);
+-    winActualize->add(butYes, 75, winActualize->getHeight() - 55);
+-
+-    butNo = new SHR::But(GV->hGfxInterface, GETL(Lang_No));
+-    butNo->setDimension(gcn::Rectangle(0, 0, 100, 32));
+-    butNo->addActionListener(hAL);
+-    winActualize->add(butNo, 225, winActualize->getHeight() - 55);
+-}
+-
+-void cAutoUpdater::TransformToExit() {
+-    pbProgress->setVisible(0);
+-    butNo->setVisible(0);
+-
+-    butYes->setCaption(GETL(Lang_OK));
+-    butYes->setX(150);
+-    butYes->setVisible(1);
+-
+-    labActualize->setCaption(GETL(Lang_PatchRestart));
+-    labActualize->adjustSize();
+-    labActualize->setX((winActualize->getWidth() - labActualize->getWidth()) / 2);
+-
+-    iState = AU_ASKING_TO_UPDATE;
+-}
+-
+-void cAutoUpdater::TransformToDownload() {
+-    butYes->setVisible(0);
+-    labActualize->setCaption(GETL(Lang_DownloadingUpdate));
+-    labActualize->adjustSize();
+-    labActualize->setX((winActualize->getWidth() - labActualize->getWidth()) / 2);
+-    butNo->setX(150);
+-    butNo->setCaption(GETL(Lang_Cancel));
+-    pbProgress = new SHR::ProgressBar(&GV->gcnParts);
+-    pbProgress->setDimension(gcn::Rectangle(0, 0, 380, 31));
+-    pbProgress->setProgress(0);
+-    pbProgress->setEnd(10);
+-    winActualize->add(pbProgress, 10, 40);
+-
+-    /*hVP = new cAUVP(this);
+-
+-    vpActualize = new WIDG::Viewport(hVP, 0);
+-    winActualize->add(vpActualize, 5, 5);*/
+-
+-    curl_handle_single = curl_easy_init();
+-    curl_easy_setopt(curl_handle_single, CURLOPT_URL, releaseAsset.browser_download_url.c_str());
+-    curl_easy_setopt(curl_handle_single, CURLOPT_USERAGENT, "curl/7.42.0");
+-    auto res = curl_easy_perform(curl_handle_single);
+-
+-    std::string location;
+-    if (res == CURLE_OK) {
+-        int response_code;
+-        res = curl_easy_getinfo(curl_handle_single, CURLINFO_RESPONSE_CODE, &response_code);
+-
+-        if (res == CURLE_OK && (response_code / 100) == 3) {
+-            const char *tmp;
+-            res = curl_easy_getinfo(curl_handle_single, CURLINFO_REDIRECT_URL, &tmp);
+-            if (res == CURLE_OK) {
+-                location = tmp;
+-            }
+-        }
+-    }
+-    if (res != CURLE_OK) {
+-        GV->Console->Print("~r~ Couldn't download the patch file.");
+-        iState = AU_NONE;
+-        return;
+-    }
+-    curl_easy_cleanup(curl_handle_single);
+-
+-    hUpdatePackage = new char[releaseAsset.size];
+-    downloadedBytes = 0;
+-
+-    curl_handle_single = curl_easy_init();
+-    curl_handle_multi = curl_multi_init();
+-
+-    if (curl_handle_single && curl_handle_multi) {
+-        curl_easy_setopt(curl_handle_single, CURLOPT_URL, location.c_str());
+-        curl_easy_setopt(curl_handle_single, CURLOPT_WRITEDATA, hUpdatePackage);
+-        curl_easy_setopt(curl_handle_single, CURLOPT_WRITEFUNCTION, writeToMemory);
+-        curl_easy_setopt(curl_handle_single, CURLOPT_USERAGENT, "curl/7.42.0");
+-        curl_multi_add_handle(curl_handle_multi, curl_handle_single);
+-        curl_multi_perform(curl_handle_multi, &iThreadsRunning);
+-        iState = AU_DOWNLOADING_UPDATE;
+-    } else {
+-        GV->Console->Print("~r~ Couldn't download the patch file.");
+-        iState = AU_NONE;
+-    }
+-}
++void cAutoUpdater::PopupQuestion() {}
+--- na/WapMap/cBrush.cpp
++++ nb/WapMap/cBrush.cpp
+@@ -24,7 +24,7 @@
+ 
+     if (lua_tonumber(L, 1) == 0)
+         return 0;
+-    cBrushSetting *ptr = (cBrushSetting *) (int) lua_tonumber(L, 1);
++    cBrushSetting *ptr = (cBrushSetting *) (intptr_t) lua_tonumber(L, 1);
+     const char *opt = lua_tostring(L, 2);
+ 
+     ((cDynamicListModel *) ((SHR::DropDown *) ptr->hWidg)->getListModel())->Add(opt);
+@@ -40,7 +40,7 @@
+         return 1;
+     }
+ 
+-    cBrushSetting *ptr = (cBrushSetting *) (int) lua_tonumber(L, 1);
++    cBrushSetting *ptr = (cBrushSetting *) (intptr_t) lua_tonumber(L, 1);
+     if (!ptr) {
+         lua_pushinteger(L, 0);
+         return 1;
+@@ -120,7 +120,7 @@
+ #ifdef BUILD_DEBUG
+     GV->Console->Printf("~g~Brush Lua: generated setting widget (0x%p).", set);
+ #endif
+-    lua_pushinteger(L, (int) set);
++    lua_pushinteger(L, (intptr_t) set);
+     return 1;
+ }
+ 
+@@ -136,7 +136,7 @@
+         return 0;
+     }
+ 
+-    WWD::Plane *plane = (WWD::Plane *) (int) lua_tonumber(L, 1);
++    WWD::Plane *plane = (WWD::Plane *) (intptr_t) lua_tonumber(L, 1);
+     int x = lua_tonumber(L, 2);
+     int y = lua_tonumber(L, 3);
+ 
+@@ -177,7 +177,7 @@
+     }
+ 
+ 
+-    WWD::Plane *plane = (WWD::Plane *) (int) lua_tonumber(L, 1);
++    WWD::Plane *plane = (WWD::Plane *) (intptr_t) lua_tonumber(L, 1);
+     int x = lua_tonumber(L, 2);
+     int y = lua_tonumber(L, 3);
+     int tile = lua_tonumber(L, 4);
+@@ -480,7 +480,7 @@
+     if (!GV->jmp_val) {
+         lua_getglobal(m_L, "cbBrushPlaced");
+ 
+-        lua_pushnumber(m_L, (int) phPlane);
++        lua_pushnumber(m_L, (intptr_t) phPlane);
+         lua_pushnumber(m_L, piX);
+         lua_pushnumber(m_L, piY);
+ 
+@@ -496,7 +496,7 @@
+     if (!GV->jmp_val) {
+         lua_getglobal(m_L, "cbBrushPlaced");
+ 
+-        lua_pushnumber(m_L, (int) phPlane);
++        lua_pushnumber(m_L, (intptr_t) phPlane);
+         lua_pushnumber(m_L, piX);
+         lua_pushnumber(m_L, piY);
+ 
+--- na/WapMap/cControllerIPC.cpp
++++ nb/WapMap/cControllerIPC.cpp
+@@ -1,57 +1,39 @@
+ #include "cControllerIPC.h"
+ #include "globals.h"
+ #include "states/editing_ww.h"
++#include <sys/socket.h>
++#include <sys/un.h>
++
++// A pasta de dados e unica por usuario; o soquete nela diz se ja ha um WapMap aberto.
++static sockaddr_un Endereco() {
++    sockaddr_un a{};
++    a.sun_family = AF_UNIX;
++    snprintf(a.sun_path, sizeof(a.sun_path), "/tmp/wapmap-%u.sock", (unsigned) getuid());
++    return a;
++}
+ 
+ cServerIPC::cServerIPC() {
+-    hMailslot = CreateMailslot(WM_MAILSLOT, MAX_PATH + 1, 0, NULL);
+-    if (hMailslot == INVALID_HANDLE_VALUE) {
+-        GV->Console->Printf("~r~Failed to create mailslot: ~y~%d~r~.", GetLastError());
+-        bOk = 0;
+-    } else {
+-        GV->Console->Printf("~g~Mailslot created.");
+-        bOk = 1;
+-    }
++    sockaddr_un a = Endereco();
++    unlink(a.sun_path);
++    iSocket = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++    bOk = iSocket >= 0 && bind(iSocket, (sockaddr *) &a, sizeof(a)) == 0;
++    GV->Console->Printf(bOk ? "~g~IPC socket created." : "~r~Failed to create IPC socket.");
+ }
+ 
+ cServerIPC::~cServerIPC() {
+-    if (bOk)
+-        CloseHandle(hMailslot);
++    if (iSocket >= 0) close(iSocket);
++    if (bOk) unlink(Endereco().sun_path);
+ }
+ 
+ bool cServerIPC::Think() {
+     if (!bOk) return false;
+-    DWORD msgSize;
+-    bool err;
+-
+-    err = GetMailslotInfo(hMailslot, 0, &msgSize, 0, 0);
+-
+-    if (!err)
+-        GV->Console->Printf("~r~Failed to retrieve mailslot data: ~y~%s~r~.", GetLastError());
+-    else if (msgSize != (DWORD) MAILSLOT_NO_MESSAGE) {
+-        GV->Console->Printf("~w~Mailslot message received of ~y~%d ~w~bytes.", msgSize);
+-        void *buffer;
+-        buffer = GlobalAlloc(GMEM_FIXED, msgSize);
+-        if (!buffer)
+-            GV->Console->Printf("~r~- Error allocating memory for mailslot message.");
+-        else {
+-            DWORD numRead;
+-            err = ReadFile(hMailslot, buffer, msgSize, &numRead, 0);
+-            if (!err)
+-                GV->Console->Printf("~r~- Error reading mailslot message: ~y~%d~r~.", GetLastError());
+-            else if (msgSize != numRead)
+-                GV->Console->Printf("~r~- Error reading mailslot message, not enough data.");
+-            else {
+-                char *msg = (char *) buffer;
+-                if (msg[0] == WM_IPC_OPENFILE) {
+-                    GV->Console->Printf("~g~- Remote procedure: open map. Path: %s", &msg[1]);
+-                    GV->editState->vstrMapsToLoad.emplace_back(&(msg[1]));
+-                }
+-                GlobalFree(buffer);
+-                return true;
+-            }
+-        }
+-    }
+-    return false;
++    char msg[MAX_PATH + 2];
++    ssize_t n = recv(iSocket, msg, sizeof(msg) - 1, 0);
++    if (n < 2 || msg[0] != WM_IPC_OPENFILE) return false;
++    msg[n] = 0;
++    GV->Console->Printf("~g~- Remote procedure: open map. Path: %s", &msg[1]);
++    GV->editState->vstrMapsToLoad.emplace_back(&msg[1]);
++    return true;
+ }
+ 
+ cClientIPC::cClientIPC() {
+@@ -60,48 +42,18 @@
+ }
+ 
+ cClientIPC::~cClientIPC() {
+-
++    if (iSocket >= 0) close(iSocket);
+ }
+ 
+ bool cClientIPC::Connect() {
+-    if (bConnected) return 1;
+-    hMailslot = CreateFile(WM_MAILSLOT, GENERIC_WRITE, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+-    if (hMailslot == INVALID_HANDLE_VALUE) {
+-        //GV->Console->Printf("~r~Unable to connect to mailslot: ~y~%s~r~.", GetLastError());
+-    } else {
+-        bConnected = 1;
+-    }
++    if (bConnected) return true;
++    sockaddr_un a = Endereco();
++    if (iSocket < 0) iSocket = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    bConnected = iSocket >= 0 && connect(iSocket, (sockaddr *) &a, sizeof(a)) == 0;
+     return bConnected;
+ }
+ 
+ bool cClientIPC::RemoteOpenMap(const char *szPath) {
+-    if (!bConnected) return 0;
+-    int len;
+-    char *msg;
+-
+-    if (szPath[0] == '"') {
+-        len = strlen(szPath) - 1;
+-        msg = new char[len + 1];
+-        for (int i = 1; i < len; i++) msg[i] = szPath[i];
+-    } else {
+-        len = strlen(szPath) + 1;
+-        msg = new char[len + 1];
+-        for (int i = 1; i < len; i++) msg[i] = szPath[i - 1];
+-    }
+-    msg[len] = '\0';
+-    msg[0] = WM_IPC_OPENFILE;
+-
+-    bool err;
+-    DWORD numWritten;
+-
+-    err = WriteFile(hMailslot, msg, len + 1, &numWritten, 0);
+-    if (!err) {
+-        //GV->Console->Printf("~r~Unable to send IPC message: ~y~%s~r~.", GetLastError());
+-        return 0;
+-    }
+-    if (numWritten != len + 1) {
+-        //GV->Console->Printf("~r~Error sending IPC message, not enough data send.");
+-        return 0;
+-    }
+-    return 1;
++    std::string msg = char(WM_IPC_OPENFILE) + std::string(szPath);
++    return bConnected && msg.size() <= MAX_PATH && send(iSocket, msg.data(), msg.size(), 0) == (ssize_t) msg.size();
+ }
+--- na/WapMap/cControllerIPC.h
++++ nb/WapMap/cControllerIPC.h
+@@ -3,13 +3,11 @@
+ 
+ #include <windows.h>
+ 
+-#define WM_MAILSLOT "\\\\.\\mailslot\\WapMap"
+-
+ #define WM_IPC_OPENFILE 1
+ 
+ class cClientIPC {
+ private:
+-    HANDLE hMailslot;
++    int iSocket = -1;
+     bool bConnected;
+ public:
+     cClientIPC();
+@@ -26,7 +24,7 @@
+ class cServerIPC {
+ private:
+     bool bOk;
+-    HANDLE hMailslot;
++    int iSocket = -1;
+ public:
+     cServerIPC();
+ 
+--- na/WapMap/cDataController.cpp
++++ nb/WapMap/cDataController.cpp
+@@ -55,6 +55,7 @@
+             tmp.append("/_UNKNOWN_GAME");
+             break;
+     }
++    tmp = AcharArquivo(tmp);
+     FILE *f = fopen(tmp.c_str(), "rb");
+     if (!f) {
+         hREZ = 0;
+@@ -65,7 +66,7 @@
+     }
+ 
+     tmp = strGameDir;
+-    tmp.append("/Assets");
++    tmp = AcharArquivo(tmp + "/Assets");
+     HANDLE hFind = INVALID_HANDLE_VALUE;
+     WIN32_FIND_DATA fdata;
+     hFind = FindFirstFile(tmp.c_str(), &fdata);
+--- na/WapMap/cFileSystem.cpp
++++ nb/WapMap/cFileSystem.cpp
+@@ -2,13 +2,16 @@
+ #include <algorithm>
+ #include <utility>
+ #include <sys/stat.h>
++#include <sys/inotify.h>
++#include <filesystem>
++#include <map>
++#include <unistd.h>
+ #include "../shared/commonFunc.h"
+ 
+ cDiscFeed::cDiscFeed(std::string strPath) {
+     strAbsoluteLocation = std::move(strPath);
+     myType = Feed_HardDrive;
+     bIsHDD = (strAbsoluteLocation.empty());
+-    hDirToWatch = INVALID_HANDLE_VALUE;
+     stop = false;
+     retrying = false;
+     if (!bIsHDD) {
+@@ -23,7 +26,7 @@
+ void cDiscFeed::Remount(std::string nPath) {
+     strAbsoluteLocation = nPath;
+     bIsHDD = (strAbsoluteLocation.empty());
+-    if (hDirToWatch != INVALID_HANDLE_VALUE) {
++    if (retrying || watchdog.valid()) {
+         _DeleteWatchdog();
+         stop = false;
+     }
+@@ -33,20 +36,16 @@
+ }
+ 
+ bool cDiscFeed::_CreateWatchdog() {
+-    hDirToWatch = CreateFile(strAbsoluteLocation.c_str(), FILE_LIST_DIRECTORY | GENERIC_READ,
+-                             FILE_SHARE_READ | FILE_SHARE_DELETE | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+-                             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+-    if (hDirToWatch == INVALID_HANDLE_VALUE) {
++    if (!std::filesystem::is_directory(strAbsoluteLocation)) {
+         if (!retrying) {
+             retrying = true;
+             retry = std::async(std::launch::async, &cDiscFeed::_RetryCreateWatchdog, this);
+         }
+         return false;
+-    } else {
+-        stop = false;
+-        watchdog = std::async(std::launch::async, &cDiscFeed::_WatchdogProc, this);
+-        return true;
+     }
++    stop = false;
++    watchdog = std::async(std::launch::async, &cDiscFeed::_WatchdogProc, this);
++    return true;
+ }
+ 
+ void cDiscFeed::_RetryCreateWatchdog()
+@@ -59,91 +58,48 @@
+ }
+ 
+ void cDiscFeed::_WatchdogProc() {
+-#define LISTEN_FOR_CHANGES() ReadDirectoryChangesW(hDirToWatch, &changesBuffer, 2048, 1, \
+-    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE, NULL, &ovl, 0)
++    int in = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++    if (in < 0) return;
++    std::map<int, std::string> dirs;
++    const uint32_t mask = IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
++    auto watch = [&](const std::string &rel) {
++        int wd = inotify_add_watch(in, (strAbsoluteLocation + '/' + rel).c_str(), mask);
++        if (wd >= 0) dirs[wd] = rel;
++    };
++    std::error_code ec;
++    watch("");
++    for (std::filesystem::recursive_directory_iterator it(strAbsoluteLocation,
++            std::filesystem::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
++        if (it->is_directory(ec)) watch(it->path().lexically_relative(strAbsoluteLocation).generic_string() + '/');
+ 
+-    char changesBuffer[2048];
+-    DWORD dw; OVERLAPPED ovl = {};
+-    ovl.hEvent = ::CreateEvent(NULL, TRUE, FALSE, NULL);
+-    if (!LISTEN_FOR_CHANGES()) {
+-        retrying = true;
+-        retry = std::async(std::launch::async, &cDiscFeed::_RetryCreateWatchdog, this);
+-    } else {
+-        while (!stop) {
+-            std::unique_lock<std::mutex> lock(cmutex);
+-            cv.wait_for(lock, std::chrono::milliseconds(500));
+-            switch (WaitForSingleObject(ovl.hEvent, 0)) {
+-            case WAIT_TIMEOUT:
+-                continue;
+-            case WAIT_OBJECT_0:
+-                GetOverlappedResult(hDirToWatch, &ovl, &dw, TRUE);
+-
+-                {
+-                    char* buffer = changesBuffer;
+-                    auto* fni = (FILE_NOTIFY_INFORMATION*)buffer;
+-                    std::vector<std::string> addedFiles, modifiedFiles, deletedFiles;
+-                    while (true) {
+-                        int namelen = fni->FileNameLength / 2;
+-                        WCHAR* namebuf = new WCHAR[namelen + 1];
+-                        for (int i = 0; i < namelen; i++)
+-                            namebuf[i] = fni->FileName[i];
+-                        namebuf[namelen] = '\0';
+-                        char* cstr = new char[namelen + 1];
+-                        wcstombs(cstr, namebuf, namelen + 1);
+-                        delete[] namebuf;
+-                        std::string namestr = cstr;
+-                        delete[] cstr;
+-
+-                        switch (fni->Action) {
+-                        case FILE_ACTION_ADDED:
+-                        case FILE_ACTION_RENAMED_NEW_NAME:
+-                            addedFiles.emplace_back(namestr);
+-                            break;
+-                        case FILE_ACTION_MODIFIED:
+-                            if (std::find(addedFiles.begin(), addedFiles.end(), namestr) == addedFiles.end()
+-                                && std::find(modifiedFiles.begin(), modifiedFiles.end(), namestr) == modifiedFiles.end()) {
+-                                modifiedFiles.emplace_back(namestr);
+-                            }
+-                            break;
+-                        case FILE_ACTION_REMOVED:
+-                        case FILE_ACTION_RENAMED_OLD_NAME:
+-                            deletedFiles.emplace_back(namestr);
+-                            break;
+-                        }
+-
+-                        if (fni->NextEntryOffset == 0) break;
+-                        buffer += fni->NextEntryOffset;
+-                        fni = (FILE_NOTIFY_INFORMATION*)buffer;
+-                    }
+-
+-                    {
+-                        std::vector<std::string>* srcV[3] = { &addedFiles, &modifiedFiles, &deletedFiles },
+-                            * dstV[3] = { &vNewFiles, &vModFiles, &vDelFiles };
+-                        for (int i = 0; i < 3; i++) {
+-                            for (auto& strTranslatedPath : *srcV[i]) {
+-                                size_t slashpos = strTranslatedPath.find('\\');
+-                                while (slashpos != std::string::npos) {
+-                                    strTranslatedPath[slashpos] = '/';
+-                                    slashpos = strTranslatedPath.find('\\');
+-                                }
+-                                dstV[i]->emplace_back(strTranslatedPath);
+-                            }
+-                            srcV[i]->clear();
+-                        }
+-                    }
++    alignas(inotify_event) char buffer[8192];
++    while (!stop) {
++        std::unique_lock<std::mutex> lock(cmutex);
++        cv.wait_for(lock, std::chrono::milliseconds(500));
++        ssize_t n;
++        while ((n = read(in, buffer, sizeof(buffer))) > 0) {
++            for (char *p = buffer; p < buffer + n;) {
++                auto *ev = (inotify_event *) p;
++                p += sizeof(inotify_event) + ev->len;
++                if (!ev->len || !dirs.count(ev->wd)) continue;
++                std::string path = dirs[ev->wd] + ev->name;
++                if (ev->mask & IN_ISDIR) {
++                    if (ev->mask & (IN_CREATE | IN_MOVED_TO)) watch(path + '/');
++                    continue;
++                }
++                bool known = std::find(vNewFiles.begin(), vNewFiles.end(), path) != vNewFiles.end();
++                if (ev->mask & (IN_CREATE | IN_MOVED_TO)) {
++                    if (!known) vNewFiles.push_back(path);
++                } else if (ev->mask & IN_CLOSE_WRITE) {
++                    if (!known && std::find(vModFiles.begin(), vModFiles.end(), path) == vModFiles.end())
++                        vModFiles.push_back(path);
++                } else {
++                    vDelFiles.push_back(path);
+                 }
+-
+-                break;
+-            }
+-
+-            ResetEvent(ovl.hEvent);
+-            if (!LISTEN_FOR_CHANGES()) {
+-                retrying = true;
+-                retry = std::async(std::launch::async, &cDiscFeed::_RetryCreateWatchdog, this);
+-                return;
+             }
+         }
+     }
++    close(in);
+ }
+ 
+ void cDiscFeed::_DeleteWatchdog() {
+@@ -151,15 +107,9 @@
+     if (retrying) {
+         cv.notify_all();
+         retry.wait();
+-    } else {
+-        cv.notify_all();
+-        watchdog.wait();
+-    }
+-
+-    if (hDirToWatch != INVALID_HANDLE_VALUE) {
+-        CloseHandle(hDirToWatch);
+-        hDirToWatch = INVALID_HANDLE_VALUE;
+     }
++    cv.notify_all();
++    if (watchdog.valid()) watchdog.wait();
+ }
+ 
+ void cDiscFeed::UpdateModificationFlag() {
+--- na/WapMap/cFileSystem.h
++++ nb/WapMap/cFileSystem.h
+@@ -83,7 +83,6 @@
+     std::mutex cmutex;
+     std::condition_variable cv;
+     std::future<void> watchdog, retry;
+-    HANDLE hDirToWatch;
+     std::vector<std::string> vNewFiles, vModFiles, vDelFiles;
+ 
+     bool _CreateWatchdog();
+--- na/WapMap/cMRUList.cpp
++++ nb/WapMap/cMRUList.cpp
+@@ -1,17 +1,11 @@
+ #include "cMRUList.h"
+ 
+-#include <codecvt>
+ #include <filesystem>
+ 
+ #include "globals.h"
+ #include "states/editing_ww.h"
+-#include <Shlobj.h>
+ #include "cAppMenu.h"
+ 
+-inline LPITEMIDLIST PIDLGetNextItem(LPITEMIDLIST pidl) {
+-    return pidl ? reinterpret_cast<LPITEMIDLIST>(reinterpret_cast<BYTE *>(pidl) + pidl->mkid.cb) : NULL;
+-}
+-
+ cMruList::cMruList() {
+     Reload();
+ }
+@@ -20,107 +14,14 @@
+ 
+ }
+ 
+-std::wstring ResolveShortcut(const std::wstring& lnkPath)
+-{
+-    std::wstring result;
+-
+-    IShellLinkW* pShellLink = nullptr;
+-    IPersistFile* pPersistFile = nullptr;
+-
+-    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr,
+-                                   CLSCTX_INPROC_SERVER,
+-                                   IID_IShellLinkW,
+-                                   (void**)&pShellLink)))
+-    {
+-        if (SUCCEEDED(pShellLink->QueryInterface(IID_IPersistFile,
+-                                                  (void**)&pPersistFile)))
+-        {
+-            if (SUCCEEDED(pPersistFile->Load(lnkPath.c_str(), STGM_READ)))
+-            {
+-                wchar_t path[MAX_PATH];
+-                if (SUCCEEDED(pShellLink->GetPath(path, MAX_PATH, nullptr, 0)))
+-                {
+-                    result = path;
+-                }
+-            }
+-            pPersistFile->Release();
+-        }
+-        pShellLink->Release();
+-    }
+-
+-    return result;
+-}
+-
+-bool HasExtension(const std::wstring& path, const std::wstring& ext)
+-{
+-    if (path.length() < ext.length())
+-        return false;
+-
+-    return _wcsicmp(
+-        path.c_str() + path.length() - ext.length(),
+-        ext.c_str()
+-    ) == 0;
+-}
+-
+-std::string ws2s(const std::wstring& wstr)
+-{
+-    typedef std::codecvt_utf8<wchar_t> convert_typeX;
+-    std::wstring_convert<convert_typeX, wchar_t> converterX;
+-
+-    return converterX.to_bytes(wstr);
+-}
+-
+-struct entry {
+-    std::string path;
+-    std::filesystem::file_time_type time;
+-};
+-
+ void cMruList::Reload() {
+-    bValid = false;
++    bValid = true;
+     iFilesCount = 0;
+-
+-    if (GV->iOS >= OS_VISTA) {
+-        GV->Console->Print("~w~Reloading MRU list...");
+-        PWSTR recentPath = nullptr;
+-        if (FAILED(SHGetKnownFolderPath(FOLDERID_Recent, 0, nullptr, &recentPath)))
+-            return;
+-        CoInitialize(nullptr);
+-        std::filesystem::path recentDir(recentPath);
+-        CoTaskMemFree(recentPath);
+-
+-        std::vector<entry> paths;
+-        for (const auto& entry : std::filesystem::directory_iterator(recentDir))
+-        {
+-            if (paths.size() >= 10)
+-                break;
+-
+-            if (!entry.is_regular_file())
+-                continue;
+-
+-            if (entry.path().extension() != L".lnk")
+-                continue;
+-
+-            std::wstring resolved = ResolveShortcut(entry.path().wstring());
+-            if (resolved.empty())
+-                continue;
+-
+-            if (!HasExtension(resolved, L".wwd"))
+-                continue;
+-
+-            paths.emplace_back(
+-                ws2s(resolved),
+-                entry.last_write_time()
+-            );
+-        }
+-        CoUninitialize();
+-
+-        bValid = true;
+-        std::sort(paths.begin(), paths.end(), [](entry& p1, entry& p2) {return p1.time > p2.time;});
+-        for (const auto& p : paths) {
+-            sRecentlyUsed[iFilesCount++] = p.path;
+-        }
+-        GV->Console->Printf("~g~WWD list loaded from registry [pidl] (%d positions).", iFilesCount);
+-    }
++    std::ifstream f("recentes.txt");
++    std::string linha;
++    while (iFilesCount < 10 && std::getline(f, linha))
++        if (std::filesystem::is_regular_file(linha)) sRecentlyUsed[iFilesCount++] = linha;
++    GV->Console->Printf("~g~WWD list loaded (%d positions).", iFilesCount);
+ }
+ 
+ void cMruList::PushNewFile(const char *path, bool bSaveToRegistry) {
+@@ -146,11 +47,9 @@
+     GV->editState->MruListUpdated();
+ }
+ 
+-void cMruList::SaveToRegistry(const char *szNew) {
+-    if (GV->iOS >= OS_VISTA) {
+-        SHAddToRecentDocs(SHARD_PATHA, szNew);
+-        GV->Console->Print("~g~WWD list saved to registry.");
+-    }
++void cMruList::SaveToRegistry(const char *) {
++    std::ofstream f("recentes.txt");
++    for (int i = 0; i < iFilesCount; i++) f << sRecentlyUsed[i] << '\n';
+ }
+ 
+ const char *cMruList::GetRecentlyUsedFile(int i) {
+--- na/WapMap/cNativeController.cpp
++++ nb/WapMap/cNativeController.cpp
+@@ -29,7 +29,7 @@
+ }
+ 
+ bool cNativeController::SetPath(std::string strPath) {
+-    std::string exepath = strPath + "/claw.exe";
++    std::string exepath = AcharArquivo(strPath + "/claw.exe");
+     if (strPath.empty() || !std::filesystem::is_regular_file(exepath)) {
+         strVersion = "";
+         strNativePath = "";
+@@ -39,27 +39,7 @@
+ 
+     bool obtained = 0;
+ 
+-    DWORD verHandle = NULL;
+-    UINT size = 0;
+-    LPBYTE lpBuffer = NULL;
+-    DWORD verSize = GetFileVersionInfoSize(exepath.c_str(), &verHandle);
+-    if (verSize != NULL) {
+-        LPSTR verData = new char[verSize];
+-        if (GetFileVersionInfo(exepath.c_str(), verHandle, verSize, verData)) {
+-            if (VerQueryValue(verData, "\\", (VOID FAR *FAR *) &lpBuffer, &size)) {
+-                if (size) {
+-                    VS_FIXEDFILEINFO *verInfo = (VS_FIXEDFILEINFO *) lpBuffer;
+-                    if (verInfo->dwSignature == 0xfeef04bd) {
+-                        iVersion[0] = HIWORD(verInfo->dwFileVersionMS);
+-                        iVersion[1] = LOWORD(verInfo->dwFileVersionMS);
+-                        iVersion[2] = HIWORD(verInfo->dwFileVersionLS);
+-                        obtained = 1;
+-                    }
+-                }
+-            }
+-        }
+-        delete[] verData;
+-    }
++    obtained = VersaoDoExe(exepath.c_str(), iVersion);
+     if (!obtained) {
+         strVersion = "";
+         strNativePath = "";
+@@ -99,7 +79,7 @@
+ 
+     FILETIME nTime;
+ 
+-    std::string exepath = strNativePath + "/claw.exe";
++    std::string exepath = AcharArquivo(strNativePath + "/claw.exe");
+ 
+     WIN32_FILE_ATTRIBUTE_DATA fileAttrData = {0};
+     if (GetFileAttributesEx(exepath.c_str(), GetFileExInfoStandard, &fileAttrData) == 0)
+@@ -134,7 +114,7 @@
+ void cNativeController::RunGame(std::string strMap, int iPosX, int iPosY) {
+     if (game == WWD::Game_Unknown) return;
+ 
+-    std::string exePath = GV->gamePaths[game] + "\\";
++    std::string exePath = GV->gamePaths[game] + "/";
+     switch (game) {
+         case WWD::Game_Claw:
+             exePath += "CLAW.EXE";
+@@ -176,6 +156,7 @@
+         GV->Console->Printf("Command line is: '~y~%s~w~'.", strParams.c_str());
+     }
+ 
++    exePath = AcharArquivo(exePath);
+     ShellExecute(0, "open", exePath.c_str(), (strParams.length() > 0 ? strParams.c_str() : 0), GV->gamePaths[game].c_str(), SW_SHOWNORMAL);
+ }
+ 
+--- na/WapMap/cTextureAtlas.h
++++ nb/WapMap/cTextureAtlas.h
+@@ -1,7 +1,7 @@
+ #ifndef H_C_TEXTUREATLAS
+ #define H_C_TEXTUREATLAS
+ 
+-#include <hgeSprite.h>
++#include <hgesprite.h>
+ #include <vector>
+ 
+ class cTextureAtlas {
+--- na/WapMap/databanks/imageSets.h
++++ nb/WapMap/databanks/imageSets.h
+@@ -2,7 +2,7 @@
+ #define H_C_SPRBANK
+ 
+ #include <vector>
+-#include "hgeSprite.h"
++#include "hgesprite.h"
+ #include "../shared/cWWD.h"
+ 
+ #include "../cDataController.h"
+--- na/WapMap/databanks/logics.cpp
++++ nb/WapMap/databanks/logics.cpp
+@@ -52,7 +52,7 @@
+ }
+ 
+ std::string cCustomLogic::GetPath() {
+-    return GetFile().hFeed->GetAbsoluteLocation() + '\\' + GetFile().strPath;
++    return GetFile().hFeed->GetAbsoluteLocation() + '/' + GetFile().strPath;
+ }
+ 
+ void cBankLogic::SetGlobalScript(cCustomLogic *h) {
+--- na/WapMap/databanks/tiles.cpp
++++ nb/WapMap/databanks/tiles.cpp
+@@ -1,6 +1,6 @@
+ #include "tiles.h"
+ #include <algorithm>
+-#include <sys\stat.h>
++#include <sys/stat.h>
+ #include "../globals.h"
+ #include "../langID.h"
+ #include "../../shared/commonFunc.h"
+--- na/WapMap/databanks/tiles.h
++++ nb/WapMap/databanks/tiles.h
+@@ -1,7 +1,7 @@
+ #ifndef H_C_TILES
+ #define H_C_TILES
+ 
+-#include "hgeSprite.h"
++#include "hgesprite.h"
+ #include "../cDataController.h"
+ 
+ namespace WWD {
+--- na/WapMap/globals.cpp
++++ nb/WapMap/globals.cpp
+@@ -101,8 +101,8 @@
+ #endif
+     Console->AddCommand("reloadsh", "Reloads shader.", ConShader);
+ 
+-    _SYSTEMTIME time;
+-    GetSystemTime(&time);
++    SYSTEMTIME time;
++    GetLocalTime(&time);
+ 
+     Console->Print("KSEngine initialized.     _");
+     Console->Printf("It's %02d:%02d of %02d.%02d.%04d. \\`*-.", time.wHour, time.wMinute, time.wDay, time.wMonth,
+@@ -172,7 +172,7 @@
+             if (w != horizontal || h != vertical) {
+                 w = horizontal;
+                 h = vertical;
+-                MessageBoxA(0, GETL(Lang_SmallScreenWarning_Message), GETL(Lang_SmallScreenWarning_Title), 0);
++                MessageBox(0, GETL(Lang_SmallScreenWarning_Message), GETL(Lang_SmallScreenWarning_Title), 0);
+             }
+         } else {
+             int smallw = 10000, smallh = 10000;
+@@ -264,28 +264,6 @@
+     return 0;
+ }
+ 
+-BOOL IsWindows11OrGreater()
+-{
+-    OSVERSIONINFOEX vi;
+-    ULONGLONG conditions;
+-
+-    memset (&vi, 0, sizeof(vi));
+-    vi.dwOSVersionInfoSize = sizeof(vi);
+-    vi.dwMajorVersion = 10;
+-    vi.dwMinorVersion = 0;
+-    vi.dwBuildNumber = 21996;
+-    conditions = VerSetConditionMask (0,
+-            VER_MAJORVERSION, VER_GREATER_EQUAL);
+-    conditions = VerSetConditionMask (conditions,
+-            VER_MINORVERSION, VER_GREATER_EQUAL);
+-    conditions = VerSetConditionMask (conditions,
+-            VER_BUILDNUMBER, VER_GREATER_EQUAL);
+-
+-    return VerifyVersionInfo (&vi,
+-            VER_MAJORVERSION | VER_MINORVERSION | VER_BUILDNUMBER,
+-            conditions) != FALSE;
+-}
+-
+ void cGlobals::Init() {
+ #ifdef SHOWMEMUSAGE
+     szMemUsage[0] = '\0';
+@@ -318,96 +296,11 @@
+         }
+     }
+ 
+-    HKEY serialkey;
+-    if (RegCreateKeyEx(HKEY_CURRENT_USER, "Software\\Kijedi Studio\\WapMap", 0, 0, REG_OPTION_NON_VOLATILE,
+-                       KEY_ALL_ACCESS, 0, &serialkey, 0) == ERROR_SUCCESS) {
+-        char tmp[256];
+-        DWORD size = 256;
+-        if (RegQueryValueEx(serialkey, "UID", 0, 0, (BYTE *) (&tmp), &size) != ERROR_SUCCESS) {
+-            Console->Printf("~r~Unable to obtain UID from registry (no value).");
+-            szSerial = new char[0];
+-        } else {
+-            szSerial = new char[strlen(tmp) + 1];
+-            strcpy(szSerial, tmp);
+-            Console->Printf("~w~UID: ~y~%s", szSerial);
+-        }
+-        RegCloseKey(serialkey);
+-    } else {
+-        Console->Printf("~r~Unable to obtain UID from registry (no key).");
+-        szSerial = new char[0];
+-    }
+-
+-    DWORD dwMajorVersion, dwMinorVersion, dwBuild, dwVersion;
+-    dwVersion = ::GetVersion();
+-    dwMajorVersion = (DWORD) (LOBYTE(LOWORD(dwVersion)));
+-    dwMinorVersion = (DWORD) (HIBYTE(LOWORD(dwVersion)));
+-    if (dwVersion < 0x80000000)
+-        dwBuild = (DWORD) (HIWORD(dwVersion));
+-    else
+-        dwBuild = 0;
+-    if (dwMajorVersion < 5) {
+-        iOS = OS_OLD;
+-        sprintf(szNameOS, "95/98");
+-    } else if (dwMajorVersion == 5 && dwMinorVersion == 0) {
+-        iOS = OS_2000;
+-        sprintf(szNameOS, "2000");
+-    } else if (dwMajorVersion == 5 && dwMinorVersion == 1) {
+-        iOS = OS_XP;
+-        sprintf(szNameOS, "XP");
+-    } else if (dwMajorVersion == 5 && dwMinorVersion == 2) {
+-        iOS = OS_SERVER2003;
+-        sprintf(szNameOS, "Server2003");
+-    } else if (dwMajorVersion == 6 && dwMinorVersion == 0) {
+-        iOS = OS_VISTA;
+-        sprintf(szNameOS, "Vista");
+-    } else if (dwMajorVersion == 6 && dwMinorVersion == 1) {
+-        iOS = OS_7;
+-        sprintf(szNameOS, "Win7");
+-    } else if (dwMajorVersion == 6 && dwMinorVersion >= 2) {
+-        iOS = OS_8;
+-        sprintf(szNameOS, "Win8");
+-    } else if (dwMajorVersion == 10) {
+-        if (IsWindows11OrGreater()) {
+-            iOS = OS_11;
+-            sprintf(szNameOS, "Win11");
+-        } else {
+-            iOS = OS_10;
+-            sprintf(szNameOS, "Win10");
+-        }
+-    } else {
+-        iOS = OS_UNKNOWN;
+-        sprintf(szNameOS, "???");
+-    }
+-
+-    Console->Printf("OS: ~y~%d~w~.~y~%d ~w~(b~y~%d~w~), recognised as: ~y~%s~w~.", dwMajorVersion, dwMinorVersion,
+-                    dwBuild, szNameOS);
+-
+-    SYSTEM_INFO m_si;
+-    GetSystemInfo(&m_si);
+-    Console->Printf("Memory span: ~y~0x%x~w~ - ~y~0x%x~w~, page size: ~y~%d~w~b.", m_si.lpMinimumApplicationAddress,
+-                    m_si.lpMaximumApplicationAddress, m_si.dwPageSize);
+-    MEMORYSTATUS meminf;
+-    GlobalMemoryStatus(&meminf);
+-    DWORD totalmem = meminf.dwAvailPhys / (100 - DWORD(meminf.dwMemoryLoad)) * 100;
+-    char *mem = SHR::FormatSize(int(meminf.dwAvailPhys));
+-    char *mem2 = SHR::FormatSize(totalmem);
+-    char *mem3 = SHR::FormatSize(totalmem - meminf.dwAvailPhys);
+-    Console->Printf("Physical memory: used ~y~%s~w~ (~y~%d~w~%%), avail. ~y~%s~w~, total ~~y~%s~w~ (est.).", mem3,
+-                    int(meminf.dwMemoryLoad), mem, mem2);
+-    Console->Printf("Logical cores: ~y~%d", m_si.dwNumberOfProcessors);
+-    delete[] mem;
+-    delete[] mem2;
+-    delete[] mem3;
+-
+-    BOOL bIsWow64 = 0;
+-    typedef BOOL(WINAPI *LPFN_ISWOW64PROCESS)(HANDLE, PBOOL);
+-    LPFN_ISWOW64PROCESS fnIsWow64Process;
+-    fnIsWow64Process = (LPFN_ISWOW64PROCESS) GetProcAddress(GetModuleHandle("kernel32"), "IsWow64Process");
+-
+-    if (fnIsWow64Process != NULL)
+-        fnIsWow64Process(GetCurrentProcess(), &bIsWow64);
+-    if (bIsWow64)
+-        Console->Printf("Process emulated on 64-bit environment.");
++    szSerial = new char[1];
++    szSerial[0] = '\0';
++    iOS = OS_UNKNOWN;
++    sprintf(szNameOS, "Linux");
++    Console->Printf("OS: ~y~%s", szNameOS);
+ 
+     Console->Print("Loading required editor data...");
+ 
+@@ -691,44 +584,6 @@
+             Console->Printf("~r~Setting's Claw path invalid: '~y~%s~r~'!", pVal);
+         else
+             Console->Printf("~r~Setting's Claw path empty.~w~");
+-        HKEY key;
+-        if (RegOpenKey(HKEY_LOCAL_MACHINE, "SOFTWARE\\Classes\\Software\\RealNetworks\\Games", &key) != ERROR_SUCCESS) {
+-            Console->Printf("~r~Unable to find default Claw installation path.~w~\n");
+-        } else {
+-            DWORD keysnum = 0;
+-            RegQueryInfoKey(key, 0, 0, 0, &keysnum, 0, 0, 0, 0, 0, 0, 0);
+-            char *clawkey = NULL;
+-            for (int i = 0; i < keysnum; i++) {
+-                DWORD namelen = 255;
+-                TCHAR *keyname = new TCHAR[namelen];
+-                DWORD retCode = RegEnumKeyEx(key, i, keyname, &namelen, NULL, NULL, NULL, 0);
+-                if (retCode == ERROR_SUCCESS) {
+-                    if (!strncmp(keyname, "Claw", 4)) {
+-                        clawkey = new char[strlen(keyname) + 5];
+-                        sprintf(clawkey, "%s\\1.0", keyname);
+-                        break;
+-                    }
+-                }
+-                delete[] keyname;
+-            }
+-            if (clawkey != NULL) {
+-                HKEY clawkeyh;
+-                if (RegOpenKey(key, clawkey, &clawkeyh) == ERROR_SUCCESS) {
+-                    char tmp[MAX_PATH];
+-                    DWORD size = MAX_PATH;
+-                    RegQueryValueEx(clawkeyh, "InstallPath", 0, 0, (BYTE *) tmp, &size);
+-                    RegCloseKey(clawkeyh);
+-                    if (tmp[strlen(tmp) - 1] == '/' || tmp[strlen(tmp) - 1] == '\\')
+-                        tmp[strlen(tmp) - 1] = '\0';
+-                    Console->Printf("~g~Found install path (by RealNetworks): %s~w~", tmp);
+-                    ini->SetValue("Paths", "Claw", tmp);
+-                    ini->SaveFile("settings.cfg");
+-                    gamePaths[WWD::Game_Claw] = tmp;
+-                }
+-                delete[] clawkey;
+-            }
+-            RegCloseKey(key);
+-        }
+     }
+ 
+     if (gamePaths[WWD::Game_Claw].empty()) {
+@@ -796,7 +651,7 @@
+ 
+     bRealSim = atoi(ini->GetValue("WapMap", "RealSim", "0"));
+ 
+-    bAutoUpdate = atoi(ini->GetValue("WapMap", "AutoUpdate", "1"));
++    bAutoUpdate = atoi(ini->GetValue("WapMap", "AutoUpdate", "0"));
+     bAlphaHigherPlanes = atoi(ini->GetValue("WapMap", "AlphaOverlapping", "0"));
+     bStartMaximized = atoi(ini->GetValue("WapMap", "StartMaximized", "1"));
+ 
+--- na/WapMap/globlua.cpp
++++ nb/WapMap/globlua.cpp
+@@ -81,7 +81,7 @@
+ } //void; string
+ 
+ int gv_wmGetActivePlane(lua_State *L) {
+-    lua_pushinteger(L, (int) GV->editState->GetActivePlane());
++    lua_pushinteger(L, (intptr_t) GV->editState->GetActivePlane());
+     return 1;
+ }
+ 
+@@ -91,7 +91,7 @@
+ } //void; int
+ 
+ int gv_wmGetPlaneByIt(lua_State *L) {
+-    lua_pushinteger(L, (int) GV->editState->hParser->GetPlane(lua_tonumber(L, 1)));
++    lua_pushinteger(L, (intptr_t) GV->editState->hParser->GetPlane(lua_tonumber(L, 1)));
+     return 1;
+ } //int planeindex; plane
+ 
+@@ -99,7 +99,7 @@
+     const char *planename = lua_tostring(L, 1);
+     for (int i = 0; i < GV->editState->hParser->GetPlanesCount(); i++)
+         if (!strcmp(GV->editState->hParser->GetPlane(i)->GetName(), planename)) {
+-            lua_pushinteger(L, (int) GV->editState->hParser->GetPlane(i));
++            lua_pushinteger(L, (intptr_t) GV->editState->hParser->GetPlane(i));
+             return 1;
+         }
+     lua_pushinteger(L, 0);
+@@ -107,7 +107,7 @@
+ }
+ 
+ int gv_wmGetPlaneName(lua_State *L) {
+-    lua_pushstring(L, ((WWD::Plane *) (int) lua_tonumber(L, 1))->GetName());
++    lua_pushstring(L, ((WWD::Plane *) (intptr_t) lua_tonumber(L, 1))->GetName());
+     return 1;
+ } //plane ptr; string
+ 
+@@ -130,7 +130,7 @@
+         lua_pushinteger(L, 0);
+         return 1;
+     }
+-    WWD::Plane *pl = (WWD::Plane *) int(lua_tonumber(L, 1));
++    WWD::Plane *pl = (WWD::Plane *) (intptr_t) lua_tonumber(L, 1);
+     for (int i = 0; i < GV->editState->hParser->GetPlanesCount(); i++) {
+         if (GV->editState->hParser->GetPlane(i) == pl) {
+             bool main = pl->GetFlags() & WWD::Flag_p_MainPlane;
+@@ -186,7 +186,7 @@
+     pl->AddObjectAndCalcID(obj);
+     obj->SetUserData(new cObjUserData(obj));
+     GV->editState->hPlaneData[planeid]->ObjectData.hQuadTree->UpdateObject(obj);
+-    lua_pushinteger(L, (int) obj);
++    lua_pushinteger(L, (intptr_t) obj);
+     GV->editState->vPort->MarkToRedraw();
+     return 1;
+ }
+@@ -204,7 +204,7 @@
+ 
+     WWD::Plane *pl = GV->editState->plMain;
+ 
+-    WWD::Object *obj = (WWD::Object *) int(lua_tonumber(L, 1));
++    WWD::Object *obj = (WWD::Object *) (intptr_t) lua_tonumber(L, 1);
+     bool fnd = 0;
+     for (int i = 0; i < pl->GetObjectsCount(); i++) {
+         if (pl->GetObjectByIterator(i) == obj) {
+@@ -260,7 +260,7 @@
+     lua_createtable(L, objs.size(), 0);
+     for (int i = 0; i < objs.size(); i++) {
+         lua_pushnumber(L, i);
+-        lua_pushnumber(L, (int) objs[i]);
++        lua_pushnumber(L, (intptr_t) objs[i]);
+         lua_settable(L, -3);
+     }
+     return 1;
+@@ -276,7 +276,7 @@
+ 
+     WWD::Plane *pl = GV->editState->plMain;
+ 
+-    WWD::Object *obj = (WWD::Object *) int(lua_tonumber(L, 1));
++    WWD::Object *obj = (WWD::Object *) (intptr_t) lua_tonumber(L, 1);
+     bool fnd = 0;
+     for (int i = 0; i < pl->GetObjectsCount(); i++) {
+         if (pl->GetObjectByIterator(i) == obj) {
+@@ -302,7 +302,7 @@
+ 
+     WWD::Plane *pl = GV->editState->plMain;
+ 
+-    WWD::Object *obj = (WWD::Object *) int(lua_tonumber(L, 1));
++    WWD::Object *obj = (WWD::Object *) (intptr_t) lua_tonumber(L, 1);
+     bool fnd = 0;
+     for (int i = 0; i < pl->GetObjectsCount(); i++) {
+         if (pl->GetObjectByIterator(i) == obj) {
+@@ -328,7 +328,7 @@
+ 
+     WWD::Plane *pl = GV->editState->plMain;
+ 
+-    WWD::Object *obj = (WWD::Object *) int(lua_tonumber(L, 1));
++    WWD::Object *obj = (WWD::Object *) (intptr_t) lua_tonumber(L, 1);
+     bool fnd = 0;
+     for (int i = 0; i < pl->GetObjectsCount(); i++) {
+         if (pl->GetObjectByIterator(i) == obj) {
+@@ -354,7 +354,7 @@
+ 
+     WWD::Plane *pl = GV->editState->plMain;
+ 
+-    WWD::Object *obj = (WWD::Object *) int(lua_tonumber(L, 1));
++    WWD::Object *obj = (WWD::Object *) (intptr_t) lua_tonumber(L, 1);
+     bool fnd = 0;
+     for (int i = 0; i < pl->GetObjectsCount(); i++) {
+         if (pl->GetObjectByIterator(i) == obj) {
+@@ -380,7 +380,7 @@
+ 
+     WWD::Plane *pl = GV->editState->plMain;
+ 
+-    WWD::Object *obj = (WWD::Object *) int(lua_tonumber(L, 1));
++    WWD::Object *obj = (WWD::Object *) (intptr_t) lua_tonumber(L, 1);
+     bool fnd = 0;
+     for (int i = 0; i < pl->GetObjectsCount(); i++) {
+         if (pl->GetObjectByIterator(i) == obj) {
+--- na/WapMap/main.cpp
++++ nb/WapMap/main.cpp
+@@ -4,8 +4,7 @@
+ #include "states/editing_ww.h"
+ #include "cDataController.h"
+ #include "../shared/commonFunc.h"
+-#include <tlhelp32.h>
+-#include <direct.h>
++#include <filesystem>
+ 
+ HGE *hge = 0;
+ 
+@@ -76,89 +75,29 @@
+ }
+ 
+ int main(int argc, char *argv[]) {
++    // Caminhos ficam absolutos antes de entrar na pasta de dados.
+     std::string command;
+     for (int i = 1; i < argc; i++) {
+-        command += argv[i];
+-
+-        if (i != argc - 1) //this check prevents adding a space after last argument.
+-            command += " ";
++        std::error_code ec;
++        std::string arg = argv[i];
++        if (arg[0] != '-') arg = std::filesystem::absolute(arg, ec).string();
++        command += (i > 1 ? " " : "") + arg;
+     }
++    const char *cmdline = command.c_str();
++    if (!PreparaDados()) return 1;
+ 
+-    return WinMain(NULL, NULL, const_cast<char *>(command.c_str()), 0);
+-}
+-
+-int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR cmdline, int) {
+     char tmp[768];
+     ::GetModuleFileName(NULL, tmp, 768);
+-
+-    remove(".wm_update.exe");
+-
+-	// HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.wwd ?
+-
+-	HKEY hkey;
+-	std::string extension = ".wwd";
+-	const char* desc = "WAP32 Map Document";
+-	std::string app = std::string(tmp) + " %1";
+-	const char* action = "Edit with WapMap";
+-
+-	std::string path = extension +
+-		"\\shell\\" +
+-		action +
+-		"\\"
+-		"command\\";
+-
+-	if (RegCreateKeyEx(HKEY_CLASSES_ROOT, extension.c_str(), 0, 0, 0, KEY_ALL_ACCESS, 0, &hkey, 0) == ERROR_SUCCESS)
+-	{
+-		RegSetValueEx(hkey, "", 0, REG_SZ, (BYTE*)desc, strlen(desc));
+-		RegCloseKey(hkey);
+-	}
+-
+-	if (RegCreateKeyEx(HKEY_CLASSES_ROOT, path.c_str(), 0, 0, 0, KEY_ALL_ACCESS, 0, &hkey, 0) == ERROR_SUCCESS)
+-	{
+-		RegSetValueEx(hkey, "", 0, REG_SZ, (BYTE*)app.c_str(), app.length());
+-		RegCloseKey(hkey);
+-	}
+-
+-#ifndef BUILD_DEBUG
+-    char *fn = SHR::GetFile(tmp);
+-    if (strcmp(fn, EXENAME) != 0) {
+-        MessageBox(NULL, "This installation of WapMap is broken. Please download and install fresh version.",
+-                   PRODUCT_NAME, MB_OK | MB_ICONERROR);
+-        return 1;
+-    }
+-    delete[] fn;
+-#endif
+     DWORD procid = GetCurrentProcessId();
+-    PROCESSENTRY32 entry;
+-    entry.dwSize = sizeof(PROCESSENTRY32);
+-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, NULL);
+-    int refcnt = 0;
+-    if (Process32First(snapshot, &entry) == TRUE) {
+-        while (Process32Next(snapshot, &entry) == TRUE) {
+-            if (strcmpi(entry.szExeFile, EXENAME) == 0) {
+-                if (procid != entry.th32ProcessID) {
+-                    for (int retries = 0; retries <= 2; retries++) {
+-                        if (cmdline[0] && cmdline[0] != '-') {
+-                            cClientIPC *hIPC = new cClientIPC();
+-                            if (hIPC->IsConnected()) {
+-                                if (hIPC->RemoteOpenMap(cmdline)) {
+-                                    delete hIPC;
+-                                    return 0;
+-                                }
+-                            }
+-                            delete hIPC;
+-                        }
+-
+-                        _sleep(2000);
+-                    }
+-
+-                    MessageBox(NULL, "WapMap is already running.", PRODUCT_NAME, MB_OK | MB_ICONERROR);
+-                    return 1;
+-                } else break;
+-            }
++
++    {
++        cClientIPC ipc;
++        if (ipc.IsConnected()) {
++            if (cmdline[0] && cmdline[0] != '-' && ipc.RemoteOpenMap(cmdline)) return 0;
++            fprintf(stderr, "O WapMap ja esta aberto.\n");
++            return 1;
+         }
+     }
+-    CloseHandle(snapshot);
+ 
+     char *myDIR = SHR::GetDir(tmp);
+     _chdir(myDIR);
+--- na/WapMap/newsReader.cpp
++++ nb/WapMap/newsReader.cpp
+@@ -1,223 +1,11 @@
+ #include "newsReader.h"
+-#include <curl/curl.h>
+-#include <curl/easy.h>
+-#include "../shared/commonFunc.h"
+-#include "globals.h"
+-#include "version.h"
+-#include <process.h>
+-
+-static size_t MsgCallback(void *ptr, size_t size, size_t nmemb, void *data) {
+-    fwrite(ptr, size, nmemb, (FILE *) data);
+-    return (size_t) (size * nmemb);
+-}
+-
+-void _ThreadedLoadRSS_TCR(void *pParams) {
+-    cNewsReader *owner = (cNewsReader *) pParams;
+-    FILE *tcrSaveFile = fopen("various/tcr.tmp", "w");
+-
+-    CURL *curlTCR = curl_easy_init();
+-    char adress[512];
+-    sprintf(adress, "http://%s/index.html", GV->szUrlTCR);
+-    curl_easy_setopt(curlTCR, CURLOPT_URL, adress);
+-
+-    char client[25];
+-    sprintf(client, "WapMap/%d", WA_VER);
+-    curl_easy_setopt(curlTCR, CURLOPT_USERAGENT, client);
+-
+-    curl_easy_setopt(curlTCR, CURLOPT_WRITEDATA, tcrSaveFile);
+-    curl_easy_setopt(curlTCR, CURLOPT_WRITEFUNCTION, MsgCallback);
+-
+-    CURLM *curlMultiHandle = curl_multi_init();
+-    curl_multi_add_handle(curlMultiHandle, curlTCR);
+-
+-    long tm;
+-    curl_multi_timeout(curlMultiHandle, &tm);
+-    if (tm > 0)
+-        Sleep(tm);
+-
+-    while (1) {
+-        int alive;
+-        curl_multi_perform(curlMultiHandle, &alive);
+-        if (!alive) {
+-            break;
+-        }
+-    }
+-
+-    curl_multi_remove_handle(curlMultiHandle, curlTCR);
+-    curl_easy_cleanup(curlTCR);
+-    curl_multi_cleanup(curlMultiHandle);
+-    fclose(tcrSaveFile);
+-
+-    FILE *cache = fopen("various/tcr.cache", "r");
+-    char *cachestr = NULL;
+-    int cachestrlen = 0;
+-    if (cache != NULL) {
+-        fseek(cache, 0, SEEK_END);
+-        cachestrlen = ftell(cache);
+-        if (cachestrlen != 0) {
+-            cachestr = new char[cachestrlen + 1];
+-            cachestr[cachestrlen] = '\0';
+-            fread(&cachestr, 1, cachestrlen, cache);
+-        }
+-        fclose(cache);
+-    }
+-
+-    char *source = NULL;
+-    char *site = NULL;
+-    int sitelen = 0;
+-
+-    FILE *read = fopen("various/tcr.tmp", "rb");
+-    bool loadcache = 1;
+-    if (read != NULL) {
+-        fseek(read, 0, SEEK_END);
+-        sitelen = ftell(read);
+-        fseek(read, 0, SEEK_SET);
+-        if (sitelen != 0) {
+-            site = new char[sitelen + 1];
+-            site[sitelen] = '\0';
+-            fread(site, 1, sitelen, read);
+-            fclose(read);
+-            source = site;
+-            unlink("various/tcr.cache");
+-            rename("various/tcr.tmp", "various/tcr.cache");
+-            loadcache = 0;
+-        }
+-    }
+-    if (loadcache) {
+-        if (cachestr != NULL)
+-            source = cachestr;
+-        unlink("various/tcr.tmp");
+-    }
+-
+-    if (cachestr == NULL || cachestr[0] == '\0') {
+-        owner->MarkNewsOnTCR(1);
+-    } else if (site == 0 || site[0] == '\0') {
+-        owner->MarkNewsOnTCR(0);
+-    } else if (cachestr != NULL) {
+-        bool equal = 0;
+-        if (cachestrlen == sitelen) {
+-            equal = 1;
+-            for (int i = 0; i < cachestrlen; i++)
+-                if (cachestr[i] != site[i]) {
+-                    equal = 0;
+-                    break;
+-                }
+-        }
+-        owner->MarkNewsOnTCR(equal);
+-    }
+-
+-    if (source != NULL) {
+-        char *bar = strstr(source, "<br><hr><br>");
+-        bar += 12;
+-        char *bar2 = strstr(source, "<p><center><a href=\"archive.html\">>>");
+-
+-        if (bar == NULL || bar2 == NULL) {
+-            owner->MarkTCRReady(1);
+-            return;
+-        }
+-        char *news = new char[bar2 - bar + 1];
+-        for (int i = 0; i < bar2 - bar; i++) {
+-            news[i] = bar[i];
+-        }
+-        news[bar2 - bar] = '\0';
+-        //printf("%s", news);
+-
+-        int newscount = 0;
+-        char *pch = strstr(news, "<p><b>");
+-        if (pch != NULL)
+-            pch += 6;
+-        while (pch != NULL) {
+-            newscount++;
+-            pch = strstr(pch, "<p><b>");
+-            if (pch != NULL)
+-                pch += 6;
+-        }
+-        if (newscount == 0) {
+-            owner->MarkTCRReady(0);
+-            return;
+-        }
+-        if (newscount > 10)
+-            newscount = 10;
+-
+-        owner->SetTCRNewsCount(newscount);
+-
+-        char *it = strstr(news, "<p><b>");
+-        for (int i = 0; i < newscount; i++) {
+-            it = strstr(it, "<p><b>") + 6;
+-            char *newsbegin = it;
+-
+-            char *newsend = strstr(it, "<p><b>");
+-            if (newsend == NULL) {
+-                newsend = news + strlen(news);
+-            }
+-            delete[] news;
+-
+-            char *temporarynews = new char[newsend - newsbegin + 1];
+-            for (int y = 0; y < newsend - newsbegin; y++)
+-                temporarynews[y] = newsbegin[y];
+-            temporarynews[newsend - newsbegin] = '\0';
+-            char *tmp1 = SHR::Replace(temporarynews, "</b>", "~l~");
+-            delete[] temporarynews;
+-            char *tmp2 = SHR::Replace(tmp1, "<p>", "");
+-            delete[] tmp1;
+-            tmp1 = SHR::Replace(tmp2, "</p>", "\0");
+-            delete[] tmp2;
+-            tmp2 = SHR::Replace(tmp1, "%", "#");
+-            delete[] tmp1;
+-            tmp1 = SHR::Replace(tmp2, "\r\n", "\n");
+-            delete[] tmp2;
+-
+-            while (1) {
+-                bool stop = 0;
+-                for (int i = 0; i < strlen(tmp1); i++) {
+-                    if (tmp1[i] == '<') {
+-                        int len = 0;
+-                        for (int x = i; x < strlen(tmp1); x++) {
+-                            if (tmp1[x] == '>') {
+-                                len = x - i + 1;
+-                                break;
+-                            }
+-                        }
+-                        /*printf("tag: '");
+-                        for(int x=i;x<len+i;x++)
+-                        printf("%c", tmp1[x]);
+-                        printf("'\n");*/
+-                        char *old = tmp1;
+-                        tmp1 = new char[strlen(tmp1) + 1 - len];
+-                        strncpy(tmp1, old, i + 3);
+-                        //printf("rest: %s\n", old+i+len);
+-                        strncpy(tmp1 + i, old + i + len, strlen(old) - len - i + 1);
+-                        delete[] old;
+-                    }
+-                    if (i == strlen(tmp1) - 1)
+-                        stop = 1;
+-                }
+-                if (stop)
+-                    break;
+-            }
+-
+-            char *ready = new char[strlen(tmp1) + 4];
+-            sprintf(ready, "~y~%s", tmp1);
+-            ready[strlen(tmp1)] = '\0';
+-            delete[] tmp1;
+-            owner->SetTCRNewsContentTo(i, ready);
+-        }
+-    }
+-    if (cachestr != NULL)
+-        delete[] cachestr;
+-    if (site != NULL)
+-        delete[] site;
+-
+-    owner->MarkTCRReady(0);
+-}
+ 
++// Sem rede neste port: a lista de noticias fica vazia e pronta.
+ cNewsReader::cNewsReader() {
+-    bSuccessTCR = bTCRReady = bWMReady = 0;
+     iNewsCountFromTCR = 0;
+-
+-    _beginthread(_ThreadedLoadRSS_TCR, 0, this);
++    szNewsFromTCR = nullptr;
++    bWMReady = bNewTCR = false;
++    MarkTCRReady(true);
+ }
+ 
+-cNewsReader::~cNewsReader() {
+-
+-}
++cNewsReader::~cNewsReader() {}
+--- na/WapMap/objEdit/editCandy.cpp
++++ nb/WapMap/objEdit/editCandy.cpp
+@@ -7,7 +7,6 @@
+ #include "../databanks/imageSets.h"
+ #include "../cInterfaceSheet.h"
+ 
+-#include <SFML/Graphics.hpp>
+ #include <set>
+ 
+ #define IMAGE_TILE_WIDTH 64
+@@ -152,7 +151,7 @@
+ 		}
+ 
+ #define EOC_GROUP_Y (CONTAINER_HEIGHT + 90)
+-		std::string group = std::to_string((int)this);
++		std::string group = std::to_string((intptr_t) this);
+         rbType[0] = new SHR::RadBut(GV->hGfxInterface, GETL2S("Z_Coord", "Behind"), group, z == 990);
+         rbType[0]->adjustSize();
+         rbType[0]->addActionListener(hAL);
+--- na/WapMap/objEdit/editCurse.cpp
++++ nb/WapMap/objEdit/editCurse.cpp
+@@ -30,7 +30,7 @@
+         iFrame = 0;
+ 
+         for (int i = 0; i < 6; i++) {
+-            char tmp[12];
++            char tmp[24];
+             sprintf(tmp, "%p", this);
+             wchar_t tmp2[32];
+             wsprintfW(tmp2, L"Curse%d", i);
+--- na/WapMap/objEdit/editElevator.cpp
++++ nb/WapMap/objEdit/editElevator.cpp
+@@ -108,7 +108,7 @@
+ 
+         bool bAutomatic = dir && InCorner(obj->GetX(), rArea.x1, rArea.x2)
+                 && InCorner(obj->GetY(), rArea.y1, rArea.y2);
+-        std::string group = std::to_string((int)this);
++        std::string group = std::to_string((intptr_t) this);
+ 
+         automatic = new SHR::RadBut(GV->hGfxInterface, GETL2S("EditObj_Elevator", "Automatic"), group, bAutomatic);
+         automatic->adjustSize();
+--- na/WapMap/objEdit/editWallCannon.cpp
++++ nb/WapMap/objEdit/editWallCannon.cpp
+@@ -4,7 +4,7 @@
+ #include "../states/editing_ww.h"
+ #include "../cObjectUserData.h"
+ #include <cmath>
+-#include <hgeVector.h>
++#include <hgevector.h>
+ 
+ extern HGE *hge;
+ 
+--- na/WapMap/returncodes.h
++++ nb/WapMap/returncodes.h
+@@ -12,7 +12,7 @@
+ 
+ struct ReturnCode {
+     ReturnCodeType type = ReturnCodeType::Unset;
+-    int value = 0;
++    intptr_t value = 0;
+ 
+     operator int() const { return value; }
+ };
+--- na/WapMap/states/editing_ww/alActionListener.cpp
++++ nb/WapMap/states/editing_ww/alActionListener.cpp
+@@ -599,6 +599,9 @@
+                 }
+                 m_hOwn->tilContext->setVisible(false);
+             } else if (actionEvent.getSource() == m_hOwn->objContext) {
++                // O editor de objeto aberto ainda usa o objeto.
++                if (m_hOwn->iActiveTool == EWW_TOOL_EDITOBJ && (m_hOwn->objContext->GetSelectedID() == OBJMENU_DELETE ||
++                                                                m_hOwn->objContext->GetSelectedID() == OBJMENU_CUT)) return;
+                 if (m_hOwn->objContext->GetSelectedID() == OBJMENU_PROPERTIES) {
+                     m_hOwn->OpenObjectWindow(m_hOwn->vObjectsPicked[0]);
+                 } else if (m_hOwn->objContext->GetSelectedID() == OBJMENU_EDITLOGIC) {
+@@ -1113,7 +1116,7 @@
+                 ret[2] = m_hOwn->toolsaMaxX;
+                 ret[3] = m_hOwn->toolsaMaxY;
+ 
+-                m_hOwn->_flipMe({ ReturnCodeType::ObjPropSelectedValues, (int)(void*)ret });
++                m_hOwn->_flipMe({ ReturnCodeType::ObjPropSelectedValues, (intptr_t) (void*)ret });
+                 m_hOwn->SetTool(EWW_TOOL_NONE);
+             } else if (actionEvent.getSource() == m_hOwn->wintoolSelArea) {
+                 m_hOwn->_flipMe({ ReturnCodeType::ObjPropSelectedValues, 0 });
+--- na/WapMap/states/editing_ww/modeObject.cpp
++++ nb/WapMap/states/editing_ww/modeObject.cpp
+@@ -456,6 +456,7 @@
+ }
+ 
+ void State::EditingWW::OpenObjectEdit(WWD::Object *obj) {
++    if (iActiveTool == EWW_TOOL_EDITOBJ) return;
+     if (IsEditableObject(obj, &hEditObj)) {
+         GV->Console->Printf("~w~Opening EasyEdit tool for object #~y~%d ~w~(~y~%s~w~).", obj->GetParam(WWD::Param_ID),
+                             obj->GetLogic());
+--- na/WapMap/states/editing_ww/procHotkeysHandle.cpp
++++ nb/WapMap/states/editing_ww/procHotkeysHandle.cpp
+@@ -94,7 +94,7 @@
+         if (iOldP != iTilePicked && iActiveTool == EWW_TOOL_BRUSH) {
+         }
+     } else if (iMode == EWW_MODE_OBJECT && !vObjectsPicked.empty() &&
+-               vPort->GetWidget()->isFocused() && iActiveTool == EWW_TOOL_NONE
++               vPort->GetWidget()->isFocused() && iActiveTool == EWW_TOOL_NONE &&
+                (hge->Input_GetKeyState(HGEK_CTRL) || hge->Input_GetKeyState(HGEK_SHIFT) ||
+                 hge->Input_GetKeyState(HGEK_ALT)) &&
+                (hge->Input_KeyDown(HGEK_LEFT) || hge->Input_KeyDown(HGEK_RIGHT) || hge->Input_KeyDown(HGEK_UP) ||
+--- na/WapMap/states/editing_ww/rendering.cpp
++++ nb/WapMap/states/editing_ww/rendering.cpp
+@@ -2498,7 +2498,7 @@
+         int x = hge->System_GetState(HGE_SCREENWIDTH) / 2, y = hge->System_GetState(HGE_SCREENHEIGHT) / 2 + 18;
+ 
+         if (!files.empty()) {
+-            y -= std::min(files.size(), 10u) * 9;
++            y -= std::min(files.size(), (size_t) 10) * 9;
+             GV->fntMyriad16->Render(x, y, HGETEXT_CENTER, GETL(Lang_FilesDragged_MapsToOpen), 0);
+ 
+             int maxW = 0;
+--- na/WapMap/states/editing_ww.cpp
++++ nb/WapMap/states/editing_ww.cpp
+@@ -2760,7 +2760,7 @@
+         }
+         else {
+             GV->SetLastOpenPath(str);
+-            dir.push_back('\\');
++            dir.push_back('/');
+             str += dir.length();
+             while (*str) {
+                 std::string filename(str);
+@@ -2901,10 +2901,8 @@
+ void State::EditingWW::ToggleFullscreen() {
+     bMaximized = !bMaximized;
+ 
+-    tagMONITORINFO monitorInfo;
+-    monitorInfo.cbSize = sizeof(tagMONITORINFO);
+-    HMONITOR monitor = MonitorFromWindow(hge->System_GetState(HGE_HWND), MONITOR_DEFAULTTOPRIMARY);
+-    GetMonitorInfoA(monitor, &monitorInfo);
++    struct { RECT rcWork; } monitorInfo;
++    GetWorkArea(&monitorInfo.rcWork);
+ 
+     if (bMaximized) {
+         hge->System_SetState(HGE_BORDER_WIDTH, 0);
+@@ -3326,7 +3324,7 @@
+     }
+     filewithoutex = SHR::GetFileWithoutExt(filename);
+     char pathtemp[512];
+-    sprintf(pathtemp, "%s\\%s.jpg", path, filewithoutex);
++    sprintf(pathtemp, "%s/%s.jpg", path, filewithoutex);
+     delete[] path;
+     delete[] filename;
+     delete[] filewithoutex;
+--- na/WapMap/states/editing_ww.h
++++ nb/WapMap/states/editing_ww.h
+@@ -37,7 +37,7 @@
+ #include "../cModeMenuBar.h"
+ #include "hgesprite.h"
+ #include "../cControllerIPC.h"
+-#include "../states/mapshot.h"
++#include "mapshot.h"
+ #include "../LogicInfo.h"
+ #include "../cRulers.h"
+ #include "../cAppMenu.h"
+@@ -48,7 +48,7 @@
+ 
+ #ifndef byte
+ typedef unsigned char byte;
+-typedef unsigned long DWORD;
++typedef unsigned int DWORD;
+ #endif
+ 
+ #define WORKSPACE_MARGINS_SIZE 1000
+--- na/WapMap/states/loadmap.cpp
++++ nb/WapMap/states/loadmap.cpp
+@@ -58,7 +58,7 @@
+         parser->SetFilePath("");
+         parser->UpdateDate();
+ 
+-        while (!wasRendered);
++        while (!wasRendered) Sleep(1);
+ 
+         return dd;
+     });
+@@ -119,7 +119,7 @@
+     dd->hParser = hParser;
+     barWhole->setProgress(100);
+ 
+-    while (!wasRendered) {}
++    while (!wasRendered) Sleep(1);
+ 
+     return dd;
+ }
+@@ -328,7 +328,7 @@
+                 dd->hParser->GetAuthor(), dd->hParser->GetBaseLevel());
+         }
+ 
+-        _popMe({ ReturnCodeType::LoadMap, (int)dd });
++        _popMe({ ReturnCodeType::LoadMap, (intptr_t) dd });
+     }
+ 
+     return false;
+--- na/WapMap/states/loadmap.h
++++ nb/WapMap/states/loadmap.h
+@@ -46,7 +46,7 @@
+         bool alt_planes;
+         int alt_width, alt_height;
+         char alt_name[64], alt_author[64];
+-        bool wasRendered = false;
++        std::atomic<bool> wasRendered{false};
+ 
+     public:
+         LoadMap(WWD::Parser* parser);
+--- na/WapMap/states/objprop.cpp
++++ nb/WapMap/states/objprop.cpp
+@@ -1610,7 +1610,7 @@
+         ptr[1] = source->GetRect().y1;
+         ptr[2] = source->GetRect().x2;
+         ptr[3] = source->GetRect().y2;
+-        _flipMe({ ReturnCodeType::ObjectProp, (int)(void*)ptr });
++        _flipMe({ ReturnCodeType::ObjectProp, (intptr_t) (void*)ptr });
+         hProp->SwapDone();
+     }
+     return false;
+--- na/WapMap/windows/goToLocation.h
++++ nb/WapMap/windows/goToLocation.h
+@@ -2,7 +2,7 @@
+ #define H_WIN_GO_TO_LOCATION
+ 
+ #include "../cMDI.h"
+-#include "../../shared/gcnWidgets/wListBox.h"
++#include "../../shared/gcnWidgets/wListbox.h"
+ #include "../../shared/gcnWidgets/wScrollArea.h"
+ #include "../../shared/gcnWidgets/wButton.h"
+ #include "../../shared/gcnWidgets/wTabbedArea.h"
+--- na/shared/HashLib/hl_md5.cpp
++++ nb/shared/HashLib/hl_md5.cpp
+@@ -32,29 +32,29 @@
+ #define ROTATE_LEFT(x, n) (((x) << (n)) | (( (unsigned int) x) >> (32-(n))))
+ 
+ #define FF(a, b, c, d, x, s, ac) { \
+- (a) += F ((b), (c), (d)) + (x) + (unsigned long int)(ac); \
++ (a) += F ((b), (c), (d)) + (x) + (unsigned int)(ac); \
+  (a) = ROTATE_LEFT ((a), (s)); \
+  (a) += (b); \
+   }
+ 
+ #define GG(a, b, c, d, x, s, ac) { \
+- (a) += G ((b), (c), (d)) + (x) + (unsigned long int)(ac); \
++ (a) += G ((b), (c), (d)) + (x) + (unsigned int)(ac); \
+  (a) = ROTATE_LEFT ((a), (s)); \
+  (a) += (b); \
+   }
+ #define HH(a, b, c, d, x, s, ac) { \
+- (a) += H ((b), (c), (d)) + (x) + (unsigned long int)(ac); \
++ (a) += H ((b), (c), (d)) + (x) + (unsigned int)(ac); \
+  (a) = ROTATE_LEFT ((a), (s)); \
+  (a) += (b); \
+   }
+ #define II(a, b, c, d, x, s, ac) { \
+- (a) += I ((b), (c), (d)) + (x) + (unsigned long int)(ac); \
++ (a) += I ((b), (c), (d)) + (x) + (unsigned int)(ac); \
+  (a) = ROTATE_LEFT ((a), (s)); \
+  (a) += (b); \
+   }
+ 
+-void MD5::MD5Transform(unsigned long int state[4], unsigned char block[64]) {
+-    unsigned long int a = state[0], b = state[1], c = state[2], d = state[3], x[16];
++void MD5::MD5Transform(unsigned int state[4], unsigned char block[64]) {
++    unsigned int a = state[0], b = state[1], c = state[2], d = state[3], x[16];
+ 
+     Decode(x, block, 64);
+ 
+@@ -142,7 +142,7 @@
+     MD5_memset((POINTER) x, 0, sizeof(x));
+ }
+ 
+-void MD5::Encode(unsigned char *output, unsigned long int *input, unsigned int len) {
++void MD5::Encode(unsigned char *output, unsigned int *input, unsigned int len) {
+     unsigned int i, j;
+ 
+     for (i = 0, j = 0; j < len; i++, j += 4) {
+@@ -153,14 +153,14 @@
+     }
+ }
+ 
+-void MD5::Decode(unsigned long int *output, unsigned char *input, unsigned int len) {
++void MD5::Decode(unsigned int *output, unsigned char *input, unsigned int len) {
+     unsigned int i, j;
+ 
+     for (i = 0, j = 0; j < len; i++, j += 4)
+-        output[i] = ((unsigned long int) input[j]) |
+-                    (((unsigned long int) input[j + 1]) << 8) |
+-                    (((unsigned long int) input[j + 2]) << 16) |
+-                    (((unsigned long int) input[j + 3]) << 24);
++        output[i] = ((unsigned int) input[j]) |
++                    (((unsigned int) input[j + 1]) << 8) |
++                    (((unsigned int) input[j + 2]) << 16) |
++                    (((unsigned int) input[j + 3]) << 24);
+ }
+ 
+ void MD5::MD5_memcpy(POINTER output, POINTER input, unsigned int len) {
+@@ -197,11 +197,11 @@
+     index = (unsigned int) ((context->count[0] >> 3) & 0x3F);
+ 
+     /* Update number of bits */
+-    if ((context->count[0] += ((unsigned long int) inputLen << 3))
+-        < ((unsigned long int) inputLen << 3))
++    if ((context->count[0] += ((unsigned int) inputLen << 3))
++        < ((unsigned int) inputLen << 3))
+         context->count[1]++;
+ 
+-    context->count[1] += ((unsigned long int) inputLen >> 29);
++    context->count[1] += ((unsigned int) inputLen >> 29);
+     partLen = 64 - index;
+ 
+     /*
+--- na/shared/HashLib/hl_md5.h
++++ nb/shared/HashLib/hl_md5.h
+@@ -18,10 +18,10 @@
+  */
+ typedef struct {
+     /** state (ABCD) */
+-    unsigned long int state[4];
++    unsigned int state[4];
+ 
+     /** number of bits, modulo 2^64 (lsb first) */
+-    unsigned long int count[2];
++    unsigned int count[2];
+ 
+     /** input buffer */
+     unsigned char buffer[64];
+@@ -47,7 +47,7 @@
+      *  @param	state	state to transform
+      *  @param	block	block to transform
+      */
+-    void MD5Transform(unsigned long int state[4], unsigned char block[64]);
++    void MD5Transform(unsigned int state[4], unsigned char block[64]);
+ 
+     /**
+      *  @brief 	Encodes input data
+@@ -57,7 +57,7 @@
+      *  		multiple of 4
+      */
+     void Encode(unsigned char *output,
+-                unsigned long int *input,
++                unsigned int *input,
+                 unsigned int len);
+ 
+     /**
+@@ -67,7 +67,7 @@
+      *  @param	len The length of the input assuming it is a
+      *  		multiple of 4
+      */
+-    void Decode(unsigned long int *output,
++    void Decode(unsigned int *output,
+                 unsigned char *input,
+                 unsigned int len);
+ 
+--- na/shared/IL/il_wrap.h
++++ nb/shared/IL/il_wrap.h
+@@ -1,8 +1,8 @@
+ #ifndef WRAPPER_H
+ #define WRAPPER_H
+ 
+-/*#include <il/il.h>
+-#include <il/ilu.h>*/
++/*#include <IL/il.h>
++#include <IL/ilu.h>*/
+ #include <IL/ilut.h>  // Probably only have to #include this one
+ 
+ #ifdef _MSC_VER
+--- na/shared/cConsole.cpp
++++ nb/shared/cConsole.cpp
+@@ -378,7 +378,7 @@
+     cConsoleInt *topush = new cConsoleInt();
+     topush->m_szID = new char[strlen(pszName) + 1];
+     strcpy(topush->m_szID, pszName);
+-    topush->m_iPtr = (int) piVar;
++    topush->m_iPtr = (intptr_t) piVar;
+     m_vVars.push_back(topush);
+ }
+ 
+@@ -386,7 +386,7 @@
+     cConsoleFloat *topush = new cConsoleFloat();
+     topush->m_szID = new char[strlen(pszName) + 1];
+     strcpy(topush->m_szID, pszName);
+-    topush->m_iPtr = (int) pfVar;
++    topush->m_iPtr = (intptr_t) pfVar;
+     m_vVars.push_back(topush);
+ }
+ 
+@@ -394,7 +394,7 @@
+     cConsoleBool *topush = new cConsoleBool();
+     topush->m_szID = new char[strlen(pszName) + 1];
+     strcpy(topush->m_szID, pszName);
+-    topush->m_iPtr = (int) pbVar;
++    topush->m_iPtr = (intptr_t) pbVar;
+     m_vVars.push_back(topush);
+ }
+ 
+--- na/shared/cConsole.h
++++ nb/shared/cConsole.h
+@@ -6,7 +6,7 @@
+ 
+ #include "hgesprite.h"
+ #include "hgefont.h"
+-#include "Windows.h"
++#include "windows.h"
+ 
+ namespace SHR {
+     class cConsole;
+@@ -24,7 +24,7 @@
+     class cConsoleVar {
+     protected:
+         char *m_szID;
+-        int m_iPtr;
++        intptr_t m_iPtr;
+ 
+         virtual void Set(cConsole *handle, int argc, char **argv) {};
+ 
+--- na/shared/cLang.cpp
++++ nb/shared/cLang.cpp
+@@ -65,8 +65,8 @@
+     return str;
+ }
+ 
+-SHR::cLanguage::cLanguage(const char *pszName, int piLang) throw(int) {
+-    szName = new char(strlen(pszName) + 1);
++SHR::cLanguage::cLanguage(const char *pszName, int piLang)  {
++    szName = new char[strlen(pszName) + 1];
+     strcpy(szName, pszName);
+     char *path = new char[strlen(pszName) + 10];
+     sprintf(path, "lang/%s.ini", pszName);
+@@ -85,8 +85,8 @@
+ }
+ 
+ SHR::cLanguage::~cLanguage() {
+-    delete szName;
+-    delete szCode;
++    delete[] szName;
++    delete[] szCode;
+     delete hINI;
+ }
+ 
+--- na/shared/cLang.h
++++ nb/shared/cLang.h
+@@ -15,7 +15,7 @@
+ 
+         const wchar_t *Transform(const wchar_t *str);
+     public:
+-        cLanguage(const char *pszName, int piVer) throw(int);
++        cLanguage(const char *pszName, int piVer) ;
+ 
+         ~cLanguage();
+ 
+--- na/shared/cPID.h
++++ nb/shared/cPID.h
+@@ -4,7 +4,7 @@
+ 
+ #include <iostream>
+ #include <hge.h>
+-#include <hgeSprite.h>
++#include <hgesprite.h>
+ 
+ #ifndef byte
+ typedef unsigned char byte;
+--- na/shared/cPieChart.h
++++ nb/shared/cPieChart.h
+@@ -2,7 +2,7 @@
+ #define H_C_PIECHART
+ 
+ #include "hge.h"
+-#include "hgeSprite.h"
++#include "hgesprite.h"
+ #include <vector>
+ 
+ namespace SHR {
+--- na/shared/cSFS.cpp
++++ nb/shared/cSFS.cpp
+@@ -591,7 +591,7 @@
+     }
+     cSFS_File *file = (cSFS_File *) GetMember(pszFilename);
+     isSource->seekg(file->iOffset + 70);
+-    char *data = new char[file->iSize];
++    char *data = new char[file->iSize + 1]();
+     //printf("reading. seek'd to %d, reading %d bytes.\n", file->iOffset, file->iSize);
+     isSource->read((char *) data, file->iSize);
+     if (oDataSize != NULL)
+--- na/shared/cSFS.h
++++ nb/shared/cSFS.h
+@@ -2,8 +2,8 @@
+ #define H_C_SFS
+ 
+ #include <vector>
+-#include <sys\types.h>
+-#include <sys\stat.h>
++#include <sys/types.h>
++#include <sys/stat.h>
+ #include <istream>
+ 
+ #define SFS_BUILD 2
+--- na/shared/cWWD.cpp
++++ nb/shared/cWWD.cpp
+@@ -963,7 +963,7 @@
+     m_vObjects.push_back(n);
+ }
+ 
+-WWD::GAME WWD::GetGameTypeFromFile(const char *pszFilepath, int *piBaseLevel) throw(Exception) {
++WWD::GAME WWD::GetGameTypeFromFile(const char *pszFilepath, int *piBaseLevel)  {
+     const char* dot = strrchr(pszFilepath, '.');
+     if (!dot || (dot[1] != 'W' && dot[1] != 'w')) {
+         throw WWD_EXCEPTION(Error_UnknownMapExtension);
+--- na/shared/cWWD.h
++++ nb/shared/cWWD.h
+@@ -882,7 +882,7 @@
+         void LoadFromStream(std::istream *psSource);
+     };
+ 
+-    GAME GetGameTypeFromFile(const char *pszFilepath, int *piBaseLevel = NULL) throw(Exception);
++    GAME GetGameTypeFromFile(const char *pszFilepath, int *piBaseLevel = NULL) ;
+ }
+ 
+ #endif
+--- na/shared/commonFunc.cpp
++++ nb/shared/commonFunc.cpp
+@@ -43,7 +43,7 @@
+     pch = strchr(filepath, '/');
+     int location = 0;
+     while (pch != NULL) {
+-        location = pch - filepath;
++        location = pch - filepath + 1;
+         pch = strchr(pch + 1, '/');
+     }
+     pch = strchr(filepath, '\\');
+@@ -57,9 +57,9 @@
+         len = location;
+     if (location2 > location)
+         len = location2;
+-    dir = new char[len];
++    dir = new char[len + 1];
+     strncpy(dir, filepath, len);
+-    dir[len - 1] = '\0';
++    dir[len > 1 ? len - 1 : len] = '\0';
+     return dir;
+ }
+ 
+@@ -69,7 +69,7 @@
+     pch = strchr(filepath, '/');
+     int location = 0;
+     while (pch != NULL) {
+-        location = pch - filepath;
++        location = pch - filepath + 1;
+         pch = strchr(pch + 1, '/');
+     }
+     pch = strchr(filepath, '\\');
+@@ -317,17 +317,11 @@
+ 
+ std::vector<SHR::DisplayMode> SHR::GetDisplayModes() {
+     std::vector<DisplayMode> vec;
+-    DEVMODE dm;
+-    int i = 0;
+-    while (EnumDisplaySettings(NULL, i, &dm)) {
+-        DisplayMode n;
+-        n.iWidth = dm.dmPelsWidth;
+-        n.iHeight = dm.dmPelsHeight;
+-        n.iDepth = dm.dmBitsPerPel;
+-        n.iFrequency = dm.dmDisplayFrequency;
+-        vec.push_back(n);
+-        i++;
+-    }
++    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
++    const int modos[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1366, 768}, {1920, 1080}};
++    for (const auto &m : modos)
++        if (m[0] < w && m[1] <= h) vec.push_back(DisplayMode{m[0], m[1], 32, 60});
++    vec.push_back(DisplayMode{w, h, 32, 60});
+     return vec;
+ }
+ 
+--- na/shared/commonFunc.h
++++ nb/shared/commonFunc.h
+@@ -15,7 +15,7 @@
+ #endif
+ 
+ #ifndef DWORD
+-typedef unsigned long DWORD;
++typedef unsigned int DWORD;
+ typedef unsigned short WORD;
+ typedef unsigned char BYTE;
+ #endif
+--- na/shared/gcnWidgets/wButton.h
++++ nb/shared/gcnWidgets/wButton.h
+@@ -13,7 +13,7 @@
+ 
+ #include "cTooltip.h"
+ 
+-#include <hgeSprite.h>
++#include <hgesprite.h>
+ 
+ #define GCNBUTBLINKDELAY 0.5f
+ 
+--- na/shared/gcnWidgets/wComboButton.h
++++ nb/shared/gcnWidgets/wComboButton.h
+@@ -14,7 +14,7 @@
+ 
+ #include "cTooltip.h"
+ 
+-#include <hgeSprite.h>
++#include <hgesprite.h>
+ 
+ #define GCNBUTBLINKDELAY 0.5f
+ 
+--- na/shared/gcnWidgets/wLabel.h
++++ nb/shared/gcnWidgets/wLabel.h
+@@ -9,7 +9,7 @@
+ 
+ #ifndef byte
+ typedef unsigned char byte;
+-typedef unsigned long DWORD;
++typedef unsigned int DWORD;
+ #endif
+ 
+ using namespace gcn;
+--- na/shared/guichan/gui.cpp
++++ nb/shared/guichan/gui.cpp
+@@ -45,6 +45,7 @@
+  * For comments regarding functions please see the header file.
+  */
+ 
++#include <cmath>
+ #include "guichan/gui.hpp"
+ #include "guichan/basiccontainer.hpp"
+ #include "guichan/exception.hpp"

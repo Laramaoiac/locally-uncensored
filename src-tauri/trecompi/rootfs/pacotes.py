@@ -29,7 +29,7 @@ PROJETOS = tuple((re.compile(e, re.I), jogo, repos) for e, jogo, repos in (
     (r"(^|/)isaac-ng\.exe$", "The Binding of Isaac", "tboi-recomp, the-browsing-of-isaac e isaac-repentance-plus-native-aarch64"),
     (r"(^|/)mewgenics\.exe$", "Mewgenics", "Mewgatitos"),
     (r"(^|/)saboteur\.exe$", "The Saboteur", "saboteur-android"),
-    (r"(^|/)claw\.rez$", "Captain Claw", "OpenClaw e libwap32"),
+    (r"(^|/)claw\.rez$", "Captain Claw", "OpenClaw, WapMap e libwap32"),
     (r"(^|/)medieval\.rez$", "Get Medieval", "libwap32 e WapMap")))
 
 

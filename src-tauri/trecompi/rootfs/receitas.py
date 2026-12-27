@@ -1217,7 +1217,7 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
                         sucesso=lambda: os.path.isfile(out)):
             self.rendeu("web", "wwd")
             self.rendeu("recursos", "wwd")
-        self.proximo("O HTML usa as imagens de CLAW/, extraídas do CLAW.REZ do jogo.")
+        self.proximo("O HTML usa as imagens de CLAW/, extraídas do CLAW.REZ do jogo. Para editar o nível: tela wapmap ARQUIVO.wwd, no terminal.")
 
     def r_smk(self, alvo, ident, prof):
         self.externa("smk-extract", "Quadros e som do vídeo Smacker", ["smk-extract", alvo, self.dir("smk")], precisa=["smk-extract"], saida=self.dir("smk"),

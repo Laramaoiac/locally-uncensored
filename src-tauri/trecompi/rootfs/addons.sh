@@ -61,7 +61,7 @@ ADDON_ALL_STEPS="apt repos python2 anaconda blutter ghidramcp ctfak2 ctfak1 nucl
   libwap32 openclaw smacker cncddraw unpackerr ouch patool 7zip libarchive minizip javaarchive extrair
   dumper7
   apt2 repos2 binwalk kaitai unreal unreal5 switch apple pbdump repkg ffmpeg midia legendas clonar documentos letras unity mpv
-  gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg scummvm retroarch
+  gdb gdbgui rastreio depurar tela pince graficos rr bpf imhex love easyrpg wapmap scummvm retroarch
   zig decompilar abridores novela ps2 dirplayer prontas gameboy notas apks ffdec modelos windows
   motor"
 
@@ -111,6 +111,7 @@ declare -A ADDON_REPOS=(
   [imhex]="ImHex ImHex-Patterns"
   [love]=love
   [easyrpg]=Player
+  [wapmap]=WapMap
   [scummvm]=scummvm
   [retroarch]=RetroArch
   [decompilar]="pycdc unrpyc"
@@ -143,6 +144,7 @@ declare -A ADDON_DEPS=(
   [ps2]="apt apt2"
   [prontas]="apt"
   [gameboy]="apt"
+  [wapmap]="apt"
   [motor]="apt zig"
   # Só baixam ou copiam: nada do sistema entra na peça.
   [repos2]="" [notas]="" [dirplayer]="" [zig]="" [apks]="" [ffdec]="" [modelos]="" [windows]=""
@@ -155,7 +157,6 @@ STILL_SOURCE=(
   "winlator=app Android à parte (APK próprio, não roda dentro do Linux)"
   "touchHLE=app Android à parte (APK próprio, não roda dentro do Linux)"
   "winlator-app=app Android à parte (APK próprio, não roda dentro do Linux)"
-  "WapMap=editor de mapas de Windows (HGE + Direct3D 9); o libwap32 lê e grava os mesmos .WWD"
   "DDrawCompat=DLL de Windows (MSVC) que não funciona no Wine; para o Wine/winlator é o cnc-ddraw"
   "REPENTOGON=extensão do Isaac para Windows (DLL do Visual Studio): roda com o jogo, no winlator"
   "nxdumptool=roda dentro do Switch; o que ele copia entra no nxextractor, no nsz e no nsc-builder"

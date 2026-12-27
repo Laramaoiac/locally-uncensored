@@ -1162,6 +1162,60 @@ addon_easyrpg() {
   rm -rf "$src"
 }
 
+# ─── WapMap: o editor de mapas do Captain Claw, que só existia para Windows ──
+# O porte (portes/wapmap) troca Direct3D 9, BASS e a API do Windows por SDL2 e
+# código próprio. Os patches só valem para estes commits, por isso são fixos.
+# Abre com `tela wapmap [NIVEL.wwd]`; sem DISPLAY o comando já faz isso.
+WAPMAP_FONTES=(
+  "WapMap=Zax37/WapMap@e3089d78b8ebf2c2704fbe4edd82882d4a8160bc"
+  "hge=Zax37/hge@f003112e7e6759e78ead6e6e7d43894d600f71b5"
+  "lua=lua/lua@6443185167c77adcc8552a3fee7edab7895db1a9"
+  "stb=nothings/stb@21866938dc8288aec83f31bb02e655a0d3847cd7"
+)
+addon_wapmap() {
+  local f n r c src=/tmp/src-wapmap dest=$BENCH/wapmap t=/tmp/wapmap-teste try i
+  rm -rf "$src" "$dest" "$t"
+  mkdir -p "$src" "$dest/recursos/cursores" "$dest/licencas" "$t"
+  for f in "${WAPMAP_FONTES[@]}"; do
+    n=${f%%=*} r=${f#*=} c=${f##*@} r=${r%@*}
+    for try in 1 2 3; do
+      rm -rf "${src:?}/$n"
+      git init -q "$src/$n" && git -C "$src/$n" fetch -q --depth 1 "https://github.com/$r.git" "$c" &&
+        git -C "$src/$n" -c advice.detachedHead=false checkout -q FETCH_HEAD && break
+      [[ $try == 3 ]] && return 1
+      sleep $((try * 10))
+    done
+  done
+  # Fim de linha de Windows: os patches são em LF.
+  find "$src/WapMap/WapMap" "$src/WapMap/shared" "$src/WapMap/incl" "$src/hge/src/helpers" -name '*.[ch]*' -type f -exec sed -i 's/\r$//' {} +
+  patch -s -d "$src/WapMap" -p1 <"$HERE/portes/wapmap/wapmap.patch"
+  patch -s -d "$src/hge" -p1 <"$HERE/portes/wapmap/hge.patch"
+  cp -r "$HERE/portes/wapmap" "$src/porte"
+  cmake -S "$src/porte" -B "$src/_b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DFONTES="$src/WapMap" -DHGE="$src/hge" -DLUA="$src/lua" -DSTB="$src/stb"
+  ninja -C "$src/_b" -j "$(nproc)"
+  install -m 755 "$src/_b/wapmap" "$dest/wapmap"
+  strip "$dest/wapmap"
+  cp -r "$src"/WapMap/res/copy/{brush,lang,data.sfs,logo.png,Changelog.html} "$dest/recursos/"
+  i=102
+  for f in HAND GRAB ZOOM_IN ZOOM_OUT; do
+    cp "$src/WapMap/res/$f.cur" "$dest/recursos/cursores/$i.cur"
+    i=$((i + 1))
+  done
+  cp "$src/WapMap/LICENSE" "$dest/licencas/WapMap"
+  cp "$src/hge/license.txt" "$dest/licencas/hge"
+  cp "$src/stb/LICENSE" "$dest/licencas/stb"
+  tail -n 25 "$src/lua/lua.h" >"$dest/licencas/lua"
+  grep -q 'Permission is hereby granted' "$dest/licencas/lua"
+  wrapper wapmap "if [ -z \"\${DISPLAY:-}\${WAYLAND_DISPLAY:-}\${SDL_VIDEODRIVER:-}\" ] && command -v tela >/dev/null; then exec tela wapmap \"\$@\"; fi
+exec $dest/wapmap \"\$@\""
+  check_libs "$dest" "$dest/wapmap"
+  # Abre sem vídeo nem som, prepara os dados dele e continua de pé até o tempo acabar.
+  i=0
+  SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy WAPMAP_DADOS=$t HOME=$t timeout 8 "$dest/wapmap" || i=$?
+  [[ $i == 124 && -s $t/data.sfs && -s $t/settings.cfg ]]
+  rm -rf "$src" "$t"
+}
+
 # ScummVM reconhece os jogos de aventura de todos os motores dele (scummvm
 # --detect) e roda os dos motores mais usados. Todos os motores juntos passam
 # de 300 MB e de uma hora de compilação.
