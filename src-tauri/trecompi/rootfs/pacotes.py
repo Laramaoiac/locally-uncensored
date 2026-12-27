@@ -1,14 +1,16 @@
 """Pacotes de jogos, sons, discos e apps da Apple: o que se abre com as ferramentas novas da bancada."""
 
+import concurrent.futures
 import json
 import os
 import re
 import shutil
 import subprocess
+import threading
 import zipfile
 
 import idioma
-from formatos import seguro, u32
+from formatos import sem_rede, seguro, u32
 from identidade import MIDIAS, SONS_JOGO_EXT, analisar_pasta, nomes_da_pasta
 from nucleo import Falha, Rota, achar, contar_arquivos, extrair_zip_seguro, ler_cabeca, ler_texto, tem_arquivos, voz_aqui
 
@@ -17,6 +19,8 @@ VERSOES_UE = ("ue4.27", "ue4.25", "ue4.26", "ue4.24", "ue4.23", "ue4.22", "ue4.2
 # O formato do .pak conta em que versões do motor ele foi feito.
 PAK_UE = {11: ("ue4.27", "ue4.26"), 10: ("ue4.26",), 9: ("ue4.25",), 8: ("ue4.24", "ue4.23", "ue4.22"), 7: ("ue4.21",), 5: ("ue4.20",),
           4: ("ue4.18", "ue4.19", "ue4.16", "ue4.17"), 3: ("ue4.14", "ue4.15", "ue4.12")}
+BLUEPRINT = re.compile(rb"BlueprintGeneratedClass\0")
+KISMET_ATE = "5.7"  # a última versão que o Kismet Analyzer conhece
 SEM_CHAVE_SWITCH = ("Jogo de Switch vem cifrado, e a Mesa não traz chaves. Copie o prod.keys (e o title.keys) do seu próprio console para "
                     "/workspace/.switch e rode de novo: aí o motor abre o jogo sozinho.")
 # Jogos de PC que já têm um projeto de porte entre os repositórios: o arquivo que denuncia o jogo, o jogo, os projetos.
@@ -27,6 +31,57 @@ PROJETOS = tuple((re.compile(e, re.I), jogo, repos) for e, jogo, repos in (
     (r"(^|/)saboteur\.exe$", "The Saboteur", "saboteur-android"),
     (r"(^|/)claw\.rez$", "Captain Claw", "OpenClaw e libwap32"),
     (r"(^|/)medieval\.rez$", "Get Medieval", "libwap32 e WapMap")))
+
+
+def vizinhos(pak, exts, so_dele=False):
+    d, base = os.path.dirname(pak), os.path.splitext(os.path.basename(pak))[0].lower()
+    return [os.path.join(d, n) for n in sorted(os.listdir(d or ".")) if n.lower().endswith(exts)
+            and (not so_dele or os.path.splitext(n)[0].lower() in (base, "global") or n.lower().endswith(".usmap"))]
+
+
+def baixou(oodle, log):
+    with open(log, "ab") as f:
+        rc = subprocess.run([oodle], stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=900).returncode
+    if rc:
+        raise Falha("a biblioteca não baixou: sem ela só abrem os pacotes sem Oodle")
+    return "no lugar"
+
+
+def numeros(v):
+    return tuple(map(int, v.split(".")))
+
+
+def unreal5(c):
+    cab = ler_cabeca(c, 8)
+    return u32(cab, 0) == 0x9E2A83C1 and u32(cab, 4) in (0xFFFFFFF8, 0xFFFFFFF7) if len(cab) == 8 else False
+
+
+def raiz_da_unreal(pak):
+    """A pasta do projeto do jogo: a que tem o Content/Paks."""
+    d = os.path.dirname(pak)
+    m = re.match(r"(.*)/Content/Paks(/|$)", d, re.I)
+    return m[1] if m else d
+
+
+def programa_da_unreal(pak):
+    d = os.path.join(raiz_da_unreal(pak), "Binaries")
+    achados = [os.path.join(r, n) for r, _, fs in os.walk(d) for n in fs if n.lower().endswith("-shipping.exe")]
+    return max(achados, key=os.path.getsize, default=None)
+
+
+def versao_da_unreal(paks):
+    """"5.4", tirada do nome do ramo da Epic que fica escrito no programa do jogo; ou None."""
+    exe = programa_da_unreal(paks[0])
+    if not exe:
+        return None
+    marca, resto = re.compile(rb"\+\+UE\d\+Release-(\d\.\d+)"), b""
+    with open(exe, "rb") as f:
+        while b := f.read(16 << 20):
+            m = marca.search((resto + b).replace(b"\0", b""))
+            if m:
+                return m[1].decode()
+            resto = b[-128:]
+    return None
 
 
 def chaves_do_switch():
@@ -42,7 +97,11 @@ class Pacotes:
     # ── Unreal ──
 
     def r_unreal_pak(self, alvo, ident, prof):
-        self.unreal([alvo])
+        # Os pacotes vizinhos são do mesmo jogo, mas quem mandou um arquivo só quer aquele: vai com o .utoc/.ucas de mesmo nome.
+        pasta = self.soltar("paks")
+        for c in {alvo, *vizinhos(alvo, (".pak", ".utoc", ".ucas", ".usmap"), so_dele=True)}:
+            os.symlink(os.path.realpath(c), os.path.join(pasta, os.path.basename(c)))
+        self.unreal([c for c in sorted(os.path.join(pasta, n) for n in os.listdir(pasta)) if c.lower().endswith((".pak", ".utoc")) and not c.lower().endswith("global.utoc")])
 
     def unreal(self, paks):
         """Tira os arquivos dos .pak e passa modelos e texturas para formatos comuns."""
@@ -50,6 +109,9 @@ class Pacotes:
         abertos = []
         cifrados = []
         for p in paks:
+            if p.lower().endswith(".utoc"):
+                continue  # a parte da Unreal 5: abre logo abaixo, com a pasta toda
+
             def tirar(log, p=p):
                 def repak(*args):
                     r = subprocess.run([achar("repak"), *args, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -74,11 +136,130 @@ class Pacotes:
         if cifrados:
             self.trancado("O jogo cifra os pacotes: {}. Com a chave AES dele, no terminal: repak --aes-key CHAVE unpack ARQUIVO.".format(
                 ", ".join(os.path.basename(c) for c in cifrados[:3])))
-        if not tem_arquivos(arqs):
+        utocs = sorted({c for p in paks for c in vizinhos(p, (".utoc",))})
+        if not tem_arquivos(arqs) and not utocs:
             return
         self.rendeu("recursos", "unreal")
-        self.modelos_unreal(arqs, max(abertos, default=11))
-        self.proximo("Para as classes do jogo (o SDK e o .usmap), use o APK com o Dumper-7.")
+        v = versao_da_unreal(paks)
+        novo = bool(utocs) or any(unreal5(os.path.join(arqs, n)) for n in nomes_da_pasta(arqs)[:4000] if n.lower().endswith((".uasset", ".umap")))
+        mapa = self.mapa_da_unreal(paks) if novo else None
+        if utocs:
+            self.tirar_utoc(utocs, arqs)
+        if novo and not v:
+            v = self.descobrir_unreal(os.path.dirname(paks[0]), mapa)
+        if not novo:
+            self.modelos_unreal(arqs, max(abertos, default=11))
+        elif self.quer("recursos", "codigo"):
+            self.exportar_unreal(paks, v, mapa)
+        self.blueprints(arqs, v or ("5.4" if novo else "4.27"), mapa)
+        self.proximo("Para as classes do jogo (o SDK e o .usmap), use o APK com o Dumper-7." if not novo or mapa else
+                     "Sem o mapa das classes (.usmap), parte das propriedades não abre: o APK com o Dumper-7 grava um; ponha-o ao lado dos .pak e rode de novo.")
+
+    def mapa_da_unreal(self, paks):
+        """O .usmap que quem usa pôs ao lado dos pacotes, ou o que o Marauder tira do próprio programa do jogo, sem rodá-lo."""
+        for p in paks:
+            for d in dict.fromkeys((os.path.dirname(p), raiz_da_unreal(p))):
+                achados = sorted(n for n in os.listdir(d) if n.lower().endswith(".usmap"))
+                if achados:
+                    return os.path.join(d, achados[0])
+        exe = programa_da_unreal(paks[0])
+        if not exe:
+            return None
+        dest = os.path.join(self.dir("unreal"), "classes.usmap")
+        self.externa("usmap", "Mapa das classes do jogo (Marauder)", ["marauder", "generate", exe, "--paks", os.path.dirname(paks[0]), "-o", dest], precisa=["marauder"], saida=self.dir("unreal"),
+                     principal=False, sucesso=lambda: os.path.isfile(dest), resumo_ok=lambda: "unreal/classes.usmap")
+        return dest if os.path.isfile(dest) else None
+
+    def descobrir_unreal(self, pasta, mapa):
+        """A versão do motor, quando o jogo não a diz: a que lê mais objetos de uma amostra."""
+        achada = []
+
+        def medir(log):
+            r = subprocess.run([achar("uexportar"), pasta, "--descobrir", *(["--usmap", mapa] if mapa else [])], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=1800)
+            with open(log, "a") as f:
+                f.write(r.stdout + r.stderr)
+            m = re.search(r"^versao: (\S+)", r.stdout, re.M)
+            if not m:
+                return "não deu para medir; vou pela mais nova"
+            achada.append(m[1])
+            return f"Unreal {m[1]}"
+        self.interna("versao-ue", "Descobrir a versão da Unreal", medir, principal=False, com_log=True, precisa=["uexportar"])
+        return achada[0] if achada else None
+
+    def tirar_utoc(self, utocs, arqs):
+        """Os .utoc/.ucas da Unreal 5 voltam a ser .uasset, que as outras ferramentas abrem e se pode editar e empacotar de novo."""
+        oodle = achar("oodle-baixar")
+        if oodle and achar("retoc") and not sem_rede():
+            # Quase todo jogo da Unreal 5 vem comprimido com a Oodle, que a Epic não deixa ir junto: baixa uma vez e fica.
+            self.interna("oodle", "Conferir a biblioteca Oodle (só baixa na primeira vez)", lambda log: baixou(oodle, log), com_log=True)
+        for pasta in dict.fromkeys(map(os.path.dirname, utocs)):
+            def causa():
+                with open(os.path.join(self.saida, self.etapas[-1].log), errors="replace") as f:
+                    if re.search(r"encrypt|aes", f.read(), re.I):
+                        self.trancado("O jogo cifra os pacotes .utoc. Com a chave AES dele, no terminal: retoc --aes-key CHAVE to-legacy PASTA SAIDA.")
+                return None
+            antes = contar_arquivos(arqs)
+            self.externa("retoc", "Abrir os pacotes .utoc da Unreal 5 (retoc)", ["retoc", "to-legacy", pasta, arqs], precisa=["retoc"], saida=arqs, aceita_rc=True,
+                         sucesso=lambda: contar_arquivos(arqs) > antes + 1,  # o scriptobjects.bin sai sempre
+                         resumo_ok=lambda: f"{contar_arquivos(arqs) - antes} arquivos em unreal/arquivos/", dica_falha=causa)
+
+    def exportar_unreal(self, paks, v, mapa):
+        out = self.dir("unreal/modelos")
+        for pasta in dict.fromkeys(map(os.path.dirname, paks)):
+            antes = contar_arquivos(out)
+            if not self.externa("uexportar", "Modelos em glTF, texturas em PNG, sons e propriedades (CUE4Parse)", ["uexportar", pasta, out, "--fios", str(self.esforco.fios()),
+                                *(["--versao", v] if v else []), *(["--usmap", mapa] if mapa else [])], precisa=["uexportar"], saida=out, principal=False, aceita_rc=True,
+                                sucesso=lambda: contar_arquivos(out) > antes, resumo_ok=lambda: f"{contar_arquivos(out) - antes} arquivos em unreal/modelos/") and self.etapas[-1].rc == 3:
+                self.trancado("O jogo cifra os pacotes. Com a chave AES dele, no terminal: uexportar PASTA_DOS_PAKS SAIDA --chave 0xCHAVE.")
+        codigo = [n for n in nomes_da_pasta(out) if n.endswith(".cpp")]
+        for n in codigo:
+            dest = os.path.join(self.dir("unreal/codigo"), n)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.replace(os.path.join(out, n), dest)
+        if codigo:
+            self.rendeu("codigo", "unreal/codigo")
+
+    def blueprints(self, arqs, v, mapa):
+        """A lógica dos blueprints, que é código compilado: um roteiro (.txt) e um gráfico (.dot) por arquivo."""
+        if not self.quer("codigo") or numeros(v) > numeros(KISMET_ATE):
+            return
+        quais = [n for n in nomes_da_pasta(arqs) if n.lower().endswith((".uasset", ".umap")) and BLUEPRINT.search(ler_cabeca(os.path.join(arqs, n), 4 << 20))]
+        if not quais:
+            return
+        out = self.dir("unreal/blueprints")
+        versao = "VER_UE" + v.replace(".", "_")
+
+        def ler(log):
+            trava = threading.Lock()
+
+            def um(n):
+                # Um de cada vez, cada um no seu processo: um arquivo que derruba a ferramenta não leva os outros.
+                dest = seguro(out, os.path.dirname(n))
+                os.makedirs(dest, exist_ok=True)
+                try:
+                    r = subprocess.run([achar("kismet-analyzer"), "gen-cfg", os.path.join(arqs, n), dest, "--ue-version", versao, *(["-m", mapa] if mapa else [])],
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=300)
+                    texto = r.stdout
+                except subprocess.TimeoutExpired:
+                    texto = b"(passou do tempo)\n"
+                with trava, open(log, "ab") as f:
+                    f.write(f"\n== {n}\n".encode() + texto[-4000:])
+                return os.path.isfile(os.path.join(out, os.path.splitext(n)[0] + ".txt"))
+            with concurrent.futures.ThreadPoolExecutor(max(1, self.esforco.fios() // 2)) as grupo:
+                feitos = sum(grupo.map(um, quais))
+            if not feitos:
+                raise Falha("nenhum blueprint abriu" + ("" if mapa else ": falta o mapa das classes (.usmap)"))
+            return f"{feitos} de {len(quais)} em unreal/blueprints/"
+        if self.interna("blueprints", "Ler a lógica dos blueprints (Kismet Analyzer)", ler, saida=out, principal=False, com_log=True, precisa=["kismet-analyzer"]):
+            self.rendeu("codigo", "unreal/blueprints")
+
+    def r_save_unreal(self, alvo, ident, prof):
+        """Um jogo salvo da Unreal em JSON; `uesave from-json` faz a volta."""
+        dest = os.path.join(self.dir("save"), self.nome_base() + ".json")
+        if self.externa("uesave", "Abrir o jogo salvo da Unreal (uesave)", ["uesave", "to-json", "-i", alvo, "-o", dest], precisa=["uesave"], saida=self.dir("save"),
+                        sucesso=lambda: os.path.isfile(dest) and os.path.getsize(dest) > 2, resumo_ok=lambda: f"save/{os.path.basename(dest)}"):
+            self.rendeu("recursos", "save")
+            self.proximo("Para voltar ao jogo depois de editar: uesave from-json -i ARQUIVO.json -o ARQUIVO.sav.")
 
     def modelos_unreal(self, pasta, formato):
         """Modelos em glTF e texturas em PNG. Só a versão certa do motor abre: mede numa amostra e usa a melhor."""
@@ -88,8 +269,7 @@ class Pacotes:
         out = self.dir("unreal/modelos")
         cab = ler_cabeca(os.path.join(pasta, pacotes[0]), 8)
         if u32(cab, 0) == 0x9E2A83C1 and u32(cab, 4) == 0xFFFFFFF8:
-            return self.proximo("São arquivos do Unreal 5: o UEViewer da bancada vai até o 4.27. No Windows, o FModel abre com o .usmap que o "
-                                "Dumper-7 grava.")
+            return self.proximo("São arquivos soltos da Unreal 5: mande o .pak ou a pasta do jogo, que o motor abre com o CUE4Parse.")
         # Os maiores são os que têm malha e textura.
         amostra = sorted(pacotes, key=lambda n: -sum(os.path.getsize(p) for e in ("", ".uexp") for p in [os.path.splitext(os.path.join(pasta, n))[0] + e
                                                      if e else os.path.join(pasta, n)] if os.path.exists(p)))[:12]

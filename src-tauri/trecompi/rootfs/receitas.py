@@ -523,7 +523,7 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             self.saiu("dumper7", dest)
             self.proximo("Para ter o SDK do jogo (classes, offsets e .usmap): desinstale o original, instale o APK de dumper7/, abra o jogo e "
                          "espere entrar numa partida. O resultado aparece em Download/Dumper-7/<pacote>/ do celular. Os .pak e .utoc "
-                         "abrem no FModel com esse .usmap.")
+                         "abrem na Mesa: ponha esse .usmap na pasta deles.")
             if len(pac.zips) > 1:
                 self.proximo("O jogo veio dividido: instale todos os APKs de dumper7/ de uma vez (SAI).")
 
@@ -532,14 +532,15 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
         pasta = self.dir("unreal/paks")
 
         def tirar():
-            n = pac.extrair_prefixo("", pasta, lambda n: n.lower().endswith(".pak"), os.path.basename)
+            dos_dados = (".pak", ".utoc", ".ucas")
+            n = pac.extrair_prefixo("", pasta, lambda n: n.lower().endswith(dos_dados), os.path.basename)
             obbs = achar_todos(os.path.join(self.saida, "apks", "obb"), ".obb")
             for i, (z, nome) in enumerate(pac.achar(lambda n: re.search(r"\.obb(\.png)?$", n))):
                 obbs.append(os.path.join(self.soltar("obb"), f"{i}.obb"))
                 pac.extrair(z, nome, obbs[-1])
             for o in obbs:
                 if zipfile.is_zipfile(o):
-                    n += extrair_zip_seguro(o, pasta, lambda n: n.lower().endswith(".pak"), os.path.basename)
+                    n += extrair_zip_seguro(o, pasta, lambda n: n.lower().endswith(dos_dados), os.path.basename)
             if not n:
                 raise Pulada("sem .pak aqui: o jogo baixa os dados ao abrir, ou eles vêm num OBB à parte")
             return f"{n} pacotes em unreal/paks/"
@@ -1373,6 +1374,8 @@ class Motor(Fontes, Documentos, Pacotes, Abridores, Limpa, Traducao, Nucleo):
             return self.sons_de_jogo(por["som_jogo"], pasta)
         if self.destino in MIDIA:
             return self.lote(pasta)
+        if any(n.lower().endswith(".uproject") and n.count("/") < 3 for n in nomes_da_pasta(pasta)) and self.projeto_fonte(pasta, dentro):
+            return None
         jogo = jogo or self.achar_jogo(pasta)
         if jogo and jogo.motor == "web" and FORA_FONTE.search(os.path.relpath(jogo.raiz, pasta) + "/") and self.projeto_fonte(pasta, dentro):
             return None  # a página era a documentação do projeto

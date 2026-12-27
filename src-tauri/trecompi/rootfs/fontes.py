@@ -20,7 +20,7 @@ import provas
 from documentos import ABERTAS, CABEM, MIDIA, RAW
 from formatos import seguro
 from identidade import C_EXT, FORA_FONTE, H_EXT, MIDIAS, identificar, nomes_da_pasta, projeto_de
-from nucleo import Falha, Rota, achar, contar_arquivos, no_singular, tamanho_legivel, tem_arquivos
+from nucleo import Falha, Rota, achar, contar_arquivos, dica_ferramenta, no_singular, tamanho_legivel, tem_arquivos
 
 AQUI = os.path.dirname(os.path.realpath(__file__))
 ZIG = {"linux-arm64": "aarch64-linux-musl", "linux-x86_64": "x86_64-linux-musl", "windows-x86_64": "x86_64-windows-gnu", "windows-arm64": "aarch64-windows-gnu",
@@ -499,6 +499,31 @@ class Fontes:
             dest = os.path.join(self.dir("pronto"), self.nome_base() + ".apk")
             shutil.copy(max(apks_de(cwd), key=os.path.getsize), dest)
             self.saiu("apk", dest)
+        return None
+
+    def r_fonte_unreal(self, alvo, ident, prof):
+        """Um projeto da Unreal, montado com o motor oficial instalado na mesa."""
+        if not self.destino:  # montar roda programas do próprio projeto: só quando pedem
+            return self.proximo('É um projeto da Unreal: escolha "Converter em" APK ou Linux para compilá-lo com o motor instalado.')
+        if not achar("unreal-motor"):
+            return self.manual(dica_ferramenta("unreal-motor")[0].upper() + dica_ferramenta("unreal-motor")[1:] + ".")
+        sabe = subprocess.run([achar("unreal-motor"), "estado"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+        for para in {"apk": ("apk",), "linux": ("linux-arm64", "linux") if "LinuxArm64" in sabe else ("linux",)}.get(self.destino, ()):
+            out = self.dir("unreal-" + para)
+
+            def apks():
+                return [os.path.join(r, n) for r, _, fs in os.walk(out) for n in fs if n.endswith(".apk") and not n.startswith("AFS_")]
+            projeto = os.path.join(alvo, ident["evidencias"][0]) if os.path.isdir(alvo) else alvo
+            if not self.externa("unreal-" + para, f"Compilar o projeto da Unreal ({'APK' if para == 'apk' else NOME_ALVO['linux-arm64' if para == 'linux-arm64' else 'linux-x86_64']})",
+                                ["unreal-motor", "compilar", projeto, "--para", para, "--saida", out], precisa=["unreal-motor"], saida=out,
+                                sucesso=lambda: self.etapas[-1].rc == 0 and (bool(apks()) if para == "apk" else tem_arquivos(out))):
+                continue
+            if para == "apk":
+                dest = os.path.join(self.dir("pronto"), self.nome_base() + ".apk")
+                shutil.copy(max(apks(), key=os.path.getsize), dest)
+                self.saiu("apk", dest)
+            else:
+                self.rendeu("linux", "unreal-" + para)
         return None
 
     # ── páginas ──

@@ -97,6 +97,13 @@ FERRAMENTAS = {
     "wwd2html": ("wwd2html", COMPLEMENTOS, "níveis WAP32 (.WWD)"),
     "smk-extract": ("smk-extract", COMPLEMENTOS, "vídeos Smacker"),
     "repak": ("repak", COMPLEMENTOS, "pacotes .pak do Unreal"),
+    "oodle-baixar": ("oodle-baixar", COMPLEMENTOS, "a biblioteca Oodle, da Epic"),
+    "uexportar": ("uexportar", COMPLEMENTOS, "modelos, texturas e sons da Unreal 4 e 5"),
+    "retoc": ("retoc", COMPLEMENTOS, "pacotes .utoc/.ucas da Unreal 5"),
+    "kismet-analyzer": ("kismet-analyzer", COMPLEMENTOS, "a lógica dos blueprints da Unreal"),
+    "marauder": ("marauder", COMPLEMENTOS, "o mapa das classes (.usmap) de um jogo da Unreal"),
+    "uesave": ("uesave", COMPLEMENTOS, "jogos salvos da Unreal em texto, e de volta"),
+    "unreal-motor": ("@unreal-motor", None, "motor da Unreal"),
     "umodel": ("umodel", COMPLEMENTOS, "modelos e texturas do Unreal (até o 4.27)"),
     "nxextractor": ("nxextractor", COMPLEMENTOS, "jogos de Switch, com as chaves do seu console"),
     "repkg": ("repkg", COMPLEMENTOS, "papéis de parede do Wallpaper Engine"),
@@ -230,6 +237,10 @@ def achar(nome):
     if espec == "@dumper7":
         p = os.path.join(DUMPER7, "android-arm64", "libDumper-7.so")
         return p if os.path.isfile(p) else None
+    if espec == "@unreal-motor":
+        # Só vale com o motor já instalado (portes/unreal_motor.py).
+        casa = os.environ.get("MOTOR_UNREAL") or "/opt/unreal"
+        return shutil.which("unreal-motor") if os.path.isfile(os.path.join(casa, ".trecompi-pronto")) else None
     if espec in ("@aapt2", "@zipalign"):
         return shutil.which(espec[1:]) or do_sdk(espec[1:])
     return shutil.which(espec)
@@ -265,6 +276,8 @@ def chave_versao(v):
 
 
 def dica_ferramenta(nome):
+    if nome == "unreal-motor":
+        return "falta o motor da Unreal: no terminal, unreal-motor instalar ARQUIVO.zip (o do Linux, de unrealengine.com/linux)"
     botao = FERRAMENTAS.get(nome, (None, None, ""))[1]
     if botao:
         return f'falta {nome}: toque em "{botao}" no app'

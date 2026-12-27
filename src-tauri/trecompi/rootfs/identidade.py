@@ -38,6 +38,8 @@ MOTORES = {
 }
 # Formatos que se conhecem por uma marca numa posição fixa: (posição, marca, tipo, nome).
 MARCAS = (
+    (0, b"-==--==--==--==-", "unreal_pak", "Pacote da Unreal 5 (.utoc)"),
+    (0, b"GVAS", "save_unreal", "Jogo salvo da Unreal"),
     (0, b"\xc1\x83\x2a\x9e", "unreal_pkg", "Arquivo do Unreal"),
     (0, b"PFS0", "switch", "Jogo de Switch (NSP)"), (0x100, b"HEAD", "switch", "Cartucho de Switch (XCI)"),
     (4, b"PKGV", "repkg", "Papel de parede do Wallpaper Engine"),
@@ -66,6 +68,7 @@ MIDIAS = {"imagem": (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tga", "
 FONTES = {"fonte_c": ("Código C/C++", C_EXT), "fonte_java": ("Código Java", (".java",)), "fonte_py": ("Código Python", (".py", ".pyw"))}
 # O que há num pacote ou numa pasta, só pelos nomes, na ordem em que o motor procura: (nomes, chave, o que é).
 PALPITES = tuple((re.compile(e, re.I), k, n) for e, k, n in (
+    (r"^([^/]+/){0,2}[^/]+\.uproject$", "fonte_unreal", "projeto da Unreal"),
     (r"(^|/)il2cpp_data/Metadata/global-metadata\.dat$", "unity_il2cpp", "jogo Unity (IL2CPP)"),
     (r"_Data/Managed/Assembly-CSharp\.dll$", "unity_mono", "jogo Unity (Mono)"),
     (r"(^|/)(data\.win|game\.(unx|droid|ios))$", "gamemaker", "jogo GameMaker"),
@@ -89,6 +92,9 @@ def projeto_de(nomes, ler=lambda n: b""):
     def topo(*fins):
         return min((n for n in uteis if n.rsplit("/", 1)[-1] in fins), key=lambda n: n.count("/"), default=None)
     r = {"motor_jogo": None}
+    unreal = min((n for n in uteis if n.lower().endswith(".uproject") and n.count("/") < 3), key=lambda n: n.count("/"), default=None)
+    if unreal:
+        return {**r, "tipo": "fonte_unreal", "nome": "Projeto da Unreal", "evidencias": [unreal]}
     gradle = topo("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
     if gradle and any(n.endswith("src/main/AndroidManifest.xml") for n in uteis):
         return {**r, "tipo": "fonte_android", "nome": "Projeto Android (Gradle)", "evidencias": [gradle]}
@@ -827,7 +833,7 @@ def analisar_pasta(pasta, limite=50000):
                 tipo = "installshield"
             elif low.endswith((".aab", ".ipa", ".jar", ".asar")):
                 tipo = "pacote"
-            elif low.endswith(".pak"):
+            elif low.endswith((".pak", ".utoc")) and low != "global.utoc":
                 tipo = "unreal_pak"
             elif low.endswith((".uasset", ".umap", ".upk", ".utx", ".ukx")):
                 tipo = "unreal_pkg"

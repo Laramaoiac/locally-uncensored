@@ -604,6 +604,13 @@ def criar(pasta):
         "aventura.exe": pe64({"KERNEL32.dll": ["ExitProcess"], "d3d9.dll": ["Direct3DCreate9"]}, janela=True, recursos={3: {1: formatos.png(48, 48, bytes((200, 40, 40, 255)) * 2304)}}),
         "unins000.exe": pe64({"USER32.dll": ["MessageBoxW"]}, janela=True), "dados/fase1.bin": os.urandom(5000)}.items()})
     grava("abridor.exe", UNREAL_ABRIDOR)
+    solta("projeto-unreal", {"Queda/Queda.uproject": '{"FileVersion": 3, "EngineAssociation": "5.4"}', "Queda/Config/DefaultEngine.ini": "[/Script/Engine]\n",
+                             "Queda/Source/Queda/Queda.cpp": '#include "Queda.h"\n'})
+
+    def fs(t):
+        return struct.pack("<i", len(t) + 1) + t.encode() + b"\0"
+    grava("vaga1.sav", b"GVAS" + struct.pack("<IIHHHI", 2, 522, 4, 27, 2, 0) + fs("++UE4+Release-4.27") + struct.pack("<II", 3, 0) + fs("/Script/Queda.Vaga")
+          + fs("Moedas") + fs("IntProperty") + struct.pack("<IIBi", 4, 0, 0, 30) + fs("None") + struct.pack("<I", 0))
     if shutil.which("repak"):
         solta("jogo-unreal", {"Jogo/Content/Textos/pt.txt": "Olá", "Jogo/Config/DefaultGame.ini": "[/Script/Jogo]\nVida=3\n"})
         subprocess.run(["repak", "pack", "-q", "--version", "V11", j("jogo-unreal"), j("jogo.pak")], check=True, stdout=subprocess.DEVNULL)

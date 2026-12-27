@@ -48,7 +48,7 @@ from identidade import MOTORES, endereco, identificar  # noqa: E402
 from nucleo import DESTINOS, FERRAMENTAS, PROTOCOLO, Etapa, achar, carregar_env, cerebro, lingua_da_mesa, marca, pasta_do_aparelho  # noqa: E402
 from receitas import Motor  # noqa: E402
 
-MOTOR_REVISAO = 14
+MOTOR_REVISAO = 15
 Motor.REVISAO = MOTOR_REVISAO
 SINAIS = (signal.SIGTERM, signal.SIGINT)  # como a Mesa e o terminal mandam parar
 
@@ -81,7 +81,8 @@ internet, M = manual: o motor diz o que é e escreve o plano):
   .exe do PyInstaller, .pyc A  Python legível (pycdc)
   .rpa, .rpyc, .pck, .gpak, data.win, .ccn, UnityFS, .hbc, SWF, .WWD, .smk
                             A  recursos e código de cada um
-  .pak do Unreal            A  os arquivos do jogo; modelos e texturas até o Unreal 4.27 (repak, UEViewer)
+  .pak, .utoc da Unreal     A  os arquivos do jogo, modelos em glTF, texturas, sons e a lógica dos blueprints, da Unreal 4 e 5
+  Projeto da Unreal         S  APK e Linux, com o motor oficial instalado (unreal-motor); jogo salvo (GVAS) em JSON
   Som de jogo               A  FSB, WEM, ADX, HCA, BRSTM e outros em WAV, MP3 ou OGG (vgmstream)
   Firmware, imagem de disco A  os arquivos de dentro (7-Zip, binwalk)
   Assets.car, .pkg do Wallpaper Engine
